@@ -1,0 +1,183 @@
+---
+titulo: La suite de la academia
+resumen: Le das a labs/ruta_flutter una suite de pruebas completa. Unitarias del SM-2 y de los casos de uso, bloc_test de los Cubits, pruebas de widget de Ruta y Repaso con MockCubit, un golden de la tarjeta de módulo en claro y oscuro, una prueba de integración del flujo completar lección y repasar, un analizador estricto sin avisos y un umbral de cobertura que el CI pueda comprobar.
+comando: cd labs/ruta_flutter && flutter pub add dev:bloc_test dev:mocktail
+criterios:
+  - "`test/features/repaso/domain/sm2_test.dart` prueba la función del SM-2 sin Flutter ni fechas reales: primera respuesta correcta (intervalo 1), segunda (6), tercera (`round(intervalo × facilidad)`, por ejemplo 6 × 2,6 da 16), \"otra vez\" (repeticiones a 0 e intervalo 1) y una facilidad que nunca baja de 1,3. La fecha de hoy entra por parámetro."
+  - "`CompletarLeccion` y `ObtenerTarjetasPendientes` se prueban con un `MockRepositorioContenido` de mocktail: `verify(...).called(1)` comprueba que se marcó la lección correcta, otra prueba comprueba que un error del repositorio llega a quien llama y otra que solo vuelven tarjetas de lecciones completadas cuya fecha de repaso ya llegó."
+  - "`RutaCubit` y `RepasoCubit` tienen cada uno al menos tres `blocTest`: carga correcta (`expect` con la secuencia de estados), carga con error, y la acción principal (completar una lección; calificar una tarjeta) con `verify` sobre el repositorio o el caso de uso."
+  - "`PantallaRuta` y `PantallaRepaso` se prueban con un `MockCubit` y `whenListen`, sin repositorios ni get_it: una prueba por estado (cargando, error con botón Reintentar, con datos) y otra que toca un botón y verifica que se llamó al método del Cubit."
+  - "`test/goldens/tarjeta_modulo_claro.png` y `tarjeta_modulo_oscuro.png` están en el repositorio. La prueba fija la superficie con `tester.view` y `addTearDown(tester.view.reset)`, captura un `RepaintBoundary` con `ValueKey('tarjeta-${numero}')` y no depende de la hora. `flutter test` pasa dos veces seguidas sin regenerar nada y `**/failures/` está en `.gitignore`."
+  - "`integration_test/completar_y_repasar_test.dart` empieza con `IntegrationTestWidgetsFlutterBinding.ensureInitialized()`, arranca la app con la fuente de contenido del entorno `test`, completa una lección, abre Repaso, ve una tarjeta de esa lección y la califica, usando un robot y `esperarHasta` en vez de esperas fijas. Pasa con `flutter test integration_test -d windows` (o en otro dispositivo)."
+  - "`analysis_options.yaml` incluye `flutter_lints`, activa `strict-casts`, `strict-inference` y `strict-raw-types`, añade al menos `prefer_const_constructors` y `unawaited_futures`, y sube `avoid_print` a `error`. `flutter analyze` dice `No issues found!`, `dart format --output=none --set-exit-if-changed .` sale con 0 y cada `// ignore:` que quede lleva su motivo."
+  - "`flutter test --coverage` seguido de `dart run tool/cobertura.dart` imprime el porcentaje de líneas cubiertas de `lib/` (sin `main.dart`) y sale con código 1 por debajo del 80 %. Las carpetas `domain` superan el 95 %."
+  - "`flutter test --test-randomize-ordering-seed random` pasa tres veces seguidas: ninguna prueba depende del orden ni de estado que deja otra."
+---
+
+Durante los laboratorios 4 a 9 `ruta_flutter` creció hasta ser una app de verdad: la Ruta con sus 13 módulos, el Repaso con tarjetas, Cubits, capas, get_it, datos de una API con caché y animaciones. Cada laboratorio dejó algunas pruebas, escritas cuando hacían falta. En este reúnes todo lo del módulo 10 en una suite pensada a propósito: cada capa con el tipo de prueba que le corresponde, un golden para lo visual, una prueba de integración para el camino crítico y un analizador que no deja pasar nada. Al terminar, `ruta_flutter` tendrá lo que se le pide a un proyecto antes de aceptar contribuciones: un CI que diga en minutos si un cambio rompió algo.
+
+Los nombres de clases de este enunciado (`RutaCubit`, `RepositorioContenido`, `FuenteContenidoMemoria`) son los de los labs 7 y 8; usa los tuyos.
+
+## Punto de partida
+
+```bash
+cd labs/ruta_flutter
+flutter pub add dev:bloc_test dev:mocktail
+flutter test
+flutter analyze
+```
+
+Si ya tenías `mocktail` del lab 8, `pub add` no lo duplica. Sin conexión, añade `--offline`. `integration_test` viene con el SDK: agrégalo a mano en `pubspec.yaml`, debajo de `flutter_test`:
+
+```yaml
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+```
+
+Anota cuántas pruebas pasan y cuántos avisos da el analizador ahora. Es tu punto de partida y te servirá para el resumen del final.
+
+La estructura a la que llegas:
+
+```
+analysis_options.yaml
+tool/
+  cobertura.dart
+test/
+  flutter_test_config.dart          opcional: comparador de goldens
+  helpers/
+    pintar.dart                     pintarEnTelefono, esperarHasta
+    mocks.dart                      MockRepositorioContenido, MockRutaCubit...
+  robots/
+    robot_ruta.dart  robot_repaso.dart
+  features/
+    ruta/
+      domain/completar_leccion_test.dart
+      presentation/ruta_cubit_test.dart  pantalla_ruta_test.dart  tarjeta_modulo_golden_test.dart
+    repaso/
+      domain/sm2_test.dart  obtener_tarjetas_pendientes_test.dart
+      presentation/repaso_cubit_test.dart  pantalla_repaso_test.dart
+  goldens/
+    tarjeta_modulo_claro.png  tarjeta_modulo_oscuro.png
+integration_test/
+  completar_y_repasar_test.dart
+```
+
+Las pruebas en espejo de `lib/`: para cada archivo importante hay uno con el mismo nombre y `_test.dart`. Los robots y los helpers van fuera de `features/` porque los comparten `test/` e `integration_test/` (desde `integration_test/` los importas con una ruta relativa: `import '../test/robots/robot_ruta.dart';`).
+
+## Pasos sugeridos
+
+### 1. El analizador primero
+
+Empieza por `analysis_options.yaml`, antes de escribir pruebas: así el código nuevo ya nace limpio. Activa los modos estrictos y las reglas de la lección 6, ejecuta `flutter analyze` y no te asustes con el número.
+
+1. `dart fix --apply` resuelve casi todos los `const` y algunos tipos que faltan. Revisa el diff y haz un commit solo con eso (`chore: aplica dart fix`).
+2. Los errores de `strict-casts` aparecen sobre todo en los `fromJson` del lab 8. Escribe las conversiones (`as String`, `(x as num).toInt()`, `.cast<String>()`) y ejecuta las pruebas de modelos después de cada archivo.
+3. Los `use_build_context_synchronously` que queden son errores reales: arréglalos con `context.mounted` o `mounted`.
+4. `dart format .` al final, en su propio commit.
+
+### 2. El SM-2
+
+En el lab 6 escribiste el algoritmo de repaso: pruébalo tal cual. Si lo dejaste dentro del Cubit, sácalo primero a una función pura en `features/repaso/domain/`. Estas son las reglas que usa el repaso de este campus, para que compruebes los casos:
+
+- Calificaciones: 0 (otra vez), 3 (difícil), 4 (bien), 5 (fácil).
+- Tarjeta nueva: facilidad 2,5, intervalo 0, repeticiones 0.
+- Con calificación menor que 3: repeticiones a 0, intervalo 1 día, la facilidad no cambia.
+- Si no: `facilidad = max(1,3, facilidad + (0,1 − (5 − q) × (0,08 + (5 − q) × 0,02)))`; repeticiones + 1; intervalo 1 en la primera, 6 en la segunda y `round(intervalo × facilidad)` en las siguientes, con la facilidad **anterior** a esta respuesta.
+- Próximo repaso: hoy + intervalo.
+
+Casos que puedes usar: una tarjeta nueva calificada 4 queda con facilidad 2,5 e intervalo 1; luego 5 da facilidad 2,6 e intervalo 6; luego 4 da intervalo 16. Una tarjeta con facilidad 2,5 calificada 3 baja a 2,36. Compara los decimales con `closeTo(2.36, 1e-9)`, no con `==`.
+
+La fecha entra por parámetro (`revisar(tarjeta, calificacion, hoy: DateTime(2027, 1, 4))`): es el reloj inyectado de la lección 4 aplicado a la lógica.
+
+### 3. Casos de uso con mocktail
+
+Las pruebas del lab 7 usaban un repositorio falso escrito a mano. Mantén las que tengas; las nuevas con mocktail sirven para lo que un falso no comprueba bien: **qué** se llamó y **cuántas veces**.
+
+```dart
+class MockRepositorioContenido extends Mock implements RepositorioContenido {}
+```
+
+Para `ObtenerTarjetasPendientes`, que ahora depende del SM-2, prepara tarjetas con fechas de repaso pasadas, de hoy y futuras, y comprueba que solo vuelven las dos primeras.
+
+### 4. Cubits con bloc_test
+
+Un `blocTest` por comportamiento, no por método. Con el repositorio (o los casos de uso) como mock: `build` crea el Cubit, `act` llama al método, `expect` da la secuencia de estados y `verify` comprueba la llamada. Si tus estados son sellados con `equatable` (módulo 6), la comparación de `expect` funciona sin más; si no, usa matchers como `isA<RutaCargada>()`.
+
+Si un Cubit usa un `Stream` del repositorio (stale-while-revalidate del lab 8), prueba también que deja de escuchar en `close`.
+
+### 5. Pantallas con MockCubit
+
+Las pantallas no necesitan repositorios: les das un `MockCubit` con el estado que quieres pintar.
+
+```dart
+class MockRutaCubit extends MockCubit<RutaEstado> implements RutaCubit {}
+```
+
+Con `whenListen(cubit, Stream.fromIterable([...]), initialState: ...)` controlas el estado inicial y los siguientes. Envuelve la pantalla en un `BlocProvider<RutaCubit>.value(value: cubit, child: ...)`. Para la acción, toca el botón y comprueba con `verify(() => cubit.completar('m10l4')).called(1)`.
+
+### 6. El golden de la tarjeta
+
+Escribe la prueba con la función `pintarEnTelefono` de la lección 4 (o una superficie fija de 400 × 200 solo para la tarjeta). Dos pruebas, una con `ThemeData(brightness: Brightness.light)` y otra con `Brightness.dark`, cada una con su archivo. Genera las imágenes:
+
+```bash
+flutter test --update-goldens test/features/ruta/presentation/tarjeta_modulo_golden_test.dart
+```
+
+Ábrelas y míralas antes de hacer commit: un golden que guarda una tarjeta rota hace que la prueba proteja el error. Luego cambia un padding de la tarjeta, ejecuta `flutter test`, abre la carpeta `failures/` y mira las cuatro imágenes. Deshaz el cambio.
+
+### 7. La prueba de integración
+
+Primero escribe el flujo como prueba de widget en `test/` con el robot: es rápida y la depuras en segundos. Cuando pase, cópiala a `integration_test/`, añade la línea del binding y cambia `pumpWidget` de una app de prueba por el arranque real con el entorno `test`, de modo que pase por `configurarDependencias` (lab 7) como lo haría la app.
+
+Algunos detalles que solo aparecen en el dispositivo:
+
+- La fuente en memoria tiene latencia simulada (lab 7): ahí es donde `pumpAndSettle` puede volver antes de tiempo y `esperarHasta` no.
+- get_it es global: si la prueba de integración tiene más de un `testWidgets`, `await GetIt.instance.reset()` al principio de cada uno.
+- Si la app guarda en `shared_preferences` (lab 8), en el dispositivo se guarda de verdad entre ejecuciones. Limpia al empezar (`(await SharedPreferences.getInstance()).clear()`) para que la prueba no dependa de la anterior.
+
+### 8. Cobertura
+
+```bash
+flutter test --coverage
+dart run tool/cobertura.dart 80
+```
+
+`flutter test --coverage` escribe `coverage/lcov.info`, un archivo de texto con un bloque por archivo de `lib/`: `SF:` con la ruta, una línea `DA:` por línea ejecutable y al final `LF:` (líneas encontradas) y `LH:` (líneas ejecutadas). Un esqueleto para el script:
+
+```dart
+// tool/cobertura.dart
+import 'dart:io';
+
+void main(List<String> args) {
+  final minimo = args.isEmpty ? 80.0 : double.parse(args.first);
+  var total = 0;
+  var cubiertas = 0;
+  String? archivo;
+  for (final linea in File('coverage/lcov.info').readAsLinesSync()) {
+    if (linea.startsWith('SF:')) archivo = linea.substring(3).replaceAll(r'\', '/');
+    if (archivo == null || archivo.endsWith('/main.dart')) continue;
+    if (linea.startsWith('LF:')) total += int.parse(linea.substring(3));
+    if (linea.startsWith('LH:')) cubiertas += int.parse(linea.substring(3));
+  }
+  final porcentaje = total == 0 ? 0.0 : 100 * cubiertas / total;
+  stdout.writeln('Cobertura: ${porcentaje.toStringAsFixed(1)} % ($cubiertas de $total líneas)');
+  if (porcentaje < minimo) exit(1);
+}
+```
+
+Te falta el umbral de las carpetas `domain`: acumula por carpeta además del total.
+
+El 80 % no es un número mágico. Por debajo suele haber pantallas enteras sin probar; por encima del 90 % el esfuerzo se va en cubrir `toString` y ramas imposibles. Lo valioso es que el dominio esté cerca del 100 %, porque ahí viven las reglas, y que el número no baje entre un PR y el siguiente.
+
+## Pistas
+
+- Si una prueba de widget falla con `A Timer is still pending even after the widget tree was disposed`, es la latencia simulada de la fuente en memoria: en las pruebas de widget usa la fuente sin latencia, o termina la prueba con `pumpAndSettle`.
+- `lcov.info` solo lista los archivos que alguna prueba importó. Un archivo de `lib/` que ninguna prueba toca **no aparece** y no baja el porcentaje. Para verlo, crea una prueba que importe todos los archivos de `lib/` (puedes generarla con un script) o recorre `lib/` en `cobertura.dart` y cuenta como 0 % los que falten.
+- En Windows las rutas de `SF:` llevan barras invertidas (`SF:lib\main.dart`); por eso el esqueleto las normaliza.
+- Si el golden pasa en tu máquina y falla en el CI con otro sistema operativo por unos pocos píxeles, usa la etiqueta `golden` y genera las imágenes en el CI, o el comparador tolerante de la lección 4 con una tolerancia muy baja.
+- Si `--test-randomize-ordering-seed random` hace fallar algo, la salida imprime la semilla. Repite con esa semilla (`--test-randomize-ordering-seed 12345`) hasta encontrar qué prueba deja estado: suele ser get_it sin `reset`, `SharedPreferences` sin `setMockInitialValues` o una `tester.view` sin `reset`.
+- `MockCubit` necesita que el estado inicial esté definido antes de pintar: sin `whenListen` (o `when(() => cubit.state).thenReturn(...)`), la pantalla falla al leer `state`.
+- `flutter analyze` sale con 1 aunque solo queden infos. Si en algún momento cambias el CI a `dart analyze`, añade `--fatal-infos`.

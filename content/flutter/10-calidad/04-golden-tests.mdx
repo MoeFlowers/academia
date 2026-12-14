@@ -1,0 +1,588 @@
+---
+titulo: Golden tests
+resumen: Comparar lo que pinta un widget con una imagen de referencia guardada en el repositorio. Cómo se generan y actualizan, por qué cambian los píxeles entre máquinas y qué necesita un widget para que su golden no falle por azar.
+minutos: 35
+tarjetas:
+  - id: m10-golden-actualizar
+    frente: "¿Cómo se crea o se actualiza la imagen de un `matchesGoldenFile`?"
+    reverso: "Con `flutter test --update-goldens`. Sin esa opción, la prueba compara contra el PNG guardado y falla si no existe o si difiere."
+  - id: m10-golden-que-captura
+    frente: "Si pasas un `Finder` a `matchesGoldenFile`, ¿qué región se captura?"
+    reverso: "La del `RepaintBoundary` más cercano por encima del widget. Si no pones uno, suele ser la pantalla entera (800 × 600)."
+  - id: m10-golden-dpr
+    frente: "Pones `tester.view.physicalSize = Size(390, 844)` y la pantalla mide 130 × 281. ¿Por qué?"
+    reverso: "Porque `physicalSize` está en píxeles físicos y la densidad por defecto en pruebas es 3. Para 390 × 844 puntos usa 1170 × 2532 con `devicePixelRatio = 3`."
+  - id: m10-golden-reset-vista
+    frente: "¿Por qué va `addTearDown(tester.view.reset)` después de cambiar `tester.view`?"
+    reverso: "Porque el cambio no se deshace solo al terminar la prueba: la siguiente prueba del archivo heredaría el tamaño y la densidad."
+  - id: m10-golden-fuentes
+    frente: "¿Por qué los goldens generados en macOS fallan en el CI con Linux?"
+    reverso: "Con fuentes reales, cada sistema rasteriza el texto distinto (antialiasing, hinting). Genera y compara los goldens en la misma plataforma, o usa la fuente de prueba Ahem."
+---
+
+En la lección anterior comprobaste lo que un widget **contiene**: un texto, un botón activo, una `Key`. Eso no dice nada de cómo **se ve**. Un padding que pasa de 16 a 8, un color del tema que cambia o un texto que ahora se sale de su caja no rompen ninguna prueba de widget. Un golden test sí: pinta el widget, lo convierte en PNG y lo compara píxel a píxel con una imagen guardada en el repositorio. En esta lección ves cómo funciona, por qué tiene fama de frágil y qué necesita un widget para que su golden solo falle cuando de verdad cambió algo. En el laboratorio harás el golden de la tarjeta de módulo de esta academia en claro y oscuro.
+
+## Qué es un golden
+
+Un golden es una prueba de widget normal con un matcher especial al final:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ruta_flutter/features/ruta/presentation/tarjeta_modulo.dart';
+
+void main() {
+  testWidgets('tarjeta de módulo en tema oscuro', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(brightness: Brightness.dark),
+        home: const Scaffold(
+          body: Center(child: TarjetaModulo(numero: 10, titulo: 'Calidad', completadas: 3, total: 6)),
+        ),
+      ),
+    );
+
+    await expectLater(
+      find.byType(TarjetaModulo),
+      matchesGoldenFile('goldens/tarjeta_modulo_oscuro.png'),
+    );
+  });
+}
+```
+
+Dos detalles: `matchesGoldenFile` es asíncrono, así que va con `await expectLater` y no con `expect`; y la ruta es relativa al archivo de la prueba, así que la imagen queda en `test/goldens/` si la prueba vive en `test/`.
+
+El ciclo tiene dos comandos:
+
+1. `flutter test --update-goldens` pinta el widget y **escribe** el PNG. La prueba pasa siempre, porque la imagen nueva se convierte en la referencia.
+2. `flutter test` pinta el widget y lo **compara** con el PNG guardado.
+
+Si ejecutas el segundo sin haber hecho el primero, el error es claro:
+
+```
+Which: Could not be compared against non-existent file: "goldens/tarjeta_oscura.png"
+```
+
+Si la imagen existe y no coincide, la prueba falla con el porcentaje de diferencia y deja cuatro imágenes en `test/failures/`:
+
+```
+Golden "goldens/tarjeta_oscura.png": Pixel test failed, 1.41%, 225px diff detected.
+Failure feedback can be found at .../test/failures
+```
+
+| Archivo | Qué muestra |
+|---|---|
+| `tarjeta_oscura_masterImage.png` | La referencia guardada |
+| `tarjeta_oscura_testImage.png` | Lo que se pintó ahora |
+| `tarjeta_oscura_isolatedDiff.png` | Solo los píxeles distintos |
+| `tarjeta_oscura_maskedDiff.png` | Los píxeles distintos sobre la referencia |
+
+Ese 1.41 % salió de cambiar el texto de una tarjeta de "Hola" a "Hola!". Un golden no perdona nada: cualquier cambio, deseado o no, lo rompe. Por eso el trabajo no está en escribir la prueba (son cinco líneas) sino en que el widget pinte **siempre lo mismo** con los mismos datos.
+
+## Por qué cambian los píxeles
+
+### Las fuentes
+
+En `flutter test` el texto no usa Roboto ni la fuente de tu app: usa Ahem, una fuente de prueba donde cada carácter es un cuadrado. Lo viste en el módulo 4 al medir textos. Es fea a propósito: sus cuadrados se pintan igual en Windows, macOS y Linux, así que un golden con Ahem es estable entre máquinas, pero no te deja revisar la tipografía.
+
+Si quieres ver el texto real, puedes cargar la fuente antes de pintar:
+
+```dart
+import 'package:flutter/services.dart';
+
+Future<void> cargarFuente() async {
+  final datos = rootBundle.load('assets/fuentes/Inter-Regular.ttf'); // declarada en pubspec.yaml
+  final cargador = FontLoader('Inter')..addFont(datos);
+  await cargador.load();
+}
+```
+
+Y aquí empieza el problema: cada sistema operativo rasteriza el texto con su propio antialiasing y hinting. Un golden con fuentes reales generado en tu Mac falla en el CI con Linux por unas decenas de píxeles en los bordes de cada letra, y también puede fallar al subir de versión de Flutter. La regla práctica:
+
+- Con Ahem: goldens estables en cualquier máquina; revisas layout, colores y tamaños, no la tipografía.
+- Con fuentes reales: genera y compara los goldens **siempre en la misma plataforma**, normalmente la del CI (Linux). En las demás máquinas sáltalos con una etiqueta (`@Tags(['golden'])` arriba del archivo y `flutter test --exclude-tags golden`).
+
+Para no repetir la carga en cada prueba, Flutter busca un archivo `flutter_test_config.dart` en la carpeta de pruebas (o en sus padres) y lo ejecuta antes de cada archivo de prueba de esa carpeta:
+
+```dart
+// test/flutter_test_config.dart
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+
+Future<void> testExecutable(FutureOr<void> Function() testMain) async {
+  setUpAll(cargarFuente); // la función de arriba
+  await testMain();
+}
+```
+
+### La plataforma y el tamaño
+
+Además de las fuentes, cambian los píxeles:
+
+- El tamaño de la superficie: por defecto 800 × 600 puntos lógicos con densidad 3 (2400 × 1800 píxeles físicos). Un widget que usa todo el ancho se pinta distinto en cada tamaño.
+- `defaultTargetPlatform`: en pruebas es Android, pero algunos widgets adaptativos (`Switch.adaptive`, el scroll con rebote) cambian si la sobrescribes con `debugDefaultTargetPlatformOverride`.
+- La hora, los datos aleatorios y las animaciones a medias, que son las causas más comunes y las que ves en las secciones siguientes.
+
+## Un widget determinista
+
+Un golden de una cabecera que dice "Faltan 3 días para tu repaso" pasa el lunes y falla el martes. No cambió el diseño, cambió el reloj. Lo mismo con un consejo elegido con `Random()` o con un saludo que depende de la hora. La solución es la misma que para cualquier prueba (lección 1): **el widget no fabrica sus fuentes de no determinismo, las recibe**.
+
+```dart
+// Frágil: cada ejecución pinta otra cosa.
+final hoy = DateTime.now();
+final consejo = consejos[Random().nextInt(consejos.length)];
+
+// Determinista: la app pasa los valores reales, la prueba pasa valores fijos.
+class Cabecera extends StatelessWidget {
+  const Cabecera({super.key, this.reloj = DateTime.now, required this.azar});
+
+  final DateTime Function() reloj; // un tear-off de constructor sirve como valor por defecto const
+  final Random azar;               // en la prueba: Random(42)
+  // ...
+}
+```
+
+`DateTime.now` sin paréntesis es la función, no la fecha: en la app el parámetro queda con su valor por defecto y en la prueba pasas `() => DateTime(2027, 1, 4)`. Para el azar, un `Random` con semilla (`Random(42)`) devuelve siempre la misma secuencia. Y para las animaciones: espera a que terminen con `pumpAndSettle` antes de comparar, o, si son infinitas (un indicador de carga sin `value`), no las pongas en un golden.
+
+```flutter ejercicio id="m10l4-reloj" titulo="Un reloj inyectado" arranque="falla"
+import 'package:flutter/material.dart';
+
+// La prueba ya construye ProximoRepaso con un reloj fijo:
+//   ProximoRepaso(fecha: ..., reloj: () => DateTime(2027, 1, 4))
+// 1. Agrega el parámetro `reloj` (DateTime Function()), con DateTime.now
+//    como valor por defecto, y úsalo en vez de DateTime.now().
+// 2. Cuenta días de calendario: el 9 a las 23:30 el repaso del 10 a las 8:00
+//    es "Mañana", aunque falten menos de 24 horas.
+class ProximoRepaso extends StatelessWidget {
+  const ProximoRepaso({super.key, required this.fecha});
+
+  final DateTime fecha;
+
+  @override
+  Widget build(BuildContext context) {
+    final dias = fecha.difference(DateTime.now()).inDays;
+    final texto = switch (dias) {
+      <= 0 => 'Toca repasar hoy',
+      1 => 'Mañana',
+      _ => 'En $dias días',
+    };
+    return Text(texto);
+  }
+}
+```
+
+```dart prueba para="m10l4-reloj"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget pantalla(DateTime fecha, DateTime ahora) =>
+    MaterialApp(home: ProximoRepaso(fecha: fecha, reloj: () => ahora));
+
+void main() {
+  testWidgets('con el reloj fijo el 4 de enero, el repaso del 10 es en 6 días', (tester) async {
+    await tester.pumpWidget(pantalla(DateTime(2027, 1, 10), DateTime(2027, 1, 4, 9)));
+    expect(find.text('En 6 días'), findsOneWidget);
+  });
+
+  testWidgets('el 9 a las 23:30, el repaso del 10 a las 8:00 es mañana', (tester) async {
+    await tester.pumpWidget(pantalla(DateTime(2027, 1, 10, 8), DateTime(2027, 1, 9, 23, 30)));
+    expect(find.text('Mañana'), findsOneWidget);
+  });
+
+  testWidgets('el mismo día toca repasar', (tester) async {
+    await tester.pumpWidget(pantalla(DateTime(2027, 1, 10, 8), DateTime(2027, 1, 10, 20)));
+    expect(find.text('Toca repasar hoy'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m10l4-reloj"
+import 'package:flutter/material.dart';
+
+class ProximoRepaso extends StatelessWidget {
+  const ProximoRepaso({super.key, required this.fecha, this.reloj = DateTime.now});
+
+  final DateTime fecha;
+  final DateTime Function() reloj;
+
+  @override
+  Widget build(BuildContext context) {
+    final ahora = reloj();
+    // En UTC para que un cambio de horario de verano no deje un día de 23 horas.
+    final hoy = DateTime.utc(ahora.year, ahora.month, ahora.day);
+    final dia = DateTime.utc(fecha.year, fecha.month, fecha.day);
+    final dias = dia.difference(hoy).inDays;
+    final texto = switch (dias) {
+      <= 0 => 'Toca repasar hoy',
+      1 => 'Mañana',
+      _ => 'En $dias días',
+    };
+    return Text(texto);
+  }
+}
+```
+
+La segunda prueba atrapa un error que con `DateTime.now()` aparecería solo de noche: `difference` cuenta horas, y entre las 23:30 y las 8:00 hay menos de un día. Con el reloj inyectado, la prueba lo reproduce a cualquier hora.
+
+## Una superficie de tamaño fijo
+
+En la lección 3 cambiaste el tamaño con `tester.view` para probar un diseño de teléfono, con densidad 1 para que los píxeles físicos y los lógicos coincidieran. Para un golden sirve igual. Si prefieres reproducir el dispositivo (densidad 3, la misma que trae la vista de prueba por defecto), el tamaño físico se multiplica. La imagen del golden se captura a un píxel por punto lógico sea cual sea la densidad (la tarjeta de 320 × 120 del último ejercicio da una imagen de 320 × 120 con densidad 3), así que la densidad no cambia el tamaño del PNG: cambia lo que el widget lee de `MediaQuery`, por ejemplo qué variante (`2.0x`, `3.0x`) de una imagen de assets carga. Un teléfono de 390 × 844 puntos con densidad 3:
+
+```dart
+tester.view.physicalSize = const Size(1170, 2532); // píxeles físicos
+tester.view.devicePixelRatio = 3;                   // 1170 / 3 = 390 puntos de ancho
+addTearDown(tester.view.reset);
+```
+
+Hay dos trampas, las dos comprobadas en Flutter 3.44 (la segunda ya la viste en la lección 3, pero en los goldens es donde más duele):
+
+- `physicalSize` está en **píxeles físicos**. La densidad por defecto en pruebas es 3, así que `physicalSize = Size(390, 844)` sin tocar la densidad deja una pantalla de 130 × 281 puntos, no la de un teléfono.
+- El cambio **no se deshace solo** al terminar la prueba. Sin `addTearDown(tester.view.reset)`, la siguiente prueba del mismo archivo empieza con tu tamaño. Las pruebas pasan solas y fallan juntas, o al revés, según el orden.
+
+<Nota tipo="cuidado">
+Verás código viejo con `tester.binding.window.physicalSizeTestValue`. `window` está obsoleto desde Flutter 3.9 y no funciona bien con varias vistas. Usa `tester.view` (o `tester.platformDispatcher` para el tamaño de texto y el idioma).
+</Nota>
+
+```flutter ejercicio id="m10l4-superficie" titulo="Pintar en un teléfono"
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+// En un proyecto real esta función vive en test/helpers/; aquí va en lib/
+// porque el campus solo te deja editar este archivo.
+//
+// pintarEnTelefono debe pintar `pantalla` en una superficie de 390 × 844
+// puntos lógicos con densidad 3, y dejar la vista como estaba al terminar
+// la prueba. Ahora la pantalla mide 130 × 281 y el tamaño se queda puesto.
+Future<void> pintarEnTelefono(WidgetTester tester, Widget pantalla) async {
+  tester.view.physicalSize = const Size(390, 844);
+  await tester.pumpWidget(pantalla);
+}
+```
+
+```dart prueba para="m10l4-superficie"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('la pantalla mide 390 × 844 puntos con densidad 3', (tester) async {
+    await pintarEnTelefono(
+      tester,
+      const MaterialApp(home: Scaffold(body: SizedBox.expand(key: Key('fondo')))),
+    );
+    expect(tester.getSize(find.byKey(const Key('fondo'))), const Size(390, 844));
+    final contexto = tester.element(find.byKey(const Key('fondo')));
+    expect(MediaQuery.devicePixelRatioOf(contexto), 3.0);
+  });
+
+  // Corre después de la anterior, en el mismo archivo.
+  testWidgets('la prueba siguiente vuelve a la superficie por defecto', (tester) async {
+    expect(tester.view.physicalSize, const Size(2400, 1800),
+        reason: 'la prueba anterior dejó la vista cambiada: falta addTearDown(tester.view.reset)');
+  });
+}
+```
+
+```flutter solucion para="m10l4-superficie"
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+Future<void> pintarEnTelefono(WidgetTester tester, Widget pantalla) async {
+  tester.view.physicalSize = const Size(1170, 2532);
+  tester.view.devicePixelRatio = 3;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(pantalla);
+}
+```
+
+`addTearDown` se puede llamar desde una función auxiliar: registra la limpieza en la prueba que se está ejecutando. Así quien usa `pintarEnTelefono` no tiene que acordarse de nada.
+
+## RepaintBoundary con key: qué se captura
+
+Cuando pasas un `Finder` a `matchesGoldenFile`, Flutter no recorta el widget que encontraste: captura la capa del **`RepaintBoundary` más cercano por encima** de él. Si no hay ninguno cerca, sube hasta la raíz y captura la pantalla entera. Con una caja de 320 × 120 en el centro de la pantalla de prueba:
+
+| Árbol | Imagen capturada |
+|---|---|
+| `Center > SizedBox(key, 320 × 120)` | 800 × 600 (toda la pantalla) |
+| `Center > RepaintBoundary(key) > SizedBox(320 × 120)` | 320 × 120 |
+
+Una captura de pantalla entera mete en el golden cosas que no son de tu widget (el fondo del `Scaffold`, el espacio alrededor) y hace que dependa del tamaño de la superficie. Por eso el widget que quieres comparar va dentro de un `RepaintBoundary` con una `Key` propia, y con un tamaño que no dependa de la pantalla. La key permite encontrar exactamente esa capa aunque haya varias tarjetas en la lista: `ValueKey('tarjeta-${modulo.numero}')`.
+
+En el campus no se pueden guardar archivos, así que la prueba de este ejercicio cambia el **comparador** de goldens por uno que guarda las imágenes en un mapa (la sección siguiente explica qué es un comparador). Primero pinta la tarjeta en la pantalla de 800 × 600 con `autoUpdateGoldenFiles = true`, que es lo que hace `--update-goldens`; después la pinta en un teléfono y compara contra esa imagen. Solo pasa si la tarjeta se ve idéntica en los dos.
+
+```flutter ejercicio id="m10l4-boundary" titulo="La capa justa"
+import 'package:flutter/material.dart';
+
+// El golden de esta tarjeta captura la pantalla entera y cambia con el ancho.
+// 1. Envuélvela en un RepaintBoundary con key ValueKey('tarjeta-$numero').
+// 2. Dale un tamaño fijo de 320 × 120 que no dependa de la pantalla.
+class TarjetaModulo extends StatelessWidget {
+  const TarjetaModulo({
+    super.key,
+    required this.numero,
+    required this.titulo,
+    required this.completadas,
+    required this.total,
+  });
+
+  final int numero;
+  final String titulo;
+  final int completadas;
+  final int total;
+
+  @override
+  Widget build(BuildContext context) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Módulo $numero: $titulo'),
+            const SizedBox(height: 8),
+            LinearProgressIndicator(value: completadas / total),
+            const SizedBox(height: 8),
+            Text('$completadas de $total lecciones'),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m10l4-boundary"
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+/// Guarda los goldens en memoria en vez de en disco.
+class ComparadorEnMemoria extends GoldenFileComparator {
+  final Map<Uri, Uint8List> imagenes = {};
+
+  @override
+  Future<void> update(Uri golden, Uint8List imageBytes) async {
+    imagenes[golden] = imageBytes;
+  }
+
+  @override
+  Future<bool> compare(Uint8List imageBytes, Uri golden) async {
+    final guardada = imagenes[golden];
+    if (guardada == null) throw TestFailure('No hay golden guardado para $golden');
+    final resultado = await GoldenFileComparator.compareLists(imageBytes, guardada);
+    if (!resultado.passed) throw TestFailure('$golden: ${resultado.error}');
+    return true;
+  }
+}
+
+const tarjeta = Scaffold(
+  body: Center(child: TarjetaModulo(numero: 10, titulo: 'Calidad', completadas: 3, total: 6)),
+);
+final capa = find.byKey(const ValueKey('tarjeta-10'));
+
+void main() {
+  testWidgets('la capa de la tarjeta es un RepaintBoundary de 320 × 120', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: tarjeta));
+    expect(capa, findsOneWidget, reason: "no hay ningún widget con ValueKey('tarjeta-10')");
+    expect(tester.widget(capa), isA<RepaintBoundary>());
+
+    final imagen = await captureImage(capa.evaluate().single);
+    expect(Size(imagen.width.toDouble(), imagen.height.toDouble()), const Size(320, 120));
+  });
+
+  testWidgets('el golden es igual en una pantalla ancha y en un teléfono', (tester) async {
+    final previo = goldenFileComparator;
+    goldenFileComparator = ComparadorEnMemoria();
+    addTearDown(() {
+      goldenFileComparator = previo;
+      autoUpdateGoldenFiles = false;
+    });
+
+    // Como flutter test --update-goldens: guarda la referencia.
+    autoUpdateGoldenFiles = true;
+    await tester.pumpWidget(const MaterialApp(home: tarjeta));
+    await expectLater(capa, matchesGoldenFile('goldens/tarjeta_modulo.png'));
+
+    // Como flutter test: compara en otra superficie.
+    autoUpdateGoldenFiles = false;
+    tester.view.physicalSize = const Size(1170, 2532);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const MaterialApp(home: tarjeta));
+    await expectLater(capa, matchesGoldenFile('goldens/tarjeta_modulo.png'));
+  });
+}
+```
+
+```flutter solucion para="m10l4-boundary"
+import 'package:flutter/material.dart';
+
+class TarjetaModulo extends StatelessWidget {
+  const TarjetaModulo({
+    super.key,
+    required this.numero,
+    required this.titulo,
+    required this.completadas,
+    required this.total,
+  });
+
+  final int numero;
+  final String titulo;
+  final int completadas;
+  final int total;
+
+  @override
+  Widget build(BuildContext context) {
+    return RepaintBoundary(
+      key: ValueKey('tarjeta-$numero'),
+      child: SizedBox(
+        width: 320,
+        height: 120,
+        child: Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Módulo $numero: $titulo'),
+                const SizedBox(height: 8),
+                LinearProgressIndicator(value: completadas / total),
+                const SizedBox(height: 8),
+                Text('$completadas de $total lecciones'),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+```
+
+`captureImage` (de `flutter_test`) es la función que usa `matchesGoldenFile` por dentro para obtener la imagen de un elemento. Para comparar dos imágenes que produce la misma prueba existe también `matchesReferenceImage(imagen)`, que no necesita archivos: útil para comprobar que dos caminos de código pintan lo mismo.
+
+## Tolerancia y comparadores
+
+`matchesGoldenFile` no compara nada por sí mismo: delega en la variable global `goldenFileComparator`. Con `flutter test` vale un `LocalFileComparator`, que lee y escribe PNG junto al archivo de la prueba y exige coincidencia exacta. Puedes sustituirlo, como hizo la prueba del ejercicio anterior. El uso más común es admitir una diferencia pequeña:
+
+```dart
+import 'dart:typed_data';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class ComparadorTolerante extends LocalFileComparator {
+  ComparadorTolerante(super.testFile, {this.tolerancia = 0.005}); // 0,5 % de los píxeles
+
+  final double tolerancia;
+
+  @override
+  Future<bool> compare(Uint8List imageBytes, Uri golden) async {
+    final resultado = await GoldenFileComparator.compareLists(imageBytes, await getGoldenBytes(golden));
+    if (resultado.passed || resultado.diffPercent <= tolerancia) {
+      resultado.dispose();
+      return true;
+    }
+    final error = await generateFailureOutput(resultado, golden, basedir);
+    resultado.dispose();
+    throw FlutterError(error);
+  }
+}
+```
+
+Y se instala para toda la carpeta en `flutter_test_config.dart`, reutilizando la carpeta base del comparador por defecto:
+
+```dart
+Future<void> testExecutable(FutureOr<void> Function() testMain) async {
+  final porDefecto = goldenFileComparator;
+  if (porDefecto is LocalFileComparator) {
+    goldenFileComparator = ComparadorTolerante(Uri.parse('${porDefecto.basedir}prueba_test.dart'));
+  }
+  await testMain();
+}
+```
+
+Usa la tolerancia con cuidado. Un 0,5 % de una pantalla de 390 × 844 son más de 1600 píxeles: cabe un ícono entero que desaparece. La tolerancia sirve para absorber diferencias de antialiasing entre máquinas parecidas, no para tapar un golden que nadie quiere regenerar.
+
+## Dónde guardar los goldens y cómo revisarlos
+
+- Los PNG van en el repositorio, junto a sus pruebas: `test/goldens/` o `test/features/ruta/goldens/`. Son la referencia; sin ellos la prueba no tiene contra qué comparar.
+- La carpeta `failures/` no: agrégala a `.gitignore` (`**/failures/`).
+- Nombra cada golden por widget y variante: `tarjeta_modulo_claro.png`, `tarjeta_modulo_oscuro.png`, `ruta_telefono.png`. Un golden por estado importante (vacío, cargando, con error, con datos), no uno por cada combinación posible.
+- Actualiza los goldens **a propósito**, en el mismo PR que cambia el diseño y en un commit separado (`test: actualiza goldens de la tarjeta de módulo`). Así quien revisa ve qué imágenes cambiaron.
+- En el PR, GitHub muestra los PNG modificados con un visor de imágenes (lado a lado, deslizador y superposición). Revisa cada uno: si una tarjeta que no tocaste cambió, encontraste un efecto colateral antes de que llegue al usuario.
+- Si los goldens usan fuentes reales, regéneralos en la plataforma del CI. Una práctica común es un trabajo del CI que ejecuta `flutter test --update-goldens` y sube las imágenes resultantes como artefacto cuando alguien cambia el diseño desde otro sistema operativo.
+
+<Nota tipo="dato">
+Cuántos goldens tener: pocos y valiosos. Los componentes del sistema de diseño (botones, tarjetas, campos) y dos o tres pantallas clave en claro, oscuro y un tamaño de texto grande. Una suite con cientos de goldens de pantallas completas se rompe con cada ajuste de diseño y el equipo acaba regenerándolos sin mirar, que es lo mismo que no tenerlos.
+</Nota>
+
+## alchemist y golden_toolkit
+
+Hacer a mano la superficie, el tema, las fuentes y la tolerancia en cada prueba se vuelve repetitivo. Dos paquetes lo resuelven. Ninguno está instalado en el campus, así que los ejemplos de esta sección no se pueden ejecutar aquí.
+
+**golden_toolkit** (de eBay) fue el primero en popularizar el patrón: `loadAppFonts()` para usar las fuentes reales, `multiScreenGolden` para un golden por tamaño de pantalla y `GoldenBuilder` para poner variantes en una cuadrícula. Ya no recibe mantenimiento activo; lo encontrarás en proyectos existentes.
+
+**alchemist** es la opción más usada hoy. Agrupa escenarios en una sola imagen y distingue dos tipos de golden:
+
+```dart
+// No ejecutable en el campus: alchemist no está instalado.
+import 'package:alchemist/alchemist.dart';
+
+void main() {
+  goldenTest(
+    'tarjeta de módulo',
+    fileName: 'tarjeta_modulo',
+    builder: () => GoldenTestGroup(
+      children: [
+        GoldenTestScenario(name: 'sin empezar', child: const TarjetaModulo(numero: 10, titulo: 'Calidad', completadas: 0, total: 6)),
+        GoldenTestScenario(name: 'a medias', child: const TarjetaModulo(numero: 10, titulo: 'Calidad', completadas: 3, total: 6)),
+      ],
+    ),
+  );
+}
+```
+
+- Los **goldens de plataforma** usan las fuentes reales y se generan en tu sistema operativo, para revisarlos a ojo.
+- Los **goldens de CI** sustituyen el texto por bloques de color, de modo que la imagen es idéntica en cualquier sistema. Son los que se comparan en el CI.
+
+Es la misma idea de esta lección (Ahem para comparar, fuentes reales para mirar) convertida en configuración.
+
+<Quiz preguntas={[
+  {
+    p: "Ejecutas `flutter test` sobre una prueba con `matchesGoldenFile('goldens/menu.png')` que nunca generaste. ¿Qué pasa?",
+    opciones: ["Pasa y crea la imagen", "Falla: no hay archivo contra el que comparar", "Se salta la prueba con un aviso"],
+    correcta: 1,
+    explicacion: "La imagen solo se escribe con `flutter test --update-goldens`. Sin ella, el comparador falla con `Could not be compared against non-existent file`."
+  },
+  {
+    p: "El golden de una tarjeta sale de 800 × 600 aunque la tarjeta mide 320 × 120. ¿Qué falta?",
+    opciones: ["Llamar a `pumpAndSettle` antes de comparar", "Un `RepaintBoundary` alrededor de la tarjeta", "Usar `find.byType` en vez de `find.byKey`"],
+    correcta: 1,
+    explicacion: "Se captura la capa del `RepaintBoundary` más cercano por encima del widget. Sin uno propio, es la de la pantalla entera."
+  },
+  {
+    p: "Un golden pasa en tu Mac y falla en el CI con Linux por un 0,3 % de píxeles en los bordes del texto. ¿Qué es lo más razonable?",
+    opciones: ["Subir la tolerancia al 5 %", "Generar y comparar los goldens en la plataforma del CI, o usar Ahem", "Borrar el golden"],
+    correcta: 1,
+    explicacion: "Cada sistema rasteriza las fuentes reales a su manera. Una tolerancia alta taparía cambios reales; lo correcto es comparar siempre en la misma plataforma o con una fuente que no varía."
+  },
+  {
+    p: "En una prueba pones `tester.view.physicalSize = const Size(1170, 2532)` sin `addTearDown`. ¿Qué le pasa a la siguiente prueba del archivo?",
+    opciones: ["Empieza con 800 × 600, Flutter restaura la vista", "Empieza con el tamaño de teléfono que dejaste", "Falla con un error de invariante"],
+    correcta: 1,
+    explicacion: "El cambio sobrevive a la prueba. Por eso va `addTearDown(tester.view.reset)` justo después de cambiar la vista."
+  },
+  {
+    p: "Un widget muestra \"Hace 5 minutos\" calculado con `DateTime.now()`. ¿Cómo lo haces apto para un golden?",
+    opciones: ["Esperar con `pump(const Duration(minutes: 5))`", "Recibir el reloj por constructor y pasar una fecha fija en la prueba", "Usar una tolerancia mayor"],
+    correcta: 1,
+    explicacion: "El reloj falso de `flutter test` no cambia lo que devuelve `DateTime.now()`. El widget debe recibir su fuente de tiempo, como cualquier dependencia."
+  }
+]} />

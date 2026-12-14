@@ -1,0 +1,1559 @@
+---
+titulo: Pruebas de widget
+resumen: Cómo avanza el tiempo en una prueba (pump, pump con duración y pumpAndSettle), los finders y las interacciones que más usarás, un helper para montar pantallas con sus providers, navegación con go_router, tamaños de pantalla y los errores frecuentes con sus mensajes reales.
+minutos: 35
+tarjetas:
+  - id: m10-pump-tipos
+    frente: "¿Qué diferencia hay entre `pump()`, `pump(duracion)` y `pumpAndSettle()`?"
+    reverso: "`pump()` dibuja un fotograma (aplica los `setState` pendientes). `pump(duracion)` avanza el reloj falso esa duración y dibuja. `pumpAndSettle()` repite fotogramas hasta que no quede ninguno programado; falla con `pumpAndSettle timed out` si hay una animación infinita."
+  - id: m10-finder-ambiguo
+    frente: "`tester.tap(find.byType(IconButton))` falla con \"ambiguously found multiple matching widgets\". ¿Cómo lo arreglas?"
+    reverso: "Haz el finder único: `find.byTooltip('Sumar')`, `find.byIcon(Icons.add)`, `find.byKey(...)` o `find.descendant(of: ..., matching: ...)`. Como último recurso, `.first` o `.at(i)`, que dependen del orden."
+  - id: m10-olvidar-pump
+    frente: "Tocas un botón que llama a `setState` y el `expect` siguiente no encuentra el texto nuevo. ¿Qué falta?"
+    reverso: "`await tester.pump()` después del `tap`. `tap` envía el evento, pero la interfaz no se reconstruye hasta el siguiente fotograma."
+  - id: m10-tester-view
+    frente: "¿Cómo pruebas un widget con el tamaño de un teléfono de 390 × 844?"
+    reverso: "`tester.view.physicalSize = const Size(390, 844);` y `tester.view.devicePixelRatio = 1;` antes de `pumpWidget`, y `addTearDown(tester.view.reset);` para no afectar a las otras pruebas."
+  - id: m10-snackbar-tap
+    frente: "Tocas la acción \"Deshacer\" de un SnackBar justo después de mostrarlo y aparece \"would not hit test on the specified widget\". ¿Por qué?"
+    reverso: "Tras un solo `pump()`, el SnackBar sigue fuera de la pantalla en su animación de entrada. Deja que termine con `pumpAndSettle()` (o `pump` con su duración) antes de tocar."
+---
+
+En la lección anterior montaste una pantalla con un `MockCubit` y comprobaste qué mostraba. Esta lección es el manual de `WidgetTester`: cómo avanza el tiempo dentro de una prueba, cómo encontrar exactamente el widget que quieres, cómo tocar, escribir, arrastrar y pulsar teclas, cómo montar una pantalla con todo lo que necesita y cómo probar la navegación. Lo vas a usar en todo lo que queda del curso y en tu proyecto: la mayor parte de las pruebas de una app Flutter son de este tipo.
+
+## El tiempo en una prueba de widget
+
+En `testWidgets` no hay pantalla ni reloj real. El árbol se construye cuando tú lo pides y el tiempo avanza solo cuando tú lo avanzas. Hay tres formas:
+
+| Llamada | Qué hace | Cuándo |
+|---|---|---|
+| `pumpWidget(w)` | Monta `w` como raíz y dibuja un fotograma. | Al empezar, o para reemplazar el árbol. |
+| `pump()` | Dibuja un fotograma: aplica los `setState` pendientes y los eventos de streams ya entregados. | Después de cada `tap`, `enterText` o `add` a un stream. |
+| `pump(duracion)` | Avanza el reloj falso esa duración (disparando `Timer`s y animaciones) y dibuja. | Timers, debounce, una animación con duración conocida. |
+| `pumpAndSettle()` | Repite fotogramas de 100 ms hasta que no quede ninguno programado. | Transiciones de página, diálogos, SnackBars: animaciones que terminan. |
+
+`pumpAndSettle` es cómodo pero tiene dos trampas. Si en pantalla hay algo que se anima para siempre (un `CircularProgressIndicator`, un shimmer), nunca se asienta y falla tras diez minutos de reloj falso con:
+
+```
+pumpAndSettle timed out
+```
+
+Y no espera `Future`s que no dependan de fotogramas: si tu código espera una respuesta que llega con un `Completer`, `pumpAndSettle` termina antes. En esos casos, controla tú el momento (completas el `Completer`) y luego `pump()`.
+
+## Finders
+
+Un finder describe cómo encontrar widgets en el árbol. No busca nada hasta que lo usas en `expect` o en una interacción.
+
+| Finder | Encuentra |
+|---|---|
+| `find.text('Guardar')` | Widgets `Text` (y `EditableText`) con ese texto exacto. `find.textContaining('Guard')` para una parte. |
+| `find.byKey(const Key('total'))` | El widget con esa `Key`. El más estable: no cambia si cambias el texto. |
+| `find.byType(TextField)` | Todos los widgets de ese tipo. |
+| `find.byIcon(Icons.add)` | Widgets `Icon` con ese ícono. |
+| `find.byTooltip('Sumar')` | Widgets con ese tooltip. Ideal para `IconButton`. |
+| `find.bySemanticsLabel('Papelera')` | Por etiqueta de accesibilidad (`semanticLabel` de un `Icon`, un `Semantics`). El tooltip no cuenta como etiqueta. |
+| `find.descendant(of: a, matching: b)` | Los `b` que están dentro de `a`. |
+| `find.ancestor(of: a, matching: b)` | Los `b` que contienen a `a`. |
+
+Y los matchers que los acompañan: `findsOneWidget`, `findsNothing`, `findsWidgets` (uno o más), `findsNWidgets(3)`, `findsAtLeastNWidgets(2)`.
+
+`descendant` resuelve el caso de una lista donde cada fila tiene el mismo botón:
+
+```dart
+// El botón de borrar de la fila de "Mapas del sur", no el de otra fila.
+final borrar = find.descendant(
+  of: find.byKey(const ValueKey('Mapas del sur')),
+  matching: find.byIcon(Icons.delete_outline),
+);
+await tester.tap(borrar);
+```
+
+Para leer datos del widget encontrado, `tester.widget<T>(finder)` devuelve el widget y `tester.widgetList<T>(finder)` todos. Así compruebas el **orden** de una lista:
+
+```dart
+List<String> titulos(WidgetTester tester) => tester
+    .widgetList<ListTile>(find.byType(ListTile))
+    .map((fila) => (fila.title! as Text).data!)
+    .toList();
+
+expect(titulos(tester), ['El faro de papel', 'Mapas del sur']);
+```
+
+<Nota tipo="dato">
+Por defecto los finders ignoran lo que está fuera de escena (offstage), como la pantalla anterior que queda debajo tras navegar. Por eso, después de abrir el detalle de un libro, `find.text('Catálogo')` no encuentra el título de la lista aunque siga en el árbol. Si de verdad lo necesitas: `find.text('Catálogo', skipOffstage: false)`.
+</Nota>
+
+## Interacciones
+
+```dart
+await tester.tap(find.byTooltip('Sumar'));
+await tester.longPress(find.text('El faro de papel'));
+await tester.enterText(find.byKey(const Key('lector')), 'Ana');
+await tester.testTextInput.receiveAction(TextInputAction.done); // la tecla "listo" del teclado
+await tester.drag(find.byKey(const ValueKey('Mapas del sur')), const Offset(-500, 0)); // deslizar un Dismissible
+await tester.scrollUntilVisible(find.text('Libro 40'), 200); // desplaza una lista hasta que aparezca
+await tester.sendKeyEvent(LogicalKeyboardKey.escape); // teclado físico (escritorio y web)
+await tester.pump();
+```
+
+Todas son `async` y todas necesitan su `await`. Ninguna reconstruye la interfaz por sí sola: después de interactuar, `pump()` (o `pumpAndSettle()` si la interacción dispara una animación que termina, como deslizar un `Dismissible`).
+
+`enterText` reemplaza todo el texto del campo; si el campo no tiene el foco, se lo da. `sendKeyEvent` llega al widget que tiene el foco, así que primero tiene que haber uno enfocado (con `autofocus` o tocándolo). `LogicalKeyboardKey` está en `package:flutter/services.dart`.
+
+## Errores frecuentes y sus mensajes
+
+Estos tres errores aparecen en casi todas las primeras pruebas de widget. Los mensajes son los reales.
+
+**Finder ambiguo.** Dos `IconButton` en pantalla y `tester.tap(find.byType(IconButton))`:
+
+```
+The finder "Found 2 widgets with type "IconButton": [
+  IconButton(...),
+  IconButton(...),
+]" (used in a call to "tap()") ambiguously found multiple matching widgets. The "tap()" method needs
+a single target.
+```
+
+Hazlo único con `byTooltip`, `byIcon`, `byKey` o `descendant`. `.first` y `.at(1)` funcionan, pero la prueba pasa a depender del orden de los widgets y se rompe cuando alguien los reordena.
+
+**Olvidar el pump.** Tocas un botón que hace `setState` y compruebas enseguida:
+
+```
+Expected: exactly one matching candidate
+  Actual: _TextWidgetFinder:<Found 0 widgets with text "n: 1": []>
+   Which: means none were found but one was expected
+```
+
+El `setState` ya corrió, pero el fotograma con el texto nuevo no se ha dibujado. Falta `await tester.pump()`.
+
+**Animación sin fin.** Un `CircularProgressIndicator` en pantalla y `pumpAndSettle()`: `pumpAndSettle timed out`. Usa `pump()`, o `pump(const Duration(milliseconds: 500))` si necesitas que avance algo.
+
+Dos más que verás pronto:
+
+- `The finder "Found 0 widgets with text "Libro 40": []" (used in a call to "tap()") could not find any matching widgets.` El widget no está en el árbol. En un `ListView` largo, las filas que no caben no se construyen: primero `scrollUntilVisible`.
+- `Warning: A call to tap() with finder ... derived an Offset (...) that would not hit test on the specified widget.` El widget existe pero el toque no le llega: está fuera de la pantalla de 800 × 600 o tapado. El caso típico es la acción de un SnackBar tocada tras un solo `pump()`, cuando todavía está entrando desde abajo. Es solo un aviso: la prueba sigue, el toque no hizo nada y el fallo aparece más adelante, lejos de la causa.
+
+```flutter ejercicio id="m10l3-arreglar" titulo="Arreglar una prueba rota"
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class Ejemplares extends StatefulWidget {
+  const Ejemplares({super.key, required this.guardar});
+
+  final Future<void> Function(int cantidad) guardar;
+
+  @override
+  State<Ejemplares> createState() => _EjemplaresState();
+}
+
+class _EjemplaresState extends State<Ejemplares> {
+  int _cantidad = 0;
+  bool _guardando = false;
+  String? _aviso;
+
+  Future<void> _guardar() async {
+    setState(() => _guardando = true);
+    await widget.guardar(_cantidad);
+    if (!mounted) return;
+    setState(() {
+      _guardando = false;
+      _aviso = 'Guardado: $_cantidad';
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Column(
+        children: [
+          Text('Ejemplares: $_cantidad'),
+          Row(
+            children: [
+              IconButton(
+                tooltip: 'Restar',
+                icon: const Icon(Icons.remove),
+                onPressed: _cantidad > 0 ? () => setState(() => _cantidad--) : null,
+              ),
+              IconButton(
+                tooltip: 'Sumar',
+                icon: const Icon(Icons.add),
+                onPressed: () => setState(() => _cantidad++),
+              ),
+            ],
+          ),
+          if (_guardando)
+            const CircularProgressIndicator()
+          else
+            FilledButton(onPressed: _guardar, child: const Text('Guardar')),
+          if (_aviso != null) Text(_aviso!),
+        ],
+      ),
+    );
+  }
+}
+
+// Estas pruebas están bien pensadas pero tienen tres errores clásicos:
+// un finder ambiguo, un pump olvidado y un pumpAndSettle con una
+// animación que no termina. Arréglalas sin quitar ninguna comprobación.
+void pruebasDelAlumno(Widget Function(Future<void> Function(int cantidad) guardar) crear) {
+  testWidgets('sumar dos veces y restar una deja 1', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: crear((_) async {})));
+
+    await tester.tap(find.byType(IconButton));
+    await tester.pump();
+    await tester.tap(find.byType(IconButton));
+    await tester.pump();
+    await tester.tap(find.byTooltip('Restar'));
+    expect(find.text('Ejemplares: 1'), findsOneWidget);
+  });
+
+  testWidgets('guardar muestra el progreso y después el aviso', (tester) async {
+    final guardado = Completer<void>();
+    int? recibido;
+    await tester.pumpWidget(MaterialApp(
+      home: crear((cantidad) {
+        recibido = cantidad;
+        return guardado.future;
+      }),
+    ));
+    await tester.tap(find.byTooltip('Sumar'));
+    await tester.pump();
+
+    await tester.tap(find.text('Guardar'));
+    await tester.pumpAndSettle();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(recibido, 1);
+
+    guardado.complete();
+    await tester.pump();
+    expect(find.text('Guardado: 1'), findsOneWidget);
+  });
+}
+```
+
+```dart prueba para="m10l3-arreglar"
+// ignore_for_file: implementation_imports, depend_on_referenced_packages
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:test_api/scaffolding.dart' show registerException;
+import 'package:test_api/src/backend/declarer.dart';
+import 'package:test_api/src/backend/group.dart';
+import 'package:test_api/src/backend/runtime.dart';
+import 'package:test_api/src/backend/suite.dart';
+import 'package:test_api/src/backend/suite_platform.dart';
+import 'package:test_api/src/backend/test.dart' as api;
+import 'package:ejercicio/ejercicio.dart';
+
+/// Ejemplares con tres errores posibles, para crear mutantes.
+class Mutante extends StatefulWidget {
+  const Mutante({
+    super.key,
+    required this.guardar,
+    this.restarSuma = false,
+    this.sinProgreso = false,
+    this.guardaCero = false,
+  });
+
+  final Future<void> Function(int cantidad) guardar;
+  final bool restarSuma;
+  final bool sinProgreso;
+  final bool guardaCero;
+
+  @override
+  State<Mutante> createState() => _MutanteState();
+}
+
+class _MutanteState extends State<Mutante> {
+  int _cantidad = 0;
+  bool _guardando = false;
+  String? _aviso;
+
+  Future<void> _guardar() async {
+    setState(() => _guardando = true);
+    await widget.guardar(widget.guardaCero ? 0 : _cantidad);
+    if (!mounted) return;
+    setState(() {
+      _guardando = false;
+      _aviso = 'Guardado: $_cantidad';
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Column(
+        children: [
+          Text('Ejemplares: $_cantidad'),
+          Row(
+            children: [
+              IconButton(
+                tooltip: 'Restar',
+                icon: const Icon(Icons.remove),
+                onPressed: _cantidad > 0
+                    ? () => setState(() => widget.restarSuma ? _cantidad++ : _cantidad--)
+                    : null,
+              ),
+              IconButton(
+                tooltip: 'Sumar',
+                icon: const Icon(Icons.add),
+                onPressed: () => setState(() => _cantidad++),
+              ),
+            ],
+          ),
+          if (_guardando && !widget.sinProgreso)
+            const CircularProgressIndicator()
+          else
+            FilledButton(onPressed: _guardar, child: const Text('Guardar')),
+          if (_aviso != null) Text(_aviso!),
+        ],
+      ),
+    );
+  }
+}
+
+void main() {
+  group('con la versión correcta', () {
+    pruebasDelAlumno((guardar) => Ejemplares(guardar: guardar));
+  });
+
+  final mutantes = <String, Widget Function(Future<void> Function(int))>{
+    'restar también suma': (g) => Mutante(guardar: g, restarSuma: true),
+    'no muestra el progreso mientras guarda': (g) => Mutante(guardar: g, sinProgreso: true),
+    'guarda siempre 0': (g) => Mutante(guardar: g, guardaCero: true),
+  };
+  mutantes.forEach((error, crear) {
+    test('tus pruebas detectan: $error', () async {
+      await exigirQueAlgunaFalle(() => pruebasDelAlumno(crear));
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Herramienta del campus. Declara tus pruebas en un grupo aparte y las corre
+// una por una, sin que sus fallos cuenten como fallos de este archivo. Es lo
+// que hace flutter test por dentro (API interna de test_api); en tu proyecto
+// no la necesitas.
+// ---------------------------------------------------------------------------
+
+Future<void> exigirQueAlgunaFalle(void Function() declarar) async {
+  final (:pasan, :fallan) = await correrAparte(declarar);
+  if (pasan + fallan == 0) fail('pruebasDelAlumno no declara ninguna prueba.');
+  if (fallan == 0) {
+    final cuantas = pasan == 1 ? 'Tu única prueba pasa' : 'Tus $pasan pruebas pasan';
+    fail('$cuantas también con esta versión equivocada. Falta una prueba que la detecte.');
+  }
+}
+
+Future<({int pasan, int fallan})> correrAparte(void Function() declarar) async {
+  final declarer = Declarer()..declare(declarar);
+  final raiz = declarer.build();
+  final suite = Suite(raiz, SuitePlatform(Runtime.vm));
+  var pasan = 0, fallan = 0;
+  final reportar = reportTestException;
+  // Los fallos aquí son esperados: se registran sin imprimir el informe.
+  reportTestException = (detalles, _) => registerException(detalles.exception, detalles.stack ?? StackTrace.empty);
+
+  Future<void> correr(Group grupo, List<Group> padres) async {
+    final ruta = [...padres, grupo];
+    if (grupo.setUpAll case final antes?) {
+      final vivo = antes.load(suite, groups: ruta);
+      await vivo.run();
+      if (vivo.state.result.isFailing) {
+        fallan++;
+        return;
+      }
+    }
+    for (final entrada in grupo.entries) {
+      if (entrada is Group) {
+        await correr(entrada, ruta);
+      } else if (entrada is api.Test) {
+        final vivo = entrada.load(suite, groups: ruta);
+        await vivo.run();
+        vivo.state.result.isFailing ? fallan++ : pasan++;
+      }
+    }
+    if (grupo.tearDownAll case final despues?) await despues.load(suite, groups: ruta).run();
+  }
+
+  try {
+    await correr(raiz, const []);
+  } finally {
+    reportTestException = reportar;
+  }
+  return (pasan: pasan, fallan: fallan);
+}
+```
+
+```flutter solucion para="m10l3-arreglar"
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class Ejemplares extends StatefulWidget {
+  const Ejemplares({super.key, required this.guardar});
+
+  final Future<void> Function(int cantidad) guardar;
+
+  @override
+  State<Ejemplares> createState() => _EjemplaresState();
+}
+
+class _EjemplaresState extends State<Ejemplares> {
+  int _cantidad = 0;
+  bool _guardando = false;
+  String? _aviso;
+
+  Future<void> _guardar() async {
+    setState(() => _guardando = true);
+    await widget.guardar(_cantidad);
+    if (!mounted) return;
+    setState(() {
+      _guardando = false;
+      _aviso = 'Guardado: $_cantidad';
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Column(
+        children: [
+          Text('Ejemplares: $_cantidad'),
+          Row(
+            children: [
+              IconButton(
+                tooltip: 'Restar',
+                icon: const Icon(Icons.remove),
+                onPressed: _cantidad > 0 ? () => setState(() => _cantidad--) : null,
+              ),
+              IconButton(
+                tooltip: 'Sumar',
+                icon: const Icon(Icons.add),
+                onPressed: () => setState(() => _cantidad++),
+              ),
+            ],
+          ),
+          if (_guardando)
+            const CircularProgressIndicator()
+          else
+            FilledButton(onPressed: _guardar, child: const Text('Guardar')),
+          if (_aviso != null) Text(_aviso!),
+        ],
+      ),
+    );
+  }
+}
+
+void pruebasDelAlumno(Widget Function(Future<void> Function(int cantidad) guardar) crear) {
+  testWidgets('sumar dos veces y restar una deja 1', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: crear((_) async {})));
+
+    await tester.tap(find.byTooltip('Sumar'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('Sumar'));
+    await tester.pump();
+    await tester.tap(find.byTooltip('Restar'));
+    await tester.pump();
+    expect(find.text('Ejemplares: 1'), findsOneWidget);
+  });
+
+  testWidgets('guardar muestra el progreso y después el aviso', (tester) async {
+    final guardado = Completer<void>();
+    int? recibido;
+    await tester.pumpWidget(MaterialApp(
+      home: crear((cantidad) {
+        recibido = cantidad;
+        return guardado.future;
+      }),
+    ));
+    await tester.tap(find.byTooltip('Sumar'));
+    await tester.pump();
+
+    await tester.tap(find.text('Guardar'));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(recibido, 1);
+
+    guardado.complete();
+    await tester.pump();
+    expect(find.text('Guardado: 1'), findsOneWidget);
+  });
+}
+```
+
+Fíjate en el `Completer` de la segunda prueba (módulo 3): la prueba decide cuándo termina el guardado. Así puede mirar la pantalla **durante** la espera, que es donde vive el indicador de progreso. Con una función que termina enseguida (`(_) async {}`), el indicador aparecería y desaparecería entre dos fotogramas y no habría forma de comprobarlo.
+
+## Un helper para montar pantallas
+
+Casi todas las pantallas necesitan un `MaterialApp` (por el tema, la dirección del texto, los `Navigator` y `ScaffoldMessenger`) y casi todas dependen de algún provider. Repetir ese envoltorio en cada prueba ensucia y, peor, hace que cada prueba lo arme un poco distinto. Escríbelo una vez, como función o como extensión de `WidgetTester`:
+
+```dart
+extension MontarPantalla on WidgetTester {
+  Future<void> montar(Widget pantalla, {required PrestamosCubit cubit}) {
+    return pumpWidget(
+      MaterialApp(
+        theme: temaDeLaApp, // el mismo de main.dart: la prueba ve lo que ve el usuario
+        home: BlocProvider<PrestamosCubit>.value(value: cubit, child: pantalla),
+      ),
+    );
+  }
+}
+
+// En cada prueba:
+await tester.montar(const PantallaPrestamos(), cubit: cubit);
+```
+
+Si la app usa localizaciones (módulo 5), agrega en el helper los mismos `localizationsDelegates` y `supportedLocales` que en `main.dart`; si no, los widgets que leen `AppLocalizations.of(context)` fallan al construirse. En un proyecto real, ese helper vive en `test/helpers/montar.dart` y lo importan todas las pruebas.
+
+## Formularios
+
+Un formulario se prueba como lo usa una persona: escribe en los campos, pulsa el botón y mira los mensajes. Con `Key` en cada campo, los finders no dependen de las etiquetas:
+
+```dart
+await tester.enterText(find.byKey(const Key('lector')), 'Ana');
+await tester.tap(find.text('Reservar'));
+await tester.pump();
+expect(find.text('Entre 1 y 30 días'), findsOneWidget);
+```
+
+Para comprobar qué recibe el callback de envío, pásale una función que guarde los argumentos en variables de la prueba. Y comprueba también lo contrario: con datos inválidos, el callback **no** se llama.
+
+```flutter ejercicio id="m10l3-formulario" titulo="Pruebas de un formulario"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class FormularioReserva extends StatefulWidget {
+  const FormularioReserva({super.key, required this.alReservar});
+
+  final void Function(String lector, int dias) alReservar;
+
+  @override
+  State<FormularioReserva> createState() => _FormularioReservaState();
+}
+
+class _FormularioReservaState extends State<FormularioReserva> {
+  final _formulario = GlobalKey<FormState>();
+  final _lector = TextEditingController();
+  final _dias = TextEditingController();
+
+  @override
+  void dispose() {
+    _lector.dispose();
+    _dias.dispose();
+    super.dispose();
+  }
+
+  void _enviar() {
+    if (!_formulario.currentState!.validate()) return;
+    widget.alReservar(_lector.text.trim(), int.parse(_dias.text));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Form(
+        key: _formulario,
+        child: Column(
+          children: [
+            TextFormField(
+              key: const Key('lector'),
+              controller: _lector,
+              decoration: const InputDecoration(labelText: 'Lector'),
+              validator: (v) => (v == null || v.trim().isEmpty) ? 'Escribe el nombre del lector' : null,
+            ),
+            TextFormField(
+              key: const Key('dias'),
+              controller: _dias,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Días'),
+              validator: (v) {
+                final dias = int.tryParse(v ?? '');
+                if (dias == null || dias < 1 || dias > 30) return 'Entre 1 y 30 días';
+                return null;
+              },
+            ),
+            FilledButton(onPressed: _enviar, child: const Text('Reservar')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// Escribe las pruebas de widget del formulario. Los campos tienen las Key
+// 'lector' y 'dias'. Hay cuatro mutantes: el lector vacío, los límites
+// de los días y los espacios del nombre. Usa crearFormulario(...) con una
+// función que guarde lo que recibe.
+void pruebasDelAlumno(Widget Function(void Function(String lector, int dias) alReservar) crearFormulario) {
+  testWidgets('con datos válidos llama a alReservar', (tester) async {
+    String? lector;
+    int? dias;
+    await tester.pumpWidget(MaterialApp(
+      home: crearFormulario((l, d) {
+        lector = l;
+        dias = d;
+      }),
+    ));
+
+    await tester.enterText(find.byKey(const Key('lector')), 'Ana');
+    await tester.enterText(find.byKey(const Key('dias')), '7');
+    await tester.tap(find.text('Reservar'));
+    await tester.pump();
+
+    expect(lector, isNotNull);
+    expect(dias, isNotNull);
+  });
+}
+```
+
+```dart prueba para="m10l3-formulario"
+// ignore_for_file: implementation_imports, depend_on_referenced_packages
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:test_api/scaffolding.dart' show registerException;
+import 'package:test_api/src/backend/declarer.dart';
+import 'package:test_api/src/backend/group.dart';
+import 'package:test_api/src/backend/runtime.dart';
+import 'package:test_api/src/backend/suite.dart';
+import 'package:test_api/src/backend/suite_platform.dart';
+import 'package:test_api/src/backend/test.dart' as api;
+import 'package:ejercicio/ejercicio.dart';
+
+/// Formulario con reglas configurables, para crear mutantes.
+class Mutante extends StatefulWidget {
+  const Mutante({
+    super.key,
+    required this.alReservar,
+    this.exigeLector = true,
+    this.minimo = 1,
+    this.maximo = 30,
+    this.recorta = true,
+  });
+
+  final void Function(String lector, int dias) alReservar;
+  final bool exigeLector;
+  final int minimo;
+  final int maximo;
+  final bool recorta;
+
+  @override
+  State<Mutante> createState() => _MutanteState();
+}
+
+class _MutanteState extends State<Mutante> {
+  final _formulario = GlobalKey<FormState>();
+  final _lector = TextEditingController();
+  final _dias = TextEditingController();
+
+  @override
+  void dispose() {
+    _lector.dispose();
+    _dias.dispose();
+    super.dispose();
+  }
+
+  void _enviar() {
+    if (!_formulario.currentState!.validate()) return;
+    widget.alReservar(widget.recorta ? _lector.text.trim() : _lector.text, int.parse(_dias.text));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Form(
+        key: _formulario,
+        child: Column(
+          children: [
+            TextFormField(
+              key: const Key('lector'),
+              controller: _lector,
+              decoration: const InputDecoration(labelText: 'Lector'),
+              validator: (v) => widget.exigeLector && (v == null || v.trim().isEmpty)
+                  ? 'Escribe el nombre del lector'
+                  : null,
+            ),
+            TextFormField(
+              key: const Key('dias'),
+              controller: _dias,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Días'),
+              validator: (v) {
+                final dias = int.tryParse(v ?? '');
+                if (dias == null || dias < widget.minimo || dias > widget.maximo) return 'Entre 1 y 30 días';
+                return null;
+              },
+            ),
+            FilledButton(onPressed: _enviar, child: const Text('Reservar')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+void main() {
+  group('con la versión correcta', () {
+    pruebasDelAlumno((alReservar) => FormularioReserva(alReservar: alReservar));
+  });
+
+  final mutantes = <String, Widget Function(void Function(String, int))>{
+    'acepta un lector vacío': (f) => Mutante(alReservar: f, exigeLector: false),
+    'acepta 31 días': (f) => Mutante(alReservar: f, maximo: 31),
+    'rechaza 30 días': (f) => Mutante(alReservar: f, maximo: 29),
+    'no quita los espacios del nombre del lector': (f) => Mutante(alReservar: f, recorta: false),
+  };
+  mutantes.forEach((error, crear) {
+    test('tus pruebas detectan: $error', () async {
+      await exigirQueAlgunaFalle(() => pruebasDelAlumno(crear));
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Herramienta del campus. Declara tus pruebas en un grupo aparte y las corre
+// una por una, sin que sus fallos cuenten como fallos de este archivo. Es lo
+// que hace flutter test por dentro (API interna de test_api); en tu proyecto
+// no la necesitas.
+// ---------------------------------------------------------------------------
+
+Future<void> exigirQueAlgunaFalle(void Function() declarar) async {
+  final (:pasan, :fallan) = await correrAparte(declarar);
+  if (pasan + fallan == 0) fail('pruebasDelAlumno no declara ninguna prueba.');
+  if (fallan == 0) {
+    final cuantas = pasan == 1 ? 'Tu única prueba pasa' : 'Tus $pasan pruebas pasan';
+    fail('$cuantas también con esta versión equivocada. Falta una prueba que la detecte.');
+  }
+}
+
+Future<({int pasan, int fallan})> correrAparte(void Function() declarar) async {
+  final declarer = Declarer()..declare(declarar);
+  final raiz = declarer.build();
+  final suite = Suite(raiz, SuitePlatform(Runtime.vm));
+  var pasan = 0, fallan = 0;
+  final reportar = reportTestException;
+  // Los fallos aquí son esperados: se registran sin imprimir el informe.
+  reportTestException = (detalles, _) => registerException(detalles.exception, detalles.stack ?? StackTrace.empty);
+
+  Future<void> correr(Group grupo, List<Group> padres) async {
+    final ruta = [...padres, grupo];
+    if (grupo.setUpAll case final antes?) {
+      final vivo = antes.load(suite, groups: ruta);
+      await vivo.run();
+      if (vivo.state.result.isFailing) {
+        fallan++;
+        return;
+      }
+    }
+    for (final entrada in grupo.entries) {
+      if (entrada is Group) {
+        await correr(entrada, ruta);
+      } else if (entrada is api.Test) {
+        final vivo = entrada.load(suite, groups: ruta);
+        await vivo.run();
+        vivo.state.result.isFailing ? fallan++ : pasan++;
+      }
+    }
+    if (grupo.tearDownAll case final despues?) await despues.load(suite, groups: ruta).run();
+  }
+
+  try {
+    await correr(raiz, const []);
+  } finally {
+    reportTestException = reportar;
+  }
+  return (pasan: pasan, fallan: fallan);
+}
+```
+
+```flutter solucion para="m10l3-formulario"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class FormularioReserva extends StatefulWidget {
+  const FormularioReserva({super.key, required this.alReservar});
+
+  final void Function(String lector, int dias) alReservar;
+
+  @override
+  State<FormularioReserva> createState() => _FormularioReservaState();
+}
+
+class _FormularioReservaState extends State<FormularioReserva> {
+  final _formulario = GlobalKey<FormState>();
+  final _lector = TextEditingController();
+  final _dias = TextEditingController();
+
+  @override
+  void dispose() {
+    _lector.dispose();
+    _dias.dispose();
+    super.dispose();
+  }
+
+  void _enviar() {
+    if (!_formulario.currentState!.validate()) return;
+    widget.alReservar(_lector.text.trim(), int.parse(_dias.text));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Form(
+        key: _formulario,
+        child: Column(
+          children: [
+            TextFormField(
+              key: const Key('lector'),
+              controller: _lector,
+              decoration: const InputDecoration(labelText: 'Lector'),
+              validator: (v) => (v == null || v.trim().isEmpty) ? 'Escribe el nombre del lector' : null,
+            ),
+            TextFormField(
+              key: const Key('dias'),
+              controller: _dias,
+              keyboardType: TextInputType.number,
+              decoration: const InputDecoration(labelText: 'Días'),
+              validator: (v) {
+                final dias = int.tryParse(v ?? '');
+                if (dias == null || dias < 1 || dias > 30) return 'Entre 1 y 30 días';
+                return null;
+              },
+            ),
+            FilledButton(onPressed: _enviar, child: const Text('Reservar')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+void pruebasDelAlumno(Widget Function(void Function(String lector, int dias) alReservar) crearFormulario) {
+  // Lo que recibió alReservar en la prueba actual (null si no se llamó).
+  String? lector;
+  int? dias;
+
+  setUp(() {
+    lector = null;
+    dias = null;
+  });
+
+  Future<void> llenarYReservar(WidgetTester tester, {required String nombre, required String plazo}) async {
+    await tester.pumpWidget(MaterialApp(
+      home: crearFormulario((l, d) {
+        lector = l;
+        dias = d;
+      }),
+    ));
+    await tester.enterText(find.byKey(const Key('lector')), nombre);
+    await tester.enterText(find.byKey(const Key('dias')), plazo);
+    await tester.tap(find.text('Reservar'));
+    await tester.pump();
+  }
+
+  testWidgets('con datos válidos envía el lector sin espacios y los días', (tester) async {
+    await llenarYReservar(tester, nombre: '  Ana  ', plazo: '7');
+    expect(lector, 'Ana');
+    expect(dias, 7);
+  });
+
+  testWidgets('sin lector muestra el error y no envía', (tester) async {
+    await llenarYReservar(tester, nombre: '', plazo: '7');
+    expect(find.text('Escribe el nombre del lector'), findsOneWidget);
+    expect(lector, isNull);
+  });
+
+  testWidgets('acepta 30 días', (tester) async {
+    await llenarYReservar(tester, nombre: 'Ana', plazo: '30');
+    expect(dias, 30);
+  });
+
+  testWidgets('rechaza 31 días', (tester) async {
+    await llenarYReservar(tester, nombre: 'Ana', plazo: '31');
+    expect(find.text('Entre 1 y 30 días'), findsOneWidget);
+    expect(dias, isNull);
+  });
+
+  testWidgets('rechaza 0 días', (tester) async {
+    await llenarYReservar(tester, nombre: 'Ana', plazo: '0');
+    expect(find.text('Entre 1 y 30 días'), findsOneWidget);
+    expect(dias, isNull);
+  });
+}
+```
+
+La función `llenarYReservar` es el mismo helper de antes, a la medida de este formulario: cada prueba dice solo lo que la distingue (el nombre y el plazo) y lo que espera. El `setUp` reinicia las variables capturadas; sin él, una prueba podría pasar con lo que dejó la anterior.
+
+## Una lista con borrado y deshacer
+
+Borrar con un SnackBar de "Deshacer" es un patrón con tres puntos frágiles: que se borre la fila correcta, que deshacer la devuelva **a su lugar** y que el estado vacío aparezca cuando no queda nada. La técnica de `widgetList` para leer el orden de las filas sirve aquí, y la acción del SnackBar necesita que la animación de entrada termine antes de tocarla.
+
+```flutter ejercicio id="m10l3-lista" titulo="Pruebas de una lista con borrado"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class ListaReservas extends StatefulWidget {
+  const ListaReservas({super.key, required this.iniciales});
+
+  final List<String> iniciales;
+
+  @override
+  State<ListaReservas> createState() => _ListaReservasState();
+}
+
+class _ListaReservasState extends State<ListaReservas> {
+  late final List<String> _reservas = [...widget.iniciales];
+
+  void _borrar(int indice) {
+    final libro = _reservas[indice];
+    setState(() => _reservas.removeAt(indice));
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text('Borraste $libro'),
+        action: SnackBarAction(
+          label: 'Deshacer',
+          onPressed: () => setState(() => _reservas.insert(indice, libro)),
+        ),
+      ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: _reservas.isEmpty
+          ? const Center(child: Text('Sin reservas'))
+          : ListView(
+              children: [
+                for (final (indice, libro) in _reservas.indexed)
+                  ListTile(
+                    key: ValueKey(libro),
+                    title: Text(libro),
+                    trailing: IconButton(
+                      tooltip: 'Borrar $libro',
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () => _borrar(indice),
+                    ),
+                  ),
+              ],
+            ),
+    );
+  }
+}
+
+// Escribe las pruebas de widget de la lista. Hay cuatro mutantes: qué
+// fila se borra, dónde vuelve al deshacer, si deshacer hace algo y el
+// mensaje "Sin reservas". Usa crearLista([...]) con tus propios libros.
+void pruebasDelAlumno(Widget Function(List<String> iniciales) crearLista) {
+  testWidgets('muestra las reservas', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: crearLista(['El faro de papel', 'Mapas del sur'])));
+    expect(find.byType(ListTile), findsNWidgets(2));
+  });
+}
+```
+
+```dart prueba para="m10l3-lista"
+// ignore_for_file: implementation_imports, depend_on_referenced_packages
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:test_api/scaffolding.dart' show registerException;
+import 'package:test_api/src/backend/declarer.dart';
+import 'package:test_api/src/backend/group.dart';
+import 'package:test_api/src/backend/runtime.dart';
+import 'package:test_api/src/backend/suite.dart';
+import 'package:test_api/src/backend/suite_platform.dart';
+import 'package:test_api/src/backend/test.dart' as api;
+import 'package:ejercicio/ejercicio.dart';
+
+/// Lista con errores configurables, para crear mutantes.
+class Mutante extends StatefulWidget {
+  const Mutante({
+    super.key,
+    required this.iniciales,
+    this.borraElPrimero = false,
+    this.deshacerAlFinal = false,
+    this.deshacerNoHaceNada = false,
+    this.sinMensajeVacio = false,
+  });
+
+  final List<String> iniciales;
+  final bool borraElPrimero;
+  final bool deshacerAlFinal;
+  final bool deshacerNoHaceNada;
+  final bool sinMensajeVacio;
+
+  @override
+  State<Mutante> createState() => _MutanteState();
+}
+
+class _MutanteState extends State<Mutante> {
+  late final List<String> _reservas = [...widget.iniciales];
+
+  void _borrar(int indice) {
+    final i = widget.borraElPrimero ? 0 : indice;
+    final libro = _reservas[i];
+    setState(() => _reservas.removeAt(i));
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text('Borraste $libro'),
+        action: SnackBarAction(
+          label: 'Deshacer',
+          onPressed: () {
+            if (widget.deshacerNoHaceNada) return;
+            setState(() => widget.deshacerAlFinal ? _reservas.add(libro) : _reservas.insert(i, libro));
+          },
+        ),
+      ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: _reservas.isEmpty && !widget.sinMensajeVacio
+          ? const Center(child: Text('Sin reservas'))
+          : ListView(
+              children: [
+                for (final (indice, libro) in _reservas.indexed)
+                  ListTile(
+                    key: ValueKey(libro),
+                    title: Text(libro),
+                    trailing: IconButton(
+                      tooltip: 'Borrar $libro',
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () => _borrar(indice),
+                    ),
+                  ),
+              ],
+            ),
+    );
+  }
+}
+
+void main() {
+  group('con la versión correcta', () {
+    pruebasDelAlumno((iniciales) => ListaReservas(iniciales: iniciales));
+  });
+
+  final mutantes = <String, Widget Function(List<String>)>{
+    'borra siempre la primera fila': (l) => Mutante(iniciales: l, borraElPrimero: true),
+    'deshacer devuelve el libro al final de la lista': (l) => Mutante(iniciales: l, deshacerAlFinal: true),
+    'deshacer no hace nada': (l) => Mutante(iniciales: l, deshacerNoHaceNada: true),
+    'al borrar todo no muestra "Sin reservas"': (l) => Mutante(iniciales: l, sinMensajeVacio: true),
+  };
+  mutantes.forEach((error, crear) {
+    test('tus pruebas detectan: $error', () async {
+      await exigirQueAlgunaFalle(() => pruebasDelAlumno(crear));
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Herramienta del campus. Declara tus pruebas en un grupo aparte y las corre
+// una por una, sin que sus fallos cuenten como fallos de este archivo. Es lo
+// que hace flutter test por dentro (API interna de test_api); en tu proyecto
+// no la necesitas.
+// ---------------------------------------------------------------------------
+
+Future<void> exigirQueAlgunaFalle(void Function() declarar) async {
+  final (:pasan, :fallan) = await correrAparte(declarar);
+  if (pasan + fallan == 0) fail('pruebasDelAlumno no declara ninguna prueba.');
+  if (fallan == 0) {
+    final cuantas = pasan == 1 ? 'Tu única prueba pasa' : 'Tus $pasan pruebas pasan';
+    fail('$cuantas también con esta versión equivocada. Falta una prueba que la detecte.');
+  }
+}
+
+Future<({int pasan, int fallan})> correrAparte(void Function() declarar) async {
+  final declarer = Declarer()..declare(declarar);
+  final raiz = declarer.build();
+  final suite = Suite(raiz, SuitePlatform(Runtime.vm));
+  var pasan = 0, fallan = 0;
+  final reportar = reportTestException;
+  // Los fallos aquí son esperados: se registran sin imprimir el informe.
+  reportTestException = (detalles, _) => registerException(detalles.exception, detalles.stack ?? StackTrace.empty);
+
+  Future<void> correr(Group grupo, List<Group> padres) async {
+    final ruta = [...padres, grupo];
+    if (grupo.setUpAll case final antes?) {
+      final vivo = antes.load(suite, groups: ruta);
+      await vivo.run();
+      if (vivo.state.result.isFailing) {
+        fallan++;
+        return;
+      }
+    }
+    for (final entrada in grupo.entries) {
+      if (entrada is Group) {
+        await correr(entrada, ruta);
+      } else if (entrada is api.Test) {
+        final vivo = entrada.load(suite, groups: ruta);
+        await vivo.run();
+        vivo.state.result.isFailing ? fallan++ : pasan++;
+      }
+    }
+    if (grupo.tearDownAll case final despues?) await despues.load(suite, groups: ruta).run();
+  }
+
+  try {
+    await correr(raiz, const []);
+  } finally {
+    reportTestException = reportar;
+  }
+  return (pasan: pasan, fallan: fallan);
+}
+```
+
+```flutter solucion para="m10l3-lista"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class ListaReservas extends StatefulWidget {
+  const ListaReservas({super.key, required this.iniciales});
+
+  final List<String> iniciales;
+
+  @override
+  State<ListaReservas> createState() => _ListaReservasState();
+}
+
+class _ListaReservasState extends State<ListaReservas> {
+  late final List<String> _reservas = [...widget.iniciales];
+
+  void _borrar(int indice) {
+    final libro = _reservas[indice];
+    setState(() => _reservas.removeAt(indice));
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(
+        content: Text('Borraste $libro'),
+        action: SnackBarAction(
+          label: 'Deshacer',
+          onPressed: () => setState(() => _reservas.insert(indice, libro)),
+        ),
+      ));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: _reservas.isEmpty
+          ? const Center(child: Text('Sin reservas'))
+          : ListView(
+              children: [
+                for (final (indice, libro) in _reservas.indexed)
+                  ListTile(
+                    key: ValueKey(libro),
+                    title: Text(libro),
+                    trailing: IconButton(
+                      tooltip: 'Borrar $libro',
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () => _borrar(indice),
+                    ),
+                  ),
+              ],
+            ),
+    );
+  }
+}
+
+extension on WidgetTester {
+  /// Los títulos de las filas, en el orden en que aparecen.
+  List<String> titulos() => widgetList<ListTile>(find.byType(ListTile))
+      .map((fila) => (fila.title! as Text).data!)
+      .toList();
+
+  Future<void> borrar(String libro) async {
+    await tap(find.byTooltip('Borrar $libro'));
+    await pumpAndSettle(); // deja que el SnackBar termine de entrar
+  }
+}
+
+void pruebasDelAlumno(Widget Function(List<String> iniciales) crearLista) {
+  const libros = ['El faro de papel', 'Mapas del sur', 'Cartas al río'];
+
+  testWidgets('borrar quita esa fila y avisa', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: crearLista(libros)));
+
+    await tester.borrar('Mapas del sur');
+
+    expect(tester.titulos(), ['El faro de papel', 'Cartas al río']);
+    expect(find.text('Borraste Mapas del sur'), findsOneWidget);
+  });
+
+  testWidgets('deshacer devuelve el libro a su lugar', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: crearLista(libros)));
+    await tester.borrar('Mapas del sur');
+
+    await tester.tap(find.text('Deshacer'));
+    await tester.pumpAndSettle();
+
+    expect(tester.titulos(), libros);
+  });
+
+  testWidgets('al borrar todo muestra "Sin reservas"', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: crearLista(['El faro de papel'])));
+
+    await tester.borrar('El faro de papel');
+
+    expect(find.byType(ListTile), findsNothing);
+    expect(find.text('Sin reservas'), findsOneWidget);
+  });
+}
+```
+
+Las extensiones `titulos` y `borrar` son el helper de la sección anterior en pequeño. Fíjate en que borrar la fila del **medio** es lo que atrapa "borra siempre la primera fila" y "deshacer devuelve el libro al final": con la primera o la última, ambos mutantes producen la lista correcta por casualidad. Elegir el dato de la prueba vuelve a ser la mitad del trabajo, como en SM-2.
+
+## Navegación con go_router
+
+Para probar la navegación monta la app con un `GoRouter` **nuevo en cada prueba** (guarda la ubicación actual, y uno compartido arrastraría la ruta de la prueba anterior):
+
+```dart
+testWidgets('tocar un libro abre su detalle y se puede volver', (tester) async {
+  final router = crearRouter();
+  await tester.pumpWidget(MaterialApp.router(routerConfig: router));
+
+  await tester.tap(find.text('Mapas del sur'));
+  await tester.pumpAndSettle(); // la transición de página es una animación
+  expect(router.routerDelegate.currentConfiguration.uri.toString(), '/libro/2');
+  expect(find.text('Libro 2'), findsOneWidget);
+
+  await tester.tap(find.byType(BackButton));
+  await tester.pumpAndSettle();
+  expect(find.text('Catálogo'), findsOneWidget);
+});
+```
+
+Tras un `go`, un solo `pump()` no basta: go_router procesa el cambio de ruta y luego la página nueva entra con su transición. `pumpAndSettle()` cubre las dos cosas. Para empezar una prueba directamente en una pantalla profunda, llama a `router.go('/libro/2')` antes de `pumpWidget` o pásale `initialLocation` al crear el router.
+
+El botón de volver solo aparece si debajo hay otra página. Con go_router eso depende de cómo declaras las rutas: `go('/libro/2')` hacia una ruta **anidada** bajo `/` arma la pila catálogo y detalle; hacia una ruta de primer nivel, el detalle queda solo y no hay a dónde volver. Es justo el tipo de error que una prueba de navegación atrapa y una revisión a ojo no.
+
+```flutter ejercicio id="m10l3-router" titulo="Probar la navegación"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+
+const libros = {'1': 'El faro de papel', '2': 'Mapas del sur'};
+
+class PantallaCatalogo extends StatelessWidget {
+  const PantallaCatalogo({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Catálogo')),
+      body: ListView(
+        children: [
+          for (final MapEntry(key: id, value: titulo) in libros.entries)
+            ListTile(title: Text(titulo), onTap: () => context.go('/libro/$id')),
+        ],
+      ),
+    );
+  }
+}
+
+class PantallaLibro extends StatelessWidget {
+  const PantallaLibro({super.key, required this.id});
+
+  final String id;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(libros[id] ?? 'No encontrado')),
+      body: Text('Libro $id'),
+    );
+  }
+}
+
+GoRouter crearRouter() => GoRouter(
+      routes: [
+        GoRoute(
+          path: '/',
+          builder: (context, estado) => const PantallaCatalogo(),
+          routes: [
+            GoRoute(
+              path: 'libro/:id',
+              builder: (context, estado) => PantallaLibro(id: estado.pathParameters['id']!),
+            ),
+          ],
+        ),
+      ],
+    );
+
+// Escribe la prueba de navegación: tocar un libro abre SU detalle y
+// desde ahí se puede volver al catálogo. Hay dos mutantes. Crea un router
+// nuevo en cada prueba con crearRouter().
+void pruebasDelAlumno(GoRouter Function() crearRouter) {
+  testWidgets('empieza en el catálogo', (tester) async {
+    await tester.pumpWidget(MaterialApp.router(routerConfig: crearRouter()));
+    expect(find.text('Catálogo'), findsOneWidget);
+  });
+}
+```
+
+```dart prueba para="m10l3-router"
+// ignore_for_file: implementation_imports, depend_on_referenced_packages
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:test_api/scaffolding.dart' show registerException;
+import 'package:test_api/src/backend/declarer.dart';
+import 'package:test_api/src/backend/group.dart';
+import 'package:test_api/src/backend/runtime.dart';
+import 'package:test_api/src/backend/suite.dart';
+import 'package:test_api/src/backend/suite_platform.dart';
+import 'package:test_api/src/backend/test.dart' as api;
+import 'package:ejercicio/ejercicio.dart';
+
+class CatalogoQueAbreElPrimero extends StatelessWidget {
+  const CatalogoQueAbreElPrimero({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Catálogo')),
+      body: ListView(
+        children: [
+          for (final titulo in libros.values)
+            ListTile(title: Text(titulo), onTap: () => context.go('/libro/1')),
+        ],
+      ),
+    );
+  }
+}
+
+GoRouter abreSiempreElPrimero() => GoRouter(
+      routes: [
+        GoRoute(
+          path: '/',
+          builder: (context, estado) => const CatalogoQueAbreElPrimero(),
+          routes: [
+            GoRoute(
+              path: 'libro/:id',
+              builder: (context, estado) => PantallaLibro(id: estado.pathParameters['id']!),
+            ),
+          ],
+        ),
+      ],
+    );
+
+GoRouter rutaSinAnidar() => GoRouter(
+      routes: [
+        GoRoute(path: '/', builder: (context, estado) => const PantallaCatalogo()),
+        GoRoute(
+          path: '/libro/:id',
+          builder: (context, estado) => PantallaLibro(id: estado.pathParameters['id']!),
+        ),
+      ],
+    );
+
+void main() {
+  group('con la versión correcta', () {
+    pruebasDelAlumno(crearRouter);
+  });
+
+  final mutantes = <String, GoRouter Function()>{
+    'tocar cualquier libro abre siempre el primero': abreSiempreElPrimero,
+    'la ruta del libro no está anidada: no se puede volver': rutaSinAnidar,
+  };
+  mutantes.forEach((error, crear) {
+    test('tus pruebas detectan: $error', () async {
+      await exigirQueAlgunaFalle(() => pruebasDelAlumno(crear));
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Herramienta del campus. Declara tus pruebas en un grupo aparte y las corre
+// una por una, sin que sus fallos cuenten como fallos de este archivo. Es lo
+// que hace flutter test por dentro (API interna de test_api); en tu proyecto
+// no la necesitas.
+// ---------------------------------------------------------------------------
+
+Future<void> exigirQueAlgunaFalle(void Function() declarar) async {
+  final (:pasan, :fallan) = await correrAparte(declarar);
+  if (pasan + fallan == 0) fail('pruebasDelAlumno no declara ninguna prueba.');
+  if (fallan == 0) {
+    final cuantas = pasan == 1 ? 'Tu única prueba pasa' : 'Tus $pasan pruebas pasan';
+    fail('$cuantas también con esta versión equivocada. Falta una prueba que la detecte.');
+  }
+}
+
+Future<({int pasan, int fallan})> correrAparte(void Function() declarar) async {
+  final declarer = Declarer()..declare(declarar);
+  final raiz = declarer.build();
+  final suite = Suite(raiz, SuitePlatform(Runtime.vm));
+  var pasan = 0, fallan = 0;
+  final reportar = reportTestException;
+  // Los fallos aquí son esperados: se registran sin imprimir el informe.
+  reportTestException = (detalles, _) => registerException(detalles.exception, detalles.stack ?? StackTrace.empty);
+
+  Future<void> correr(Group grupo, List<Group> padres) async {
+    final ruta = [...padres, grupo];
+    if (grupo.setUpAll case final antes?) {
+      final vivo = antes.load(suite, groups: ruta);
+      await vivo.run();
+      if (vivo.state.result.isFailing) {
+        fallan++;
+        return;
+      }
+    }
+    for (final entrada in grupo.entries) {
+      if (entrada is Group) {
+        await correr(entrada, ruta);
+      } else if (entrada is api.Test) {
+        final vivo = entrada.load(suite, groups: ruta);
+        await vivo.run();
+        vivo.state.result.isFailing ? fallan++ : pasan++;
+      }
+    }
+    if (grupo.tearDownAll case final despues?) await despues.load(suite, groups: ruta).run();
+  }
+
+  try {
+    await correr(raiz, const []);
+  } finally {
+    reportTestException = reportar;
+  }
+  return (pasan: pasan, fallan: fallan);
+}
+```
+
+```flutter solucion para="m10l3-router"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+
+const libros = {'1': 'El faro de papel', '2': 'Mapas del sur'};
+
+class PantallaCatalogo extends StatelessWidget {
+  const PantallaCatalogo({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Catálogo')),
+      body: ListView(
+        children: [
+          for (final MapEntry(key: id, value: titulo) in libros.entries)
+            ListTile(title: Text(titulo), onTap: () => context.go('/libro/$id')),
+        ],
+      ),
+    );
+  }
+}
+
+class PantallaLibro extends StatelessWidget {
+  const PantallaLibro({super.key, required this.id});
+
+  final String id;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(libros[id] ?? 'No encontrado')),
+      body: Text('Libro $id'),
+    );
+  }
+}
+
+GoRouter crearRouter() => GoRouter(
+      routes: [
+        GoRoute(
+          path: '/',
+          builder: (context, estado) => const PantallaCatalogo(),
+          routes: [
+            GoRoute(
+              path: 'libro/:id',
+              builder: (context, estado) => PantallaLibro(id: estado.pathParameters['id']!),
+            ),
+          ],
+        ),
+      ],
+    );
+
+void pruebasDelAlumno(GoRouter Function() crearRouter) {
+  testWidgets('empieza en el catálogo', (tester) async {
+    await tester.pumpWidget(MaterialApp.router(routerConfig: crearRouter()));
+    expect(find.text('Catálogo'), findsOneWidget);
+  });
+
+  testWidgets('tocar un libro abre su detalle y se puede volver', (tester) async {
+    final router = crearRouter();
+    await tester.pumpWidget(MaterialApp.router(routerConfig: router));
+
+    await tester.tap(find.text('Mapas del sur'));
+    await tester.pumpAndSettle();
+    expect(router.routerDelegate.currentConfiguration.uri.toString(), '/libro/2');
+    expect(find.text('Libro 2'), findsOneWidget);
+
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('Catálogo'), findsOneWidget);
+  });
+}
+```
+
+Otra vez el dato importa: si la prueba toca "El faro de papel", el primer libro, el mutante que abre siempre el primero pasa.
+
+## Tamaños de pantalla con tester.view
+
+La pantalla de prueba mide 800 × 600 lógicos (en realidad, 2400 × 1800 físicos con una densidad de 3). Para probar un diseño en el tamaño de un teléfono o de un escritorio, cambia la vista antes de montar y restáurala al terminar:
+
+```dart
+testWidgets('en un teléfono muestra la versión compacta', (tester) async {
+  tester.view.physicalSize = const Size(390, 844);
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.reset);
+
+  await tester.pumpWidget(const MaterialApp(home: Inicio()));
+  expect(find.byType(NavigationBar), findsOneWidget);
+
+  tester.view.physicalSize = const Size(1440, 900);
+  await tester.pump();
+  expect(find.byType(NavigationRail), findsOneWidget);
+});
+```
+
+`physicalSize` va en píxeles físicos: con `devicePixelRatio = 1.0`, físicos y lógicos coinciden y los números se leen igual que en el diseño. Sin el `addTearDown(tester.view.reset)`, el tamaño se queda para las pruebas siguientes del archivo, que empezarían a fallar sin razón aparente. Es la misma prueba que haces en el navegador a 390 y a 1440, pero automática y en cada cambio. (En código viejo verás `tester.binding.window.physicalSizeTestValue`: es la API anterior, `TestWindow`, obsoleta desde Flutter 3.9.)
+
+<Nota tipo="cuidado">
+Cada prueba de widget empieza con un árbol nuevo, pero no con objetos nuevos: un `GoRouter`, un `StreamController` o un Cubit creado fuera de la prueba se comparte entre todas. Créalos dentro de la prueba o en `setUp`, y ciérralos con `addTearDown`.
+</Nota>
+
+<Quiz preguntas={[
+  {
+    p: "La pantalla muestra un `CircularProgressIndicator` mientras carga. Después de tocar \"Guardar\" escribes `await tester.pumpAndSettle()` y la prueba falla con `pumpAndSettle timed out`. ¿Qué cambias?",
+    opciones: ["Subir el tiempo límite de `pumpAndSettle`", "Usar `await tester.pump()`, porque la animación del indicador no termina nunca", "Agregar `await Future.delayed(...)` antes"],
+    correcta: 1,
+    explicacion: "`pumpAndSettle` espera a que no queden fotogramas programados, y un indicador indeterminado siempre programa otro. Con `pump()` dibujas un fotograma y compruebas."
+  },
+  {
+    p: "Cada fila de una lista tiene un `IconButton` de borrar sin tooltip. ¿Cómo tocas el de la fila \"Mapas del sur\" sin depender del orden?",
+    opciones: ["`find.byIcon(Icons.delete).at(1)`", "`find.descendant(of: find.byKey(const ValueKey('Mapas del sur')), matching: find.byIcon(Icons.delete))`", "`find.text('Mapas del sur')`"],
+    correcta: 1,
+    explicacion: "`descendant` busca el ícono dentro de esa fila. `.at(1)` funciona hoy y se rompe el día que cambie el orden; tocar el texto toca la fila, no el botón."
+  },
+  {
+    p: "Tocas \"Deshacer\" en un SnackBar justo después de un `pump()` y aparece el aviso `would not hit test on the specified widget`. ¿Qué pasó?",
+    opciones: ["El SnackBar todavía estaba entrando desde fuera de la pantalla y el toque no le llegó", "`SnackBarAction` no se puede tocar en pruebas", "Faltaba una `Key` en el SnackBar"],
+    correcta: 0,
+    explicacion: "El SnackBar se anima desde abajo. Deja que termine con `pumpAndSettle()` antes de tocar su acción."
+  },
+  {
+    p: "Una prueba cambia `tester.view.physicalSize` y no lo restaura. ¿Qué pasa?",
+    opciones: ["Nada, cada prueba empieza con la vista por defecto", "Las pruebas siguientes del archivo heredan ese tamaño y pueden fallar sin motivo aparente", "La prueba falla al terminar"],
+    correcta: 1,
+    explicacion: "La vista de prueba es compartida. `addTearDown(tester.view.reset)` la deja como estaba al terminar cada prueba."
+  },
+  {
+    p: "Después de `tester.tap(...)` que llama a `context.go('/libro/2')`, haces un solo `pump()` y el detalle no aparece. ¿Por qué?",
+    opciones: ["`go` no funciona en pruebas", "La navegación se procesa y luego la página entra con una transición; hace falta `pumpAndSettle()`", "Falta `await` en `context.go`"],
+    correcta: 1,
+    explicacion: "Con un solo fotograma, la ruta nueva todavía no está construida en pantalla. `pumpAndSettle` deja que termine el cambio de ruta y su animación."
+  }
+]} />

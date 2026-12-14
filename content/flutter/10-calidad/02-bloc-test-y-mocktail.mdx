@@ -1,0 +1,1374 @@
+---
+titulo: bloc_test y mocktail
+resumen: Todos los parámetros de blocTest y en qué orden corren, mocktail a fondo (respuestas, errores, capturas, verificaciones y valores de reserva) y MockCubit con whenListen para probar una pantalla sin el Cubit real.
+minutos: 35
+tarjetas:
+  - id: m10-bloctest-orden
+    frente: "¿En qué orden ejecuta `blocTest` sus partes?"
+    reverso: "`setUp`, `build`, `seed` (no se cuenta), se suscribe saltando `skip` estados, `act`, `wait`, cierra el Cubit, compara `expect`, llama a `verify`, `tearDown` y al final compara `errors`."
+  - id: m10-expect-omitido
+    frente: "En `blocTest`, ¿qué diferencia hay entre omitir `expect` y poner `expect: () => []`?"
+    reverso: "Sin `expect` no se comprueba ningún estado. Con `expect: () => []` exiges que el Cubit no emita nada; si emite algo, la prueba falla."
+  - id: m10-registerfallback
+    frente: "¿Cuándo necesitas `registerFallbackValue` en mocktail?"
+    reverso: "Cuando usas `any()` o `captureAny()` en un parámetro de un tipo propio (un `Pedido`). Se llama una vez en `setUpAll` con cualquier instancia de ese tipo, o con un `Fake`."
+  - id: m10-verify-consume
+    frente: "¿Qué pasa si verificas dos veces la misma llamada con mocktail?"
+    reverso: "La segunda falla: `verify` marca las llamadas como verificadas y ya no las cuenta. Captura y cuenta en un solo `verify(...)`."
+  - id: m10-mockcubit-state
+    frente: "Con un `MockCubit`, ¿qué tienes que configurar antes de montar el widget?"
+    reverso: "`state` (con `when(() => cubit.state).thenReturn(...)` o `whenListen(..., initialState: ...)`) y los métodos que la pantalla llama y devuelven `Future` (`thenAnswer((_) async {})`). Sin eso, el mock devuelve `null` y falla."
+  - id: m10-whenlisten
+    frente: "¿Qué hace `whenListen(cubit, stream, initialState: x)`?"
+    reverso: "Configura `cubit.stream` para que emita los estados de `stream` y actualiza `cubit.state` con cada uno. Así pruebas cómo reacciona la pantalla a una secuencia de estados sin el Cubit real."
+---
+
+En el módulo 6 escribiste tus primeros `blocTest` con `build`, `seed`, `act` y `expect`, y en el módulo 7 probaste un Cubit con un mock de mocktail. Esta lección completa las dos herramientas. Primero, todos los parámetros de `blocTest` y el orden exacto en que corren, porque de ese orden dependen errores que desconciertan (un estado que "no llega", un `verify` que falla sin razón aparente). Después, mocktail a fondo. Y al final, la pieza que faltaba: probar una pantalla con un `MockCubit`, sin construir el Cubit real ni su repositorio. Los tres ejercicios usan la misma mecánica de la lección anterior: escribes las pruebas y el campus las corre contra versiones con errores.
+
+## blocTest, parámetro por parámetro
+
+```dart
+blocTest<PrestamosCubit, EstadoPrestamos>(
+  'devolver quita el libro de la lista',
+  setUp: () {
+    when(() => repositorio.devolver(any())).thenAnswer((_) async {});
+  },
+  build: () => PrestamosCubit(repositorio),
+  seed: () => const PrestamosListos(['El faro de papel', 'Mapas del sur']),
+  act: (cubit) => cubit.devolver('El faro de papel'),
+  expect: () => [const PrestamosListos(['Mapas del sur'])],
+  verify: (_) {
+    verify(() => repositorio.devolver('El faro de papel')).called(1);
+  },
+);
+```
+
+`blocTest` ejecuta sus partes en este orden:
+
+| Paso | Parámetro | Qué hace |
+|---|---|---|
+| 1 | `setUp` | Prepara dependencias de esta prueba (configurar el mock). Corre después del `setUp` del grupo. |
+| 2 | `build` | Crea el Cubit. Cada `blocTest` tiene uno nuevo. |
+| 3 | `seed` | Le pone un estado de partida con `emit`. **No** se cuenta en `expect`. |
+| 4 | `skip` | Se suscribe al stream de estados saltando los primeros `skip` (por defecto 0). |
+| 5 | `act` | Llama a los métodos. Si devuelve un `Future`, lo espera. |
+| 6 | `wait` | Espera ese tiempo real extra: para `Timer`, debounce o streams con retraso. |
+| 7 | | Cierra el Cubit. Cualquier estado emitido después ya no cuenta. |
+| 8 | `expect` | Compara la lista de estados emitidos. Sin `expect`, no compara nada. |
+| 9 | `verify` | Comprobaciones extra, normalmente `verify(...)` de mocktail. Recibe el Cubit. |
+| 10 | `tearDown` | Limpieza de esta prueba. |
+| 11 | `errors` | Compara los errores que el Cubit reportó con `addError` (o que `act` lanzó). |
+
+Algunas consecuencias de ese orden:
+
+- **`seed` frente a `act`.** `seed` es la forma rápida de llegar a un estado (una lista cargada) sin repetir la carga en cada prueba. Úsalo cuando el estado es alcanzable de verdad; si siembras un estado que la lógica nunca produce, pruebas un caso imaginario.
+- **Omitir `expect` no es lo mismo que `expect: () => []`.** Sin `expect`, `blocTest` no mira los estados: útil cuando solo te importa `verify`. Con la lista vacía exiges que **no** emita nada, y si emite algo falla.
+- **`wait` usa tiempo real.** Un buscador con debounce de 300 ms necesita `wait: const Duration(milliseconds: 300)`; sin él, el Cubit se cierra antes de que el `Timer` dispare y `expect` recibe `[]`. Mantén esos tiempos cortos en el código (o inyéctalos) para que las pruebas no tarden.
+- **`errors` solo se comprueba si lo pides.** Si el Cubit llama a `addError` y la prueba no tiene `errors`, el error se ignora. Si te importa que el Cubit lo reporte (para que llegue al `BlocObserver` y a tu registro de fallos), escribe `errors: () => [isA<SinConexion>()]`.
+
+Cuando `expect` falla, `blocTest` muestra el matcher y un diff de los `toString` de los estados. Esta es la salida real cuando se esperaba `[]` y el Cubit emitió un estado:
+
+```
+Expected: []
+  Actual: [Err:Err(mal)]
+   Which: at location [0] is [Err:Err(mal)] which longer than expected
+
+==== diff ========================================
+
+[{+Err(mal)+}]
+
+==== end diff ====================================
+```
+
+Los estados `Equatable` imprimen sus `props`, por eso el diff es legible. Si un estado no implementa `==`, puedes poner matchers en la lista en vez de instancias: `expect: () => [isA<PrestamosCargando>(), isA<PrestamosError>().having((e) => e.mensaje, 'mensaje', contains('préstamos'))]`.
+
+<Nota tipo="cuidado">
+Un `blocTest` sin `act` y con `expect: () => [PrestamosInicial()]` falla: el estado inicial no se emite por el stream, solo está en `state`. Para comprobar el estado inicial usa un `test` normal: `expect(PrestamosCubit(repo).state, const PrestamosInicial())`.
+</Nota>
+
+## mocktail a fondo
+
+Un mock es un objeto que implementa un contrato, devuelve lo que le configuras y anota cada llamada. En mocktail se declara en una línea:
+
+```dart
+class MockRepositorioPedidos extends Mock implements RepositorioPedidos {}
+```
+
+### Configurar respuestas
+
+```dart
+// Valor síncrono.
+when(() => reloj.hoy()).thenReturn(DateTime(2027, 3, 1));
+
+// Future: thenAnswer con una función async.
+when(() => precios.precioDe('El faro de papel')).thenAnswer((_) async => 12.5);
+
+// Lanzar una excepción.
+when(() => precios.precioDe(any())).thenThrow(Exception('sin red'));
+
+// La respuesta puede depender de los argumentos.
+when(() => precios.precioDe(any())).thenAnswer((llamada) async {
+  final libro = llamada.positionalArguments.first as String;
+  return libro.length.toDouble();
+});
+```
+
+Los argumentos se comparan con `==`, o con matchers de argumento:
+
+| Matcher | Acepta |
+|---|---|
+| un valor (`'El faro de papel'`) | Ese valor exacto. |
+| `any()` | Cualquier valor. |
+| `any(named: 'copias')` | Cualquier valor en el parámetro con nombre `copias`. Los parámetros con nombre siempre se escriben así. |
+| `any(that: startsWith('El'))` | Cualquier valor que cumpla el matcher. |
+| `captureAny()` | Cualquier valor, y además lo guarda para revisarlo después. |
+
+Tres errores reales de mocktail que vas a ver más de una vez:
+
+- **Método sin configurar.** Un mock devuelve `null` en lo que no configuraste, y si el método devuelve `Future<void>`, eso no encaja: `type 'Null' is not a subtype of type 'Future<void>'`. Configura también los métodos que "no devuelven nada": `when(() => repo.guardar(any())).thenAnswer((_) async {})`.
+- **`thenReturn` con un `Future`.** Compila, pero al ejecutarse: ``Invalid argument(s): `thenReturn` should not be used to return a Future. Instead, use `thenAnswer((_) => future)`.``
+- **`any()` con un tipo propio sin valor de reserva.** El mensaje empieza así y además te dice cómo arreglarlo:
+
+```
+Bad state: A test tried to use `any` or `captureAny` on a parameter of type `Pedido`, but
+registerFallbackValue was not previously called to register a fallback value for `Pedido`.
+```
+
+mocktail necesita una instancia cualquiera de ese tipo para poder pasarla mientras registra el `when` o el `verify` (con null safety no puede pasar `null`). Se registra una vez por archivo:
+
+```dart
+setUpAll(() {
+  registerFallbackValue(const Pedido(libro: '', cantidad: 0, total: 0));
+});
+
+// Si el tipo es difícil de construir, un Fake sirve igual:
+class PedidoFalso extends Fake implements Pedido {}
+// registerFallbackValue(PedidoFalso());
+```
+
+`String`, `int`, `double`, `bool`, `DateTime`, las listas, los mapas y los conjuntos ya traen valor de reserva; no hace falta registrarlos.
+
+### Verificar llamadas
+
+```dart
+verify(() => repositorio.guardar(any())).called(1);   // exactamente una vez
+verifyNever(() => precios.precioDe(any()));           // nunca
+verifyInOrder([                                       // en este orden
+  () => precios.precioDe('El faro de papel'),
+  () => repositorio.guardar(any()),
+]);
+verifyNoMoreInteractions(repositorio);                // nada más sin verificar
+```
+
+`captureAny()` dentro de `verify` devuelve los argumentos en `.captured`, una lista en el orden de las llamadas:
+
+```dart
+final guardado = verify(() => repositorio.guardar(captureAny())).captured.single as Pedido;
+expect(guardado.total, closeTo(37.5, 0.001));
+```
+
+Es la herramienta para cuando el objeto que se pasa se construye **dentro** del código bajo prueba y no tienes una instancia para comparar.
+
+Un detalle que confunde: `verify` **marca** las llamadas que encuentra como verificadas, y una llamada verificada ya no cuenta para el siguiente `verify`. Si capturas con un `verify` y luego intentas `verifyInOrder` sobre las mismas llamadas, falla con algo como `Matching call #0 not found. All calls: [VERIFIED] MockRepo.guardar(...)`. Haz cada comprobación sobre una llamada una sola vez.
+
+```flutter ejercicio id="m10l2-pedidos" titulo="Probar un servicio con mocks"
+import 'package:equatable/equatable.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+
+class Pedido extends Equatable {
+  const Pedido({required this.libro, required this.cantidad, required this.total});
+
+  final String libro;
+  final int cantidad;
+  final double total;
+
+  @override
+  List<Object?> get props => [libro, cantidad, total];
+}
+
+abstract interface class Precios {
+  Future<double> precioDe(String libro);
+}
+
+abstract interface class RepositorioPedidos {
+  Future<void> guardar(Pedido pedido);
+}
+
+class ServicioPedidos {
+  ServicioPedidos(this._precios, this._repositorio);
+
+  final Precios _precios;
+  final RepositorioPedidos _repositorio;
+
+  /// Devuelve true si el pedido quedó guardado.
+  /// - Cantidad 0 o negativa: false, sin consultar el precio ni guardar.
+  /// - Si Precios o el repositorio lanzan una Exception: false.
+  /// - Si no, guarda Pedido(libro, cantidad, total: precio * cantidad).
+  Future<bool> pedir(String libro, int cantidad) async {
+    if (cantidad <= 0) return false;
+    try {
+      final precio = await _precios.precioDe(libro);
+      await _repositorio.guardar(Pedido(libro: libro, cantidad: cantidad, total: precio * cantidad));
+      return true;
+    } on Exception {
+      return false;
+    }
+  }
+}
+
+class MockPrecios extends Mock implements Precios {}
+
+class MockRepositorioPedidos extends Mock implements RepositorioPedidos {}
+
+// Escribe las pruebas de pedir. Hay cuatro mutantes. Necesitarás
+// thenAnswer, thenThrow, verifyNever y captureAny (o comparar el Pedido
+// exacto en verify). Para usar any() con un Pedido, registra un valor
+// de reserva en setUpAll.
+void pruebasDelAlumno(ServicioPedidos Function(Precios, RepositorioPedidos) crearServicio) {
+  late MockPrecios precios;
+  late MockRepositorioPedidos repositorio;
+  late ServicioPedidos servicio;
+
+  setUp(() {
+    precios = MockPrecios();
+    repositorio = MockRepositorioPedidos();
+    servicio = crearServicio(precios, repositorio);
+  });
+
+  // Tus pruebas aquí.
+}
+```
+
+```dart prueba para="m10l2-pedidos"
+// ignore_for_file: implementation_imports, depend_on_referenced_packages
+import 'package:flutter_test/flutter_test.dart';
+import 'package:test_api/scaffolding.dart' show registerException;
+import 'package:test_api/src/backend/declarer.dart';
+import 'package:test_api/src/backend/group.dart';
+import 'package:test_api/src/backend/runtime.dart';
+import 'package:test_api/src/backend/suite.dart';
+import 'package:test_api/src/backend/suite_platform.dart';
+import 'package:test_api/src/backend/test.dart' as api;
+import 'package:ejercicio/ejercicio.dart';
+
+/// Base de los mutantes: misma forma que ServicioPedidos.
+abstract class Mutante implements ServicioPedidos {
+  Mutante(this.precios, this.repositorio);
+  final Precios precios;
+  final RepositorioPedidos repositorio;
+}
+
+class TotalSinCantidad extends Mutante {
+  TotalSinCantidad(super.precios, super.repositorio);
+
+  @override
+  Future<bool> pedir(String libro, int cantidad) async {
+    if (cantidad <= 0) return false;
+    try {
+      final precio = await precios.precioDe(libro);
+      await repositorio.guardar(Pedido(libro: libro, cantidad: cantidad, total: precio));
+      return true;
+    } on Exception {
+      return false;
+    }
+  }
+}
+
+class ConsultaConCantidadCero extends Mutante {
+  ConsultaConCantidadCero(super.precios, super.repositorio);
+
+  @override
+  Future<bool> pedir(String libro, int cantidad) async {
+    try {
+      final precio = await precios.precioDe(libro);
+      if (cantidad <= 0) return false;
+      await repositorio.guardar(Pedido(libro: libro, cantidad: cantidad, total: precio * cantidad));
+      return true;
+    } on Exception {
+      return false;
+    }
+  }
+}
+
+class ErrorDelRepositorioEscapa extends Mutante {
+  ErrorDelRepositorioEscapa(super.precios, super.repositorio);
+
+  @override
+  Future<bool> pedir(String libro, int cantidad) async {
+    if (cantidad <= 0) return false;
+    final double precio;
+    try {
+      precio = await precios.precioDe(libro);
+    } on Exception {
+      return false;
+    }
+    await repositorio.guardar(Pedido(libro: libro, cantidad: cantidad, total: precio * cantidad));
+    return true;
+  }
+}
+
+class GuardaSinPrecio extends Mutante {
+  GuardaSinPrecio(super.precios, super.repositorio);
+
+  @override
+  Future<bool> pedir(String libro, int cantidad) async {
+    if (cantidad <= 0) return false;
+    var precio = 0.0;
+    try {
+      precio = await precios.precioDe(libro);
+    } on Exception {
+      // sigue con precio 0
+    }
+    try {
+      await repositorio.guardar(Pedido(libro: libro, cantidad: cantidad, total: precio * cantidad));
+      return true;
+    } on Exception {
+      return false;
+    }
+  }
+}
+
+void main() {
+  group('con la versión correcta', () {
+    pruebasDelAlumno(ServicioPedidos.new);
+  });
+
+  final mutantes = <String, ServicioPedidos Function(Precios, RepositorioPedidos)>{
+    'guarda como total el precio de un solo ejemplar': TotalSinCantidad.new,
+    'con cantidad 0 consulta el precio igual': ConsultaConCantidadCero.new,
+    'si el repositorio falla, la excepción escapa': ErrorDelRepositorioEscapa.new,
+    'si Precios falla, guarda el pedido con total 0': GuardaSinPrecio.new,
+  };
+  mutantes.forEach((error, crear) {
+    test('tus pruebas detectan: $error', () async {
+      await exigirQueAlgunaFalle(() => pruebasDelAlumno(crear));
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Herramienta del campus. Declara tus pruebas en un grupo aparte y las corre
+// una por una, sin que sus fallos cuenten como fallos de este archivo. Es lo
+// que hace flutter test por dentro (API interna de test_api); en tu proyecto
+// no la necesitas.
+// ---------------------------------------------------------------------------
+
+Future<void> exigirQueAlgunaFalle(void Function() declarar) async {
+  final (:pasan, :fallan) = await correrAparte(declarar);
+  if (pasan + fallan == 0) fail('pruebasDelAlumno no declara ninguna prueba.');
+  if (fallan == 0) {
+    final cuantas = pasan == 1 ? 'Tu única prueba pasa' : 'Tus $pasan pruebas pasan';
+    fail('$cuantas también con esta versión equivocada. Falta una prueba que la detecte.');
+  }
+}
+
+Future<({int pasan, int fallan})> correrAparte(void Function() declarar) async {
+  final declarer = Declarer()..declare(declarar);
+  final raiz = declarer.build();
+  final suite = Suite(raiz, SuitePlatform(Runtime.vm));
+  var pasan = 0, fallan = 0;
+  final reportar = reportTestException;
+  // Los fallos aquí son esperados: se registran sin imprimir el informe.
+  reportTestException = (detalles, _) => registerException(detalles.exception, detalles.stack ?? StackTrace.empty);
+
+  Future<void> correr(Group grupo, List<Group> padres) async {
+    final ruta = [...padres, grupo];
+    if (grupo.setUpAll case final antes?) {
+      final vivo = antes.load(suite, groups: ruta);
+      await vivo.run();
+      if (vivo.state.result.isFailing) {
+        fallan++;
+        return;
+      }
+    }
+    for (final entrada in grupo.entries) {
+      if (entrada is Group) {
+        await correr(entrada, ruta);
+      } else if (entrada is api.Test) {
+        final vivo = entrada.load(suite, groups: ruta);
+        await vivo.run();
+        vivo.state.result.isFailing ? fallan++ : pasan++;
+      }
+    }
+    if (grupo.tearDownAll case final despues?) await despues.load(suite, groups: ruta).run();
+  }
+
+  try {
+    await correr(raiz, const []);
+  } finally {
+    reportTestException = reportar;
+  }
+  return (pasan: pasan, fallan: fallan);
+}
+```
+
+```flutter solucion para="m10l2-pedidos"
+import 'package:equatable/equatable.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+
+class Pedido extends Equatable {
+  const Pedido({required this.libro, required this.cantidad, required this.total});
+
+  final String libro;
+  final int cantidad;
+  final double total;
+
+  @override
+  List<Object?> get props => [libro, cantidad, total];
+}
+
+abstract interface class Precios {
+  Future<double> precioDe(String libro);
+}
+
+abstract interface class RepositorioPedidos {
+  Future<void> guardar(Pedido pedido);
+}
+
+class ServicioPedidos {
+  ServicioPedidos(this._precios, this._repositorio);
+
+  final Precios _precios;
+  final RepositorioPedidos _repositorio;
+
+  Future<bool> pedir(String libro, int cantidad) async {
+    if (cantidad <= 0) return false;
+    try {
+      final precio = await _precios.precioDe(libro);
+      await _repositorio.guardar(Pedido(libro: libro, cantidad: cantidad, total: precio * cantidad));
+      return true;
+    } on Exception {
+      return false;
+    }
+  }
+}
+
+class MockPrecios extends Mock implements Precios {}
+
+class MockRepositorioPedidos extends Mock implements RepositorioPedidos {}
+
+void pruebasDelAlumno(ServicioPedidos Function(Precios, RepositorioPedidos) crearServicio) {
+  late MockPrecios precios;
+  late MockRepositorioPedidos repositorio;
+  late ServicioPedidos servicio;
+
+  setUpAll(() {
+    registerFallbackValue(const Pedido(libro: '', cantidad: 0, total: 0));
+  });
+
+  setUp(() {
+    precios = MockPrecios();
+    repositorio = MockRepositorioPedidos();
+    servicio = crearServicio(precios, repositorio);
+  });
+
+  test('guarda el pedido con el total de todos los ejemplares', () async {
+    when(() => precios.precioDe('El faro de papel')).thenAnswer((_) async => 12.5);
+    when(() => repositorio.guardar(any())).thenAnswer((_) async {});
+
+    expect(await servicio.pedir('El faro de papel', 3), isTrue);
+
+    final guardado = verify(() => repositorio.guardar(captureAny())).captured.single as Pedido;
+    expect(guardado.libro, 'El faro de papel');
+    expect(guardado.cantidad, 3);
+    expect(guardado.total, closeTo(37.5, 0.001));
+  });
+
+  test('con cantidad 0 no consulta el precio ni guarda', () async {
+    expect(await servicio.pedir('El faro de papel', 0), isFalse);
+
+    verifyNever(() => precios.precioDe(any()));
+    verifyNever(() => repositorio.guardar(any()));
+  });
+
+  test('si Precios falla, devuelve false y no guarda', () async {
+    when(() => precios.precioDe(any())).thenThrow(Exception('sin red'));
+
+    expect(await servicio.pedir('El faro de papel', 1), isFalse);
+    verifyNever(() => repositorio.guardar(any()));
+  });
+
+  test('si el repositorio falla, devuelve false', () async {
+    when(() => precios.precioDe(any())).thenAnswer((_) async => 12.5);
+    when(() => repositorio.guardar(any())).thenThrow(Exception('disco lleno'));
+
+    expect(await servicio.pedir('El faro de papel', 1), isFalse);
+  });
+}
+```
+
+El mutante "con cantidad 0 consulta el precio igual" devuelve el resultado correcto (`false`) y no guarda nada: comprobando solo el valor de retorno, pasa. Lo delata `verifyNever(() => precios.precioDe(any()))`. Ese es el caso en que verificar una llamada **es** el comportamiento: en una app real, esa consulta es una petición de red que no debía salir.
+
+## Probar un Cubit con un repositorio simulado
+
+Con un mock, cada `blocTest` decide qué responde el repositorio en `setUp` o al principio de `build`. Fíjate en la combinación: `expect` para la secuencia de estados, `verify` para la llamada que importa y `errors` para lo que el Cubit reporta con `addError`.
+
+```dart
+blocTest<PrestamosCubit, EstadoPrestamos>(
+  'si el repositorio falla, emite cargando y error, y reporta la excepción',
+  build: () {
+    when(() => repositorio.prestamos()).thenThrow(Exception('sin red'));
+    return PrestamosCubit(repositorio);
+  },
+  act: (cubit) => cubit.cargar(),
+  expect: () => const [PrestamosCargando(), PrestamosError('No se pudieron cargar los préstamos')],
+  errors: () => [isA<Exception>()],
+);
+```
+
+```flutter ejercicio id="m10l2-cubit" titulo="blocTest con un repositorio simulado"
+import 'package:bloc/bloc.dart';
+import 'package:bloc_test/bloc_test.dart';
+import 'package:equatable/equatable.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+
+sealed class EstadoPrestamos extends Equatable {
+  const EstadoPrestamos();
+
+  @override
+  List<Object?> get props => [];
+}
+
+final class PrestamosInicial extends EstadoPrestamos {
+  const PrestamosInicial();
+}
+
+final class PrestamosCargando extends EstadoPrestamos {
+  const PrestamosCargando();
+}
+
+final class PrestamosListos extends EstadoPrestamos {
+  const PrestamosListos(this.libros);
+  final List<String> libros;
+
+  @override
+  List<Object?> get props => [libros];
+}
+
+final class PrestamosError extends EstadoPrestamos {
+  const PrestamosError(this.mensaje);
+  final String mensaje;
+
+  @override
+  List<Object?> get props => [mensaje];
+}
+
+abstract interface class RepositorioPrestamos {
+  Future<List<String>> prestamos();
+  Future<void> devolver(String libro);
+}
+
+class PrestamosCubit extends Cubit<EstadoPrestamos> {
+  PrestamosCubit(this._repositorio) : super(const PrestamosInicial());
+
+  final RepositorioPrestamos _repositorio;
+
+  Future<void> cargar() async {
+    emit(const PrestamosCargando());
+    try {
+      emit(PrestamosListos(await _repositorio.prestamos()));
+    } on Exception catch (error, pila) {
+      addError(error, pila);
+      emit(const PrestamosError('No se pudieron cargar los préstamos'));
+    }
+  }
+
+  Future<void> devolver(String libro) async {
+    final actual = state;
+    if (actual is! PrestamosListos) return;
+    await _repositorio.devolver(libro);
+    emit(PrestamosListos([for (final l in actual.libros) if (l != libro) l]));
+  }
+}
+
+class MockRepositorioPrestamos extends Mock implements RepositorioPrestamos {}
+
+// Escribe los blocTest de PrestamosCubit. Hay cinco mutantes: revisa la
+// secuencia de estados de cargar (bien y con error), que el error se
+// reporte con addError (parámetro errors) y que devolver llame al
+// repositorio y quite solo ese libro (seed y verify).
+void pruebasDelAlumno(PrestamosCubit Function(RepositorioPrestamos) crearCubit) {
+  late MockRepositorioPrestamos repositorio;
+
+  setUp(() {
+    repositorio = MockRepositorioPrestamos();
+  });
+
+  blocTest<PrestamosCubit, EstadoPrestamos>(
+    'cargar emite la lista de préstamos',
+    build: () {
+      when(() => repositorio.prestamos()).thenAnswer((_) async => ['El faro de papel']);
+      return crearCubit(repositorio);
+    },
+    act: (cubit) => cubit.cargar(),
+    expect: () => [isA<PrestamosListos>()],
+    skip: 1,
+  );
+}
+```
+
+```dart prueba para="m10l2-cubit"
+// ignore_for_file: implementation_imports, depend_on_referenced_packages, invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+import 'package:flutter_test/flutter_test.dart';
+import 'package:test_api/scaffolding.dart' show registerException;
+import 'package:test_api/src/backend/declarer.dart';
+import 'package:test_api/src/backend/group.dart';
+import 'package:test_api/src/backend/runtime.dart';
+import 'package:test_api/src/backend/suite.dart';
+import 'package:test_api/src/backend/suite_platform.dart';
+import 'package:test_api/src/backend/test.dart' as api;
+import 'package:ejercicio/ejercicio.dart';
+
+class SinCargando extends PrestamosCubit {
+  SinCargando(this.repo) : super(repo);
+  final RepositorioPrestamos repo;
+
+  @override
+  Future<void> cargar() async {
+    try {
+      emit(PrestamosListos(await repo.prestamos()));
+    } on Exception catch (error, pila) {
+      addError(error, pila);
+      emit(const PrestamosError('No se pudieron cargar los préstamos'));
+    }
+  }
+}
+
+class ErrorComoListaVacia extends PrestamosCubit {
+  ErrorComoListaVacia(this.repo) : super(repo);
+  final RepositorioPrestamos repo;
+
+  @override
+  Future<void> cargar() async {
+    emit(const PrestamosCargando());
+    try {
+      emit(PrestamosListos(await repo.prestamos()));
+    } on Exception catch (error, pila) {
+      addError(error, pila);
+      emit(const PrestamosListos([]));
+    }
+  }
+}
+
+class SinAddError extends PrestamosCubit {
+  SinAddError(this.repo) : super(repo);
+  final RepositorioPrestamos repo;
+
+  @override
+  Future<void> cargar() async {
+    emit(const PrestamosCargando());
+    try {
+      emit(PrestamosListos(await repo.prestamos()));
+    } on Exception {
+      emit(const PrestamosError('No se pudieron cargar los préstamos'));
+    }
+  }
+}
+
+class DevolverSinRepositorio extends PrestamosCubit {
+  DevolverSinRepositorio(super.repo);
+
+  @override
+  Future<void> devolver(String libro) async {
+    final actual = state;
+    if (actual is! PrestamosListos) return;
+    emit(PrestamosListos([for (final l in actual.libros) if (l != libro) l]));
+  }
+}
+
+class DevolverVaciaTodo extends PrestamosCubit {
+  DevolverVaciaTodo(this.repo) : super(repo);
+  final RepositorioPrestamos repo;
+
+  @override
+  Future<void> devolver(String libro) async {
+    if (state is! PrestamosListos) return;
+    await repo.devolver(libro);
+    emit(const PrestamosListos([]));
+  }
+}
+
+void main() {
+  group('con la versión correcta', () {
+    pruebasDelAlumno(PrestamosCubit.new);
+  });
+
+  final mutantes = <String, PrestamosCubit Function(RepositorioPrestamos)>{
+    'cargar no emite PrestamosCargando': SinCargando.new,
+    'si falla, emite una lista vacía en vez de PrestamosError': ErrorComoListaVacia.new,
+    'si falla, no reporta el error con addError': SinAddError.new,
+    'devolver no llama al repositorio': DevolverSinRepositorio.new,
+    'devolver vacía la lista entera': DevolverVaciaTodo.new,
+  };
+  mutantes.forEach((error, crear) {
+    test('tus pruebas detectan: $error', () async {
+      await exigirQueAlgunaFalle(() => pruebasDelAlumno(crear));
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Herramienta del campus. Declara tus pruebas en un grupo aparte y las corre
+// una por una, sin que sus fallos cuenten como fallos de este archivo. Es lo
+// que hace flutter test por dentro (API interna de test_api); en tu proyecto
+// no la necesitas.
+// ---------------------------------------------------------------------------
+
+Future<void> exigirQueAlgunaFalle(void Function() declarar) async {
+  final (:pasan, :fallan) = await correrAparte(declarar);
+  if (pasan + fallan == 0) fail('pruebasDelAlumno no declara ninguna prueba.');
+  if (fallan == 0) {
+    final cuantas = pasan == 1 ? 'Tu única prueba pasa' : 'Tus $pasan pruebas pasan';
+    fail('$cuantas también con esta versión equivocada. Falta una prueba que la detecte.');
+  }
+}
+
+Future<({int pasan, int fallan})> correrAparte(void Function() declarar) async {
+  final declarer = Declarer()..declare(declarar);
+  final raiz = declarer.build();
+  final suite = Suite(raiz, SuitePlatform(Runtime.vm));
+  var pasan = 0, fallan = 0;
+  final reportar = reportTestException;
+  // Los fallos aquí son esperados: se registran sin imprimir el informe.
+  reportTestException = (detalles, _) => registerException(detalles.exception, detalles.stack ?? StackTrace.empty);
+
+  Future<void> correr(Group grupo, List<Group> padres) async {
+    final ruta = [...padres, grupo];
+    if (grupo.setUpAll case final antes?) {
+      final vivo = antes.load(suite, groups: ruta);
+      await vivo.run();
+      if (vivo.state.result.isFailing) {
+        fallan++;
+        return;
+      }
+    }
+    for (final entrada in grupo.entries) {
+      if (entrada is Group) {
+        await correr(entrada, ruta);
+      } else if (entrada is api.Test) {
+        final vivo = entrada.load(suite, groups: ruta);
+        await vivo.run();
+        vivo.state.result.isFailing ? fallan++ : pasan++;
+      }
+    }
+    if (grupo.tearDownAll case final despues?) await despues.load(suite, groups: ruta).run();
+  }
+
+  try {
+    await correr(raiz, const []);
+  } finally {
+    reportTestException = reportar;
+  }
+  return (pasan: pasan, fallan: fallan);
+}
+```
+
+```flutter solucion para="m10l2-cubit"
+import 'package:bloc/bloc.dart';
+import 'package:bloc_test/bloc_test.dart';
+import 'package:equatable/equatable.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+
+sealed class EstadoPrestamos extends Equatable {
+  const EstadoPrestamos();
+
+  @override
+  List<Object?> get props => [];
+}
+
+final class PrestamosInicial extends EstadoPrestamos {
+  const PrestamosInicial();
+}
+
+final class PrestamosCargando extends EstadoPrestamos {
+  const PrestamosCargando();
+}
+
+final class PrestamosListos extends EstadoPrestamos {
+  const PrestamosListos(this.libros);
+  final List<String> libros;
+
+  @override
+  List<Object?> get props => [libros];
+}
+
+final class PrestamosError extends EstadoPrestamos {
+  const PrestamosError(this.mensaje);
+  final String mensaje;
+
+  @override
+  List<Object?> get props => [mensaje];
+}
+
+abstract interface class RepositorioPrestamos {
+  Future<List<String>> prestamos();
+  Future<void> devolver(String libro);
+}
+
+class PrestamosCubit extends Cubit<EstadoPrestamos> {
+  PrestamosCubit(this._repositorio) : super(const PrestamosInicial());
+
+  final RepositorioPrestamos _repositorio;
+
+  Future<void> cargar() async {
+    emit(const PrestamosCargando());
+    try {
+      emit(PrestamosListos(await _repositorio.prestamos()));
+    } on Exception catch (error, pila) {
+      addError(error, pila);
+      emit(const PrestamosError('No se pudieron cargar los préstamos'));
+    }
+  }
+
+  Future<void> devolver(String libro) async {
+    final actual = state;
+    if (actual is! PrestamosListos) return;
+    await _repositorio.devolver(libro);
+    emit(PrestamosListos([for (final l in actual.libros) if (l != libro) l]));
+  }
+}
+
+class MockRepositorioPrestamos extends Mock implements RepositorioPrestamos {}
+
+void pruebasDelAlumno(PrestamosCubit Function(RepositorioPrestamos) crearCubit) {
+  late MockRepositorioPrestamos repositorio;
+
+  setUp(() {
+    repositorio = MockRepositorioPrestamos();
+  });
+
+  group('cargar', () {
+    blocTest<PrestamosCubit, EstadoPrestamos>(
+      'emite cargando y luego la lista',
+      build: () {
+        when(() => repositorio.prestamos()).thenAnswer((_) async => ['El faro de papel']);
+        return crearCubit(repositorio);
+      },
+      act: (cubit) => cubit.cargar(),
+      expect: () => const [
+        PrestamosCargando(),
+        PrestamosListos(['El faro de papel']),
+      ],
+    );
+
+    blocTest<PrestamosCubit, EstadoPrestamos>(
+      'si el repositorio falla, emite cargando y error, y reporta la excepción',
+      build: () {
+        when(() => repositorio.prestamos()).thenThrow(Exception('sin red'));
+        return crearCubit(repositorio);
+      },
+      act: (cubit) => cubit.cargar(),
+      expect: () => const [
+        PrestamosCargando(),
+        PrestamosError('No se pudieron cargar los préstamos'),
+      ],
+      errors: () => [isA<Exception>()],
+    );
+  });
+
+  group('devolver', () {
+    blocTest<PrestamosCubit, EstadoPrestamos>(
+      'llama al repositorio y quita solo ese libro',
+      setUp: () {
+        when(() => repositorio.devolver(any())).thenAnswer((_) async {});
+      },
+      build: () => crearCubit(repositorio),
+      seed: () => const PrestamosListos(['El faro de papel', 'Mapas del sur']),
+      act: (cubit) => cubit.devolver('El faro de papel'),
+      expect: () => const [
+        PrestamosListos(['Mapas del sur']),
+      ],
+      verify: (_) {
+        verify(() => repositorio.devolver('El faro de papel')).called(1);
+      },
+    );
+  });
+}
+```
+
+La prueba que traía el ejercicio usaba `skip: 1` y `isA<PrestamosListos>()`: solo atrapaba un mutante de cinco, y por casualidad (sin `PrestamosCargando`, `skip: 1` se come la lista y no queda nada que comparar). Saltar estados y usar matchers vagos tiene sus usos, pero cada uno que agregas deja de comprobar algo. Por defecto, escribe la secuencia completa con valores concretos.
+
+## Widgets sin el Cubit real: MockCubit y whenListen
+
+Una pantalla conectada a un Cubit se puede probar de dos formas. Con el Cubit real y un repositorio simulado, pruebas la pantalla y el Cubit juntos, y para llegar al estado de error tienes que orquestar el repositorio. Con un **`MockCubit`**, la pantalla recibe directamente el estado que quieras, y la prueba se concentra en una sola pregunta: ¿qué muestra en cada estado y qué método llama cuando el usuario toca algo? El Cubit ya tiene sus `blocTest`.
+
+```dart
+class MockPrestamosCubit extends MockCubit<EstadoPrestamos> implements PrestamosCubit {}
+```
+
+`MockCubit` (de `bloc_test`) ya configura `stream` (vacío) y `close`. Lo demás es tuyo:
+
+```dart
+final cubit = MockPrestamosCubit();
+
+// Un estado fijo:
+when(() => cubit.state).thenReturn(const PrestamosError('Sin conexión'));
+
+// O una secuencia de estados que llegan por el stream:
+whenListen(
+  cubit,
+  Stream.fromIterable(const [PrestamosCargando(), PrestamosListos(['El faro de papel'])]),
+  initialState: const PrestamosInicial(),
+);
+
+// Los métodos que la pantalla llama y devuelven Future:
+when(() => cubit.cargar()).thenAnswer((_) async {});
+
+await tester.pumpWidget(
+  MaterialApp(
+    home: BlocProvider<PrestamosCubit>.value(value: cubit, child: const PantallaPrestamos()),
+  ),
+);
+```
+
+Si olvidas configurar `state`, el `BlocBuilder` lo lee al construirse y el mock devuelve `null`. El informe empieza con `EXCEPTION CAUGHT BY WIDGETS LIBRARY` y dice `type 'Null' is not a subtype of type 'EstadoPrestamos'`. Si olvidas configurar `cargar`, el fallo llega al tocar el botón, como `EXCEPTION CAUGHT BY GESTURE`: `type 'Null' is not a subtype of type 'Future<void>'`.
+
+`whenListen` hace dos cosas: hace que `cubit.stream` emita los estados que le pasas y actualiza `cubit.state` con cada uno, igual que un Cubit real. Así pruebas lo que un estado fijo no puede: que la pantalla **se reconstruye** cuando cambia el estado. Para avanzar de un estado al siguiente a tu ritmo, pásale el stream de un `StreamController` y llama a `tester.pump()` después de cada `add`:
+
+```dart
+final estados = StreamController<EstadoPrestamos>();
+addTearDown(estados.close);
+whenListen(cubit, estados.stream, initialState: const PrestamosInicial());
+await tester.pumpWidget(montar());
+
+estados.add(const PrestamosCargando());
+await tester.pump();
+expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+estados.add(const PrestamosListos(['El faro de papel']));
+await tester.pump();
+expect(find.text('El faro de papel'), findsOneWidget);
+```
+
+<Nota tipo="clave">
+Con `CircularProgressIndicator` en pantalla usa `pump()`, no `pumpAndSettle()`: la animación no termina nunca y `pumpAndSettle` falla con `pumpAndSettle timed out`. La lección siguiente explica la diferencia con detalle.
+</Nota>
+
+```flutter ejercicio id="m10l2-mockcubit" titulo="Probar una pantalla con MockCubit"
+import 'package:bloc_test/bloc_test.dart';
+import 'package:equatable/equatable.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+
+sealed class EstadoPrestamos extends Equatable {
+  const EstadoPrestamos();
+
+  @override
+  List<Object?> get props => [];
+}
+
+final class PrestamosInicial extends EstadoPrestamos {
+  const PrestamosInicial();
+}
+
+final class PrestamosCargando extends EstadoPrestamos {
+  const PrestamosCargando();
+}
+
+final class PrestamosListos extends EstadoPrestamos {
+  const PrestamosListos(this.libros);
+  final List<String> libros;
+
+  @override
+  List<Object?> get props => [libros];
+}
+
+final class PrestamosError extends EstadoPrestamos {
+  const PrestamosError(this.mensaje);
+  final String mensaje;
+
+  @override
+  List<Object?> get props => [mensaje];
+}
+
+/// Aquí solo importa su forma: en las pruebas se reemplaza por un MockCubit.
+class PrestamosCubit extends Cubit<EstadoPrestamos> {
+  PrestamosCubit() : super(const PrestamosInicial());
+
+  Future<void> cargar() async {}
+  Future<void> devolver(String libro) async {}
+}
+
+class PantallaPrestamos extends StatelessWidget {
+  const PantallaPrestamos({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: BlocBuilder<PrestamosCubit, EstadoPrestamos>(
+        builder: (context, estado) => switch (estado) {
+          PrestamosInicial() => Center(
+              child: FilledButton(
+                onPressed: () => context.read<PrestamosCubit>().cargar(),
+                child: const Text('Ver mis préstamos'),
+              ),
+            ),
+          PrestamosCargando() => const Center(child: CircularProgressIndicator()),
+          PrestamosListos(:final libros) => ListView(
+              children: [
+                for (final libro in libros)
+                  ListTile(
+                    title: Text(libro),
+                    trailing: IconButton(
+                      tooltip: 'Devolver $libro',
+                      icon: const Icon(Icons.assignment_return),
+                      onPressed: () => context.read<PrestamosCubit>().devolver(libro),
+                    ),
+                  ),
+              ],
+            ),
+          PrestamosError(:final mensaje) => Center(child: Text(mensaje)),
+        },
+      ),
+    );
+  }
+}
+
+class MockPrestamosCubit extends MockCubit<EstadoPrestamos> implements PrestamosCubit {}
+
+// Escribe las pruebas de widget de la pantalla. Hay cuatro mutantes:
+// el botón, el mensaje de error, qué libro se devuelve y si la pantalla
+// se reconstruye cuando cambia el estado (para ese necesitas whenListen).
+// Usa `crearPantalla()` en vez de `const PantallaPrestamos()`.
+void pruebasDelAlumno(Widget Function() crearPantalla) {
+  late MockPrestamosCubit cubit;
+
+  setUp(() {
+    cubit = MockPrestamosCubit();
+  });
+
+  Widget montar() {
+    return MaterialApp(
+      home: BlocProvider<PrestamosCubit>.value(value: cubit, child: crearPantalla()),
+    );
+  }
+
+  testWidgets('en el estado inicial muestra el botón', (tester) async {
+    when(() => cubit.state).thenReturn(const PrestamosInicial());
+    await tester.pumpWidget(montar());
+    expect(find.text('Ver mis préstamos'), findsOneWidget);
+  });
+}
+```
+
+```dart prueba para="m10l2-mockcubit"
+// ignore_for_file: implementation_imports, depend_on_referenced_packages
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:test_api/scaffolding.dart' show registerException;
+import 'package:test_api/src/backend/declarer.dart';
+import 'package:test_api/src/backend/group.dart';
+import 'package:test_api/src/backend/runtime.dart';
+import 'package:test_api/src/backend/suite.dart';
+import 'package:test_api/src/backend/suite_platform.dart';
+import 'package:test_api/src/backend/test.dart' as api;
+import 'package:ejercicio/ejercicio.dart';
+
+/// Pantalla configurable para crear mutantes.
+class Mutante extends StatelessWidget {
+  const Mutante({
+    super.key,
+    this.botonLlamaCargar = true,
+    this.mensajeFijo = false,
+    this.devuelveElPrimero = false,
+    this.seReconstruye = true,
+  });
+
+  final bool botonLlamaCargar;
+  final bool mensajeFijo;
+  final bool devuelveElPrimero;
+  final bool seReconstruye;
+
+  Widget _contenido(BuildContext context, EstadoPrestamos estado) {
+    final cubit = context.read<PrestamosCubit>();
+    return switch (estado) {
+      PrestamosInicial() => Center(
+          child: FilledButton(
+            onPressed: () => botonLlamaCargar ? cubit.cargar() : null,
+            child: const Text('Ver mis préstamos'),
+          ),
+        ),
+      PrestamosCargando() => const Center(child: CircularProgressIndicator()),
+      PrestamosListos(:final libros) => ListView(
+          children: [
+            for (final libro in libros)
+              ListTile(
+                title: Text(libro),
+                trailing: IconButton(
+                  tooltip: 'Devolver $libro',
+                  icon: const Icon(Icons.assignment_return),
+                  onPressed: () => cubit.devolver(devuelveElPrimero ? libros.first : libro),
+                ),
+              ),
+          ],
+        ),
+      PrestamosError(:final mensaje) => Center(child: Text(mensajeFijo ? 'Error' : mensaje)),
+    };
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: seReconstruye
+          ? BlocBuilder<PrestamosCubit, EstadoPrestamos>(builder: _contenido)
+          : Builder(builder: (context) => _contenido(context, context.read<PrestamosCubit>().state)),
+    );
+  }
+}
+
+void main() {
+  group('con la versión correcta', () {
+    pruebasDelAlumno(() => const PantallaPrestamos());
+  });
+
+  final mutantes = <String, Widget Function()>{
+    'el botón no llama a cargar': () => const Mutante(botonLlamaCargar: false),
+    'el error muestra "Error" en vez del mensaje del estado': () => const Mutante(mensajeFijo: true),
+    'el botón de devolver siempre devuelve el primer libro': () => const Mutante(devuelveElPrimero: true),
+    'la pantalla no se reconstruye cuando cambia el estado': () => const Mutante(seReconstruye: false),
+  };
+  mutantes.forEach((error, crear) {
+    test('tus pruebas detectan: $error', () async {
+      await exigirQueAlgunaFalle(() => pruebasDelAlumno(crear));
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Herramienta del campus. Declara tus pruebas en un grupo aparte y las corre
+// una por una, sin que sus fallos cuenten como fallos de este archivo. Es lo
+// que hace flutter test por dentro (API interna de test_api); en tu proyecto
+// no la necesitas.
+// ---------------------------------------------------------------------------
+
+Future<void> exigirQueAlgunaFalle(void Function() declarar) async {
+  final (:pasan, :fallan) = await correrAparte(declarar);
+  if (pasan + fallan == 0) fail('pruebasDelAlumno no declara ninguna prueba.');
+  if (fallan == 0) {
+    final cuantas = pasan == 1 ? 'Tu única prueba pasa' : 'Tus $pasan pruebas pasan';
+    fail('$cuantas también con esta versión equivocada. Falta una prueba que la detecte.');
+  }
+}
+
+Future<({int pasan, int fallan})> correrAparte(void Function() declarar) async {
+  final declarer = Declarer()..declare(declarar);
+  final raiz = declarer.build();
+  final suite = Suite(raiz, SuitePlatform(Runtime.vm));
+  var pasan = 0, fallan = 0;
+  final reportar = reportTestException;
+  // Los fallos aquí son esperados: se registran sin imprimir el informe.
+  reportTestException = (detalles, _) => registerException(detalles.exception, detalles.stack ?? StackTrace.empty);
+
+  Future<void> correr(Group grupo, List<Group> padres) async {
+    final ruta = [...padres, grupo];
+    if (grupo.setUpAll case final antes?) {
+      final vivo = antes.load(suite, groups: ruta);
+      await vivo.run();
+      if (vivo.state.result.isFailing) {
+        fallan++;
+        return;
+      }
+    }
+    for (final entrada in grupo.entries) {
+      if (entrada is Group) {
+        await correr(entrada, ruta);
+      } else if (entrada is api.Test) {
+        final vivo = entrada.load(suite, groups: ruta);
+        await vivo.run();
+        vivo.state.result.isFailing ? fallan++ : pasan++;
+      }
+    }
+    if (grupo.tearDownAll case final despues?) await despues.load(suite, groups: ruta).run();
+  }
+
+  try {
+    await correr(raiz, const []);
+  } finally {
+    reportTestException = reportar;
+  }
+  return (pasan: pasan, fallan: fallan);
+}
+```
+
+```flutter solucion para="m10l2-mockcubit"
+import 'dart:async';
+
+import 'package:bloc_test/bloc_test.dart';
+import 'package:equatable/equatable.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+
+sealed class EstadoPrestamos extends Equatable {
+  const EstadoPrestamos();
+
+  @override
+  List<Object?> get props => [];
+}
+
+final class PrestamosInicial extends EstadoPrestamos {
+  const PrestamosInicial();
+}
+
+final class PrestamosCargando extends EstadoPrestamos {
+  const PrestamosCargando();
+}
+
+final class PrestamosListos extends EstadoPrestamos {
+  const PrestamosListos(this.libros);
+  final List<String> libros;
+
+  @override
+  List<Object?> get props => [libros];
+}
+
+final class PrestamosError extends EstadoPrestamos {
+  const PrestamosError(this.mensaje);
+  final String mensaje;
+
+  @override
+  List<Object?> get props => [mensaje];
+}
+
+class PrestamosCubit extends Cubit<EstadoPrestamos> {
+  PrestamosCubit() : super(const PrestamosInicial());
+
+  Future<void> cargar() async {}
+  Future<void> devolver(String libro) async {}
+}
+
+class PantallaPrestamos extends StatelessWidget {
+  const PantallaPrestamos({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: BlocBuilder<PrestamosCubit, EstadoPrestamos>(
+        builder: (context, estado) => switch (estado) {
+          PrestamosInicial() => Center(
+              child: FilledButton(
+                onPressed: () => context.read<PrestamosCubit>().cargar(),
+                child: const Text('Ver mis préstamos'),
+              ),
+            ),
+          PrestamosCargando() => const Center(child: CircularProgressIndicator()),
+          PrestamosListos(:final libros) => ListView(
+              children: [
+                for (final libro in libros)
+                  ListTile(
+                    title: Text(libro),
+                    trailing: IconButton(
+                      tooltip: 'Devolver $libro',
+                      icon: const Icon(Icons.assignment_return),
+                      onPressed: () => context.read<PrestamosCubit>().devolver(libro),
+                    ),
+                  ),
+              ],
+            ),
+          PrestamosError(:final mensaje) => Center(child: Text(mensaje)),
+        },
+      ),
+    );
+  }
+}
+
+class MockPrestamosCubit extends MockCubit<EstadoPrestamos> implements PrestamosCubit {}
+
+void pruebasDelAlumno(Widget Function() crearPantalla) {
+  late MockPrestamosCubit cubit;
+
+  setUp(() {
+    cubit = MockPrestamosCubit();
+  });
+
+  Widget montar() {
+    return MaterialApp(
+      home: BlocProvider<PrestamosCubit>.value(value: cubit, child: crearPantalla()),
+    );
+  }
+
+  testWidgets('el botón inicial pide cargar los préstamos', (tester) async {
+    when(() => cubit.state).thenReturn(const PrestamosInicial());
+    when(() => cubit.cargar()).thenAnswer((_) async {});
+    await tester.pumpWidget(montar());
+
+    await tester.tap(find.text('Ver mis préstamos'));
+    verify(() => cubit.cargar()).called(1);
+  });
+
+  testWidgets('el error muestra el mensaje del estado', (tester) async {
+    when(() => cubit.state).thenReturn(const PrestamosError('Sin conexión'));
+    await tester.pumpWidget(montar());
+
+    expect(find.text('Sin conexión'), findsOneWidget);
+  });
+
+  testWidgets('devolver pide devolver ese libro', (tester) async {
+    when(() => cubit.state).thenReturn(const PrestamosListos(['El faro de papel', 'Mapas del sur']));
+    when(() => cubit.devolver(any())).thenAnswer((_) async {});
+    await tester.pumpWidget(montar());
+
+    await tester.tap(find.byTooltip('Devolver Mapas del sur'));
+    verify(() => cubit.devolver('Mapas del sur')).called(1);
+  });
+
+  testWidgets('pasa de cargando a la lista cuando cambia el estado', (tester) async {
+    final estados = StreamController<EstadoPrestamos>();
+    addTearDown(estados.close);
+    whenListen(cubit, estados.stream, initialState: const PrestamosInicial());
+    await tester.pumpWidget(montar());
+
+    estados.add(const PrestamosCargando());
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+    estados.add(const PrestamosListos(['El faro de papel']));
+    await tester.pump();
+    expect(find.text('El faro de papel'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+}
+```
+
+El mutante que no se reconstruye pasa todas las pruebas que fijan `state` con `thenReturn`: cada una monta la pantalla ya en su estado y la pantalla lo lee bien una vez. Solo una prueba que **cambia** el estado después de montar lo delata, y para eso existe `whenListen`.
+
+<Quiz preguntas={[
+  {
+    p: "Un Cubit de búsqueda emite el resultado 300 ms después de la última tecla. Tu `blocTest` llama a `buscar('faro')` y espera `['faro']`, pero recibe `[]`. ¿Qué falta?",
+    opciones: ["`seed: () => ''`", "`wait: const Duration(milliseconds: 300)`", "`skip: 1`"],
+    correcta: 1,
+    explicacion: "`blocTest` cierra el Cubit justo después de `act`. Sin `wait`, el `Timer` del debounce no llega a disparar antes del cierre."
+  },
+  {
+    p: "Tu prueba usa `verify(() => repo.guardar(any()))` y `guardar` recibe un `Pedido`. Falla con `registerFallbackValue was not previously called`. ¿Qué haces?",
+    opciones: ["Cambiar `any()` por `null`", "En `setUpAll`, `registerFallbackValue(const Pedido(...))` o un `Fake` de `Pedido`", "Usar `thenReturn` en vez de `thenAnswer`"],
+    correcta: 1,
+    explicacion: "mocktail necesita una instancia del tipo para registrar el matcher sin romper la seguridad de nulos. Se registra una vez, con cualquier valor de ese tipo."
+  },
+  {
+    p: "Montas una pantalla con un `MockCubit` y falla al construirse con `type 'Null' is not a subtype of type 'EstadoPrestamos'`. ¿Por qué?",
+    opciones: ["Falta `await tester.pump()`", "No configuraste `cubit.state`, y el `BlocBuilder` lo lee al construirse", "`MockCubit` no funciona con estados sellados"],
+    correcta: 1,
+    explicacion: "Un mock devuelve `null` en todo lo que no configuraste. `when(() => cubit.state).thenReturn(...)` o `whenListen(..., initialState: ...)` lo resuelven."
+  },
+  {
+    p: "Quieres comprobar que, con cantidad 0, el servicio no hace la petición de precios. El valor de retorno es `false` tanto si la hace como si no. ¿Qué usas?",
+    opciones: ["`expect(resultado, isFalse)`", "`verifyNever(() => precios.precioDe(any()))`", "`verify(() => precios.precioDe(any())).called(0)`"],
+    correcta: 1,
+    explicacion: "Cuando la llamada es el comportamiento, se verifica la llamada. mocktail pide `verifyNever` en lugar de `called(0)`, y lo dice en su mensaje de error."
+  },
+  {
+    p: "En un `blocTest` omites `expect` y solo pones `verify`. El Cubit emite tres estados. ¿Qué pasa con esos estados?",
+    opciones: ["La prueba falla porque no esperabas estados", "No se comprueban: sin `expect`, `blocTest` no mira los estados", "Se comparan con el estado inicial"],
+    correcta: 1,
+    explicacion: "`expect` es opcional. Si quieres exigir que no emita nada, escribe `expect: () => []`."
+  }
+]} />
