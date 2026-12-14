@@ -121,6 +121,14 @@ Reglas:
 - Una animación que nunca termina hace fallar `pumpAndSettle`: usa `pump(duración)`.
 - `print` dentro de la prueba aparece en el panel de salida; úsalo poco.
 
+### Ejercicios en los que el alumno escribe las pruebas
+
+Desde el módulo 10 el alumno escribe pruebas, no solo código. El patrón (lo explica `10-calidad/01-pruebas-unitarias.mdx`):
+
+- El código del alumno define `void pruebasDelAlumno(<lo que se prueba>)`, que recibe por parámetro la función, la fábrica o el widget bajo prueba.
+- La prueba oculta la llama con la versión correcta dentro de `group('con la versión correcta')`, y luego con cada mutante (una versión con un error inyectado) en un `test('tus pruebas detectan: <error>')` que exige que al menos una prueba del alumno falle.
+- Para correr las pruebas del alumno aparte, sin que sus fallos cuenten, se copia la herramienta `correrAparte` de esa lección. Usa API interna de `test_api`: si una versión nueva de Flutter la cambia, estos ejercicios dejan de compilar y `pnpm check:ejercicios` lo avisa.
+
 Para comprobar solo una lección: `pnpm check:ejercicios flutter/04-widgets-layout/01`. Cada prueba tarda unos 4 segundos; la primera vez, unos 15 mientras se crea el proyecto.
 
 ## Bloques de código de ejemplo
