@@ -1,0 +1,793 @@
+---
+titulo: Peticiones HTTP con dio
+resumen: Configurar un cliente dio, hacer GET y POST con JSON, distinguir cada tipo de DioException y cancelar peticiones, todo dentro de la fuente de datos remota de tu arquitectura.
+minutos: 35
+tarjetas:
+  - id: m8-dio-baseoptions
+    frente: "¿Qué pones en `BaseOptions` al crear un `Dio`?"
+    reverso: "Lo que comparten todas las peticiones a esa API: `baseUrl`, `connectTimeout`, `receiveTimeout` y las cabeceras comunes (`headers`). Cada llamada solo indica la ruta relativa y lo que cambia."
+  - id: m8-dio-badresponse
+    frente: "El servidor responde 404. ¿Qué hace dio?"
+    reverso: "Lanza una `DioException` de tipo `badResponse`, porque `validateStatus` por defecto solo acepta códigos de 200 a 299. El código está en `e.response?.statusCode`."
+  - id: m8-dio-timeouts
+    frente: "¿Qué diferencia hay entre `connectionTimeout`, `receiveTimeout` y `connectionError`?"
+    reverso: "`connectionTimeout`: no se logró abrir la conexión a tiempo. `receiveTimeout`: se conectó, pero la respuesta tardó demasiado en llegar. `connectionError`: la conexión falló (sin red, DNS, conexión rechazada)."
+  - id: m8-dio-canceltoken
+    frente: "¿Para qué sirve un `CancelToken`?"
+    reverso: "Para abortar una petición en curso con `token.cancel()`. La petición termina con una `DioException` de tipo `cancel`, que normalmente se ignora en vez de mostrarse como error."
+  - id: m8-dio-capa
+    frente: "¿En qué capa vive `Dio` y quién no debería importarlo nunca?"
+    reverso: "En la fuente de datos remota (capa de datos). El repositorio expone modelos y fallos propios, así que ni el dominio, ni el Cubit, ni los widgets ven `DioException`."
+---
+
+Hasta ahora tus repositorios devolvían listas escritas a mano o datos de prueba. En este módulo esos datos llegan de un servidor. Esta lección presenta dio, el cliente HTTP más usado en proyectos Flutter: cómo configurarlo una vez, cómo pedir y enviar JSON, qué excepción lanza en cada tipo de fallo y cómo cancelar una petición que ya no hace falta. Todo encaja en la pieza que ya conoces del módulo 7: la fuente de datos remota que usa el repositorio.
+
+## Por qué dio y no http
+
+El paquete `http` del equipo de Dart hace bien lo básico: mandas una petición, recibes un `Response` con el cuerpo como texto. Para una app con una API real se queda corto en cuatro puntos, y en todos terminas escribiendo el mismo código alrededor:
+
+| Necesidad | Con `http` | Con dio |
+|---|---|---|
+| URL base, cabeceras comunes, tiempos de espera | Los repites en cada llamada o escribes un envoltorio | `BaseOptions` una vez |
+| Cuerpo JSON | `jsonEncode` al enviar, `jsonDecode` al recibir | Mandas un `Map` y recibes un `Map` o una `List` ya decodificados |
+| Un 404 o un 500 | No es una excepción: revisas `statusCode` a mano | Lanza `DioException` de tipo `badResponse` |
+| Token, registro, reintentos | Envoltorio propio | Interceptores (lección siguiente) |
+| Cancelar una petición | No hay forma directa | `CancelToken` |
+
+`http` sigue siendo buena opción para un script o una app con dos llamadas. En cuanto tienes autenticación, varias pantallas que piden datos y errores que mostrar bien, dio te ahorra ese envoltorio casero.
+
+## Configurar el cliente
+
+Un `Dio` se crea una vez por API, con lo que comparten todas sus peticiones:
+
+```dart
+import 'package:dio/dio.dart';
+
+final dio = Dio(
+  BaseOptions(
+    baseUrl: 'https://api.academia.test/v1',
+    connectTimeout: const Duration(seconds: 5),
+    receiveTimeout: const Duration(seconds: 10),
+    headers: {'Accept': 'application/json'},
+  ),
+);
+```
+
+- `baseUrl`: cada petición indica solo la ruta (`/lecciones`) y dio la une con la base.
+- `connectTimeout`: cuánto esperar a que se abra la conexión.
+- `receiveTimeout`: cuánto esperar la respuesta una vez conectado.
+- `headers`: cabeceras que viajan en todas las peticiones. Las de una llamada concreta se suman a estas.
+
+Sin tiempos de espera, una red mala deja la petición colgada y al usuario mirando un indicador de carga. Ponlos siempre.
+
+<Nota tipo="dato">
+En el módulo 7 registraste servicios en get_it. `Dio` es uno de ellos: se crea una sola vez (`registerLazySingleton<Dio>(...)`) y se inyecta en las fuentes remotas por constructor. Crear un `Dio` nuevo en cada método desperdicia conexiones y deja fuera los interceptores que configures en la próxima lección.
+</Nota>
+
+## GET, query parameters y POST
+
+```dart
+// GET /lecciones?nivel=basico
+final respuesta = await dio.get<List<dynamic>>(
+  '/lecciones',
+  queryParameters: {'nivel': 'basico'},
+);
+print(respuesta.statusCode); // 200
+print(respuesta.data);       // [{id: l-1, titulo: ...}, ...]
+
+// POST /inscripciones con cuerpo JSON
+final creada = await dio.post<Map<String, dynamic>>(
+  '/inscripciones',
+  data: {'leccionId': 'l-1', 'alumno': 'Ana'},
+);
+print(creada.data?['id']);
+```
+
+Tres detalles que conviene saber desde el principio:
+
+- `queryParameters` recibe un `Map` y dio lo codifica en la URL (espacios, acentos, `&`). No armes la URL con interpolación.
+- Si `data` es un `Map` o una `List`, dio lo convierte a JSON y pone `Content-Type: application/json`.
+- Si el servidor responde JSON, `respuesta.data` ya está decodificado: un `Map<String, dynamic>` o una `List<dynamic>`, igual que lo que devuelve `jsonDecode`. Convertirlo en tus modelos sigue siendo tu trabajo.
+
+El parámetro de tipo de `get<T>` solo hace un cast de lo que llegó; no convierte nada. Si escribes `dio.get<List<Leccion>>(...)`, la petición falla con una `DioException` de tipo `unknown`, porque el JSON decodificado es una `List<dynamic>` de mapas, no de lecciones:
+
+```
+DioException [unknown]: null
+Error: type 'List<dynamic>' is not a subtype of type 'List<Leccion>?' in type cast
+```
+
+Pide `List<dynamic>` o `Map<String, dynamic>` y convierte tú cada elemento con `fromJson`. La lección 3 de este módulo profundiza en esa conversión.
+
+## Un servidor simulado para practicar
+
+El campus no tiene red, y las pruebas de una fuente remota tampoco deberían depender de una. dio tiene un mecanismo que lo resuelve: los interceptores, funciones que se ejecutan antes de que la petición salga. Un interceptor puede dejarla seguir, pero también puede terminarla él mismo con una respuesta inventada. Eso es un servidor falso:
+
+```dart
+import 'package:dio/dio.dart';
+
+Dio dioConServidorFalso() {
+  final dio = Dio(BaseOptions(baseUrl: 'https://api.academia.test'));
+  dio.interceptors.add(
+    InterceptorsWrapper(
+      onRequest: (options, handler) {
+        if (options.path == '/lecciones') {
+          handler.resolve(
+            Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: [
+                {'id': 'l-1', 'titulo': 'Variables', 'minutos': 25},
+              ],
+            ),
+          );
+        } else {
+          handler.reject(
+            DioException.badResponse(
+              statusCode: 404,
+              requestOptions: options,
+              response: Response(requestOptions: options, statusCode: 404),
+            ),
+          );
+        }
+      },
+    ),
+  );
+  return dio;
+}
+```
+
+`handler.resolve(...)` termina la petición con esa respuesta; `handler.reject(...)` la termina con ese error. La petición nunca llega a la red. Las pruebas de los ejercicios usan exactamente esto, y en la lección siguiente verás los interceptores a fondo.
+
+<Nota tipo="cuidado">
+Resolver con `Response(statusCode: 404)` **no** lanza una excepción. La comprobación de `validateStatus` que convierte un 404 en `badResponse` la hace dio cuando recibe la respuesta de la red, y aquí la red nunca se usó. Para simular un error HTTP en una prueba, rechaza con `DioException.badResponse(...)`, como en el ejemplo.
+</Nota>
+
+Ahora tu primera fuente remota. Recibe el `Dio` por constructor, así la prueba le pasa uno con el servidor falso y tu app le pasa el real.
+
+```flutter ejercicio id="m8l1-fuente-lecciones" titulo="La fuente remota de lecciones"
+import 'package:dio/dio.dart';
+
+class Leccion {
+  const Leccion({required this.id, required this.titulo, required this.minutos});
+
+  final String id;
+  final String titulo;
+  final int minutos;
+
+  factory Leccion.fromJson(Map<String, dynamic> json) => Leccion(
+        id: json['id'] as String,
+        titulo: json['titulo'] as String,
+        minutos: json['minutos'] as int,
+      );
+}
+
+// Implementa obtenerLecciones:
+// - GET a /lecciones.
+// - Si llega nivel, mándalo como query parameter "nivel". Si no, no mandes nada.
+// - Convierte cada elemento de la lista en una Leccion con Leccion.fromJson.
+class FuenteLeccionesRemota {
+  FuenteLeccionesRemota(this._dio);
+
+  final Dio _dio;
+
+  Future<List<Leccion>> obtenerLecciones({String? nivel}) async {
+    return [];
+  }
+}
+```
+
+```dart prueba para="m8l1-fuente-lecciones"
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+// Servidor falso: guarda la última petición y responde con JSON decodificado,
+// igual que llegaría de la red.
+class ServidorFalso extends Interceptor {
+  RequestOptions? ultima;
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    ultima = options;
+    handler.resolve(Response(
+      requestOptions: options,
+      statusCode: 200,
+      data: jsonDecode('[{"id": "l-1", "titulo": "Variables", "minutos": 25},'
+          ' {"id": "l-2", "titulo": "Funciones", "minutos": 30}]'),
+    ));
+  }
+}
+
+void main() {
+  late ServidorFalso servidor;
+  late FuenteLeccionesRemota fuente;
+
+  setUp(() {
+    servidor = ServidorFalso();
+    final dio = Dio(BaseOptions(baseUrl: 'https://api.academia.test'))..interceptors.add(servidor);
+    fuente = FuenteLeccionesRemota(dio);
+  });
+
+  test('hace GET a /lecciones', () async {
+    await fuente.obtenerLecciones();
+    expect(servidor.ultima, isNotNull, reason: 'no se hizo ninguna petición');
+    expect(servidor.ultima!.method, 'GET');
+    expect(servidor.ultima!.path, '/lecciones');
+  });
+
+  test('convierte la respuesta en lecciones', () async {
+    final lecciones = await fuente.obtenerLecciones();
+    expect(lecciones.map((l) => l.titulo), ['Variables', 'Funciones']);
+    expect(lecciones.first.minutos, 25);
+  });
+
+  test('manda el nivel como query parameter', () async {
+    await fuente.obtenerLecciones(nivel: 'basico');
+    expect(servidor.ultima!.queryParameters, {'nivel': 'basico'});
+  });
+
+  test('sin nivel no manda query parameters', () async {
+    await fuente.obtenerLecciones();
+    expect(servidor.ultima!.queryParameters, isEmpty);
+  });
+}
+```
+
+```flutter solucion para="m8l1-fuente-lecciones"
+import 'package:dio/dio.dart';
+
+class Leccion {
+  const Leccion({required this.id, required this.titulo, required this.minutos});
+
+  final String id;
+  final String titulo;
+  final int minutos;
+
+  factory Leccion.fromJson(Map<String, dynamic> json) => Leccion(
+        id: json['id'] as String,
+        titulo: json['titulo'] as String,
+        minutos: json['minutos'] as int,
+      );
+}
+
+class FuenteLeccionesRemota {
+  FuenteLeccionesRemota(this._dio);
+
+  final Dio _dio;
+
+  Future<List<Leccion>> obtenerLecciones({String? nivel}) async {
+    final respuesta = await _dio.get<List<dynamic>>(
+      '/lecciones',
+      queryParameters: {if (nivel != null) 'nivel': nivel},
+    );
+    return respuesta.data!
+        .map((item) => Leccion.fromJson(item as Map<String, dynamic>))
+        .toList();
+  }
+}
+```
+
+El `if` dentro del literal del mapa (módulo 1) evita mandar `nivel=null`. Y fíjate en el `item as Map<String, dynamic>`: los elementos de una `List<dynamic>` decodificada son `dynamic`, y el cast le dice a Dart qué esperas.
+
+Enviar datos es igual de directo. El servidor responde `201 Created` con el recurso creado, del que te interesa el `id`:
+
+```flutter ejercicio id="m8l1-inscribir" titulo="POST con cuerpo JSON"
+import 'package:dio/dio.dart';
+
+// Implementa inscribir:
+// - POST a /inscripciones con el cuerpo {"leccionId": ..., "alumno": ...}.
+// - Devuelve el "id" que viene en la respuesta.
+class FuenteInscripcionesRemota {
+  FuenteInscripcionesRemota(this._dio);
+
+  final Dio _dio;
+
+  Future<String> inscribir({required String leccionId, required String alumno}) async {
+    return '';
+  }
+}
+```
+
+```dart prueba para="m8l1-inscribir"
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+class ServidorFalso extends Interceptor {
+  RequestOptions? ultima;
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    ultima = options;
+    handler.resolve(Response(
+      requestOptions: options,
+      statusCode: 201,
+      data: jsonDecode('{"id": "ins-7", "estado": "activa"}'),
+    ));
+  }
+}
+
+void main() {
+  late ServidorFalso servidor;
+  late FuenteInscripcionesRemota fuente;
+
+  setUp(() {
+    servidor = ServidorFalso();
+    final dio = Dio(BaseOptions(baseUrl: 'https://api.academia.test'))..interceptors.add(servidor);
+    fuente = FuenteInscripcionesRemota(dio);
+  });
+
+  test('hace POST a /inscripciones', () async {
+    await fuente.inscribir(leccionId: 'l-1', alumno: 'Ana');
+    expect(servidor.ultima, isNotNull, reason: 'no se hizo ninguna petición');
+    expect(servidor.ultima!.method, 'POST');
+    expect(servidor.ultima!.path, '/inscripciones');
+  });
+
+  test('manda la lección y el alumno en el cuerpo', () async {
+    await fuente.inscribir(leccionId: 'l-1', alumno: 'Ana');
+    expect(servidor.ultima!.data, {'leccionId': 'l-1', 'alumno': 'Ana'});
+  });
+
+  test('devuelve el id que crea el servidor', () async {
+    expect(await fuente.inscribir(leccionId: 'l-1', alumno: 'Ana'), 'ins-7');
+  });
+}
+```
+
+```flutter solucion para="m8l1-inscribir"
+import 'package:dio/dio.dart';
+
+class FuenteInscripcionesRemota {
+  FuenteInscripcionesRemota(this._dio);
+
+  final Dio _dio;
+
+  Future<String> inscribir({required String leccionId, required String alumno}) async {
+    final respuesta = await _dio.post<Map<String, dynamic>>(
+      '/inscripciones',
+      data: {'leccionId': leccionId, 'alumno': alumno},
+    );
+    return respuesta.data!['id'] as String;
+  }
+}
+```
+
+## DioException y sus tipos
+
+Cuando algo sale mal, dio lanza siempre una `DioException`. Lo que te dice qué pasó es su campo `type`, un enum `DioExceptionType`:
+
+| Tipo | Cuándo ocurre | Qué suele ver el usuario |
+|---|---|---|
+| `badResponse` | El servidor respondió, pero con un código fuera de 200 a 299 | Depende del código: 404 "no existe", 401 "inicia sesión", 500 "falla del servidor" |
+| `connectionTimeout` | No se abrió la conexión dentro de `connectTimeout` | "La conexión está lenta, intenta de nuevo" |
+| `receiveTimeout` | Se conectó, pero la respuesta no llegó dentro de `receiveTimeout` | Igual que el anterior |
+| `sendTimeout` | Subir el cuerpo tardó más que `sendTimeout` | Igual que el anterior |
+| `connectionError` | La conexión falló: sin red, DNS, servidor caído | "Sin conexión" |
+| `cancel` | Alguien llamó a `cancel()` en el `CancelToken` | Nada: lo pidió tu propio código |
+| `badCertificate` | El certificado TLS no es válido | Error genérico |
+| `unknown` | Cualquier otra cosa; la causa está en `e.error` | Error genérico |
+
+Además del tipo, la excepción trae `e.response` (con `statusCode` y `data`, solo en `badResponse`), `e.requestOptions` (la petición que falló) y `e.message`.
+
+La forma idiomática de revisarla es un `switch` sobre el tipo:
+
+```dart
+try {
+  await dio.get<Map<String, dynamic>>('/lecciones/l-9');
+} on DioException catch (e) {
+  switch (e.type) {
+    case DioExceptionType.badResponse:
+      print('El servidor respondió ${e.response?.statusCode}');
+    case DioExceptionType.connectionTimeout ||
+          DioExceptionType.receiveTimeout ||
+          DioExceptionType.sendTimeout:
+      print('Tiempo agotado');
+    case DioExceptionType.connectionError:
+      print('Sin conexión');
+    default:
+      print('Error inesperado: ${e.message}');
+  }
+}
+```
+
+Un 404 no siempre es un error. Si el usuario abre una lección que se borró, "no existe" es una respuesta válida que la interfaz debe mostrar con su propio mensaje. Por eso la fuente remota traduce ese caso a una excepción con significado, y deja pasar el resto:
+
+```flutter ejercicio id="m8l1-404" titulo="Traducir un 404"
+import 'package:dio/dio.dart';
+
+class Leccion {
+  const Leccion({required this.id, required this.titulo});
+
+  final String id;
+  final String titulo;
+
+  factory Leccion.fromJson(Map<String, dynamic> json) =>
+      Leccion(id: json['id'] as String, titulo: json['titulo'] as String);
+}
+
+class LeccionNoEncontrada implements Exception {
+  const LeccionNoEncontrada(this.id);
+
+  final String id;
+}
+
+// obtenerLeccion funciona cuando la lección existe, pero si el servidor
+// responde 404 deja escapar la DioException. Captúrala y, solo si es un
+// badResponse con código 404, lanza LeccionNoEncontrada(id).
+// Cualquier otro error debe seguir saliendo tal cual (rethrow).
+class FuenteLeccionesRemota {
+  FuenteLeccionesRemota(this._dio);
+
+  final Dio _dio;
+
+  Future<Leccion> obtenerLeccion(String id) async {
+    final respuesta = await _dio.get<Map<String, dynamic>>('/lecciones/$id');
+    return Leccion.fromJson(respuesta.data!);
+  }
+}
+```
+
+```dart prueba para="m8l1-404"
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+// /lecciones/l-1 existe, /lecciones/caida responde 500 y el resto, 404.
+class ServidorFalso extends Interceptor {
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    if (options.path == '/lecciones/l-1') {
+      handler.resolve(Response(
+        requestOptions: options,
+        statusCode: 200,
+        data: <String, dynamic>{'id': 'l-1', 'titulo': 'Variables'},
+      ));
+      return;
+    }
+    final codigo = options.path == '/lecciones/caida' ? 500 : 404;
+    handler.reject(DioException.badResponse(
+      statusCode: codigo,
+      requestOptions: options,
+      response: Response(requestOptions: options, statusCode: codigo),
+    ));
+  }
+}
+
+void main() {
+  late FuenteLeccionesRemota fuente;
+
+  setUp(() {
+    final dio = Dio(BaseOptions(baseUrl: 'https://api.academia.test'))..interceptors.add(ServidorFalso());
+    fuente = FuenteLeccionesRemota(dio);
+  });
+
+  test('devuelve la lección cuando existe', () async {
+    final leccion = await fuente.obtenerLeccion('l-1');
+    expect(leccion.titulo, 'Variables');
+  });
+
+  test('un 404 se convierte en LeccionNoEncontrada con el id pedido', () async {
+    await expectLater(
+      fuente.obtenerLeccion('l-99'),
+      throwsA(isA<LeccionNoEncontrada>().having((e) => e.id, 'id', 'l-99')),
+    );
+  });
+
+  test('un 500 sigue saliendo como DioException', () async {
+    await expectLater(
+      fuente.obtenerLeccion('caida'),
+      throwsA(isA<DioException>().having((e) => e.response?.statusCode, 'statusCode', 500)),
+    );
+  });
+}
+```
+
+```flutter solucion para="m8l1-404"
+import 'package:dio/dio.dart';
+
+class Leccion {
+  const Leccion({required this.id, required this.titulo});
+
+  final String id;
+  final String titulo;
+
+  factory Leccion.fromJson(Map<String, dynamic> json) =>
+      Leccion(id: json['id'] as String, titulo: json['titulo'] as String);
+}
+
+class LeccionNoEncontrada implements Exception {
+  const LeccionNoEncontrada(this.id);
+
+  final String id;
+}
+
+class FuenteLeccionesRemota {
+  FuenteLeccionesRemota(this._dio);
+
+  final Dio _dio;
+
+  Future<Leccion> obtenerLeccion(String id) async {
+    try {
+      final respuesta = await _dio.get<Map<String, dynamic>>('/lecciones/$id');
+      return Leccion.fromJson(respuesta.data!);
+    } on DioException catch (e) {
+      if (e.type == DioExceptionType.badResponse && e.response?.statusCode == 404) {
+        throw LeccionNoEncontrada(id);
+      }
+      rethrow;
+    }
+  }
+}
+```
+
+`rethrow` (módulo 2) relanza la misma excepción con su traza original. `throw e` también compilaría, pero perdería la traza que dice dónde empezó el fallo.
+
+### Tiempos agotados y sin conexión
+
+Un interceptor no puede provocar un timeout de verdad (el reloj de `connectTimeout` lo lleva la capa que habla con la red), pero sí puede rechazar con la misma excepción que dio lanzaría: `DioException.connectionTimeout(...)` o `DioException.connectionError(...)`. Para tu código no hay diferencia.
+
+En el siguiente ejercicio la fuente traduce cada `DioException` a un fallo propio de la capa de datos. Es la pieza que te permite, en el Cubit, mostrar "Sin conexión" o "La conexión está lenta" sin saber nada de dio.
+
+```flutter ejercicio id="m8l1-timeout" titulo="Tiempo agotado y sin conexión"
+import 'package:dio/dio.dart';
+
+sealed class FalloRemoto implements Exception {
+  const FalloRemoto();
+}
+
+class TiempoAgotado extends FalloRemoto {
+  const TiempoAgotado();
+}
+
+class SinConexion extends FalloRemoto {
+  const SinConexion();
+}
+
+class ErrorDelServidor extends FalloRemoto {
+  const ErrorDelServidor(this.codigo);
+
+  final int? codigo;
+}
+
+class FalloDesconocido extends FalloRemoto {
+  const FalloDesconocido(this.detalle);
+
+  final String? detalle;
+}
+
+// Completa traducir para que devuelva:
+// - TiempoAgotado para connectionTimeout, sendTimeout y receiveTimeout.
+// - SinConexion para connectionError.
+// - ErrorDelServidor con el statusCode de la respuesta para badResponse.
+// - FalloDesconocido(e.message) para todo lo demás.
+FalloRemoto traducir(DioException e) {
+  return FalloDesconocido(e.message);
+}
+
+class FuenteLeccionesRemota {
+  FuenteLeccionesRemota(this._dio);
+
+  final Dio _dio;
+
+  Future<List<String>> obtenerTitulos() async {
+    try {
+      final respuesta = await _dio.get<List<dynamic>>('/lecciones');
+      return respuesta.data!.cast<String>();
+    } on DioException catch (e) {
+      throw traducir(e);
+    }
+  }
+}
+```
+
+```dart prueba para="m8l1-timeout"
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+// Un servidor que siempre falla con el error que le indiques.
+class ServidorQueFalla extends Interceptor {
+  ServidorQueFalla(this.crearError);
+
+  final DioException Function(RequestOptions options) crearError;
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    handler.reject(crearError(options));
+  }
+}
+
+FuenteLeccionesRemota fuenteQueFalla(DioException Function(RequestOptions) crearError) {
+  final dio = Dio(BaseOptions(baseUrl: 'https://api.academia.test'))
+    ..interceptors.add(ServidorQueFalla(crearError));
+  return FuenteLeccionesRemota(dio);
+}
+
+void main() {
+  test('connectionTimeout es TiempoAgotado', () async {
+    final fuente = fuenteQueFalla((o) => DioException.connectionTimeout(
+          timeout: const Duration(seconds: 5),
+          requestOptions: o,
+        ));
+    await expectLater(fuente.obtenerTitulos(), throwsA(isA<TiempoAgotado>()));
+  });
+
+  test('receiveTimeout también es TiempoAgotado', () async {
+    final fuente = fuenteQueFalla((o) => DioException.receiveTimeout(
+          timeout: const Duration(seconds: 10),
+          requestOptions: o,
+        ));
+    await expectLater(fuente.obtenerTitulos(), throwsA(isA<TiempoAgotado>()));
+  });
+
+  test('connectionError es SinConexion', () async {
+    final fuente = fuenteQueFalla((o) => DioException.connectionError(
+          requestOptions: o,
+          reason: 'sin red',
+        ));
+    await expectLater(fuente.obtenerTitulos(), throwsA(isA<SinConexion>()));
+  });
+
+  test('un 503 es ErrorDelServidor con su código', () async {
+    final fuente = fuenteQueFalla((o) => DioException.badResponse(
+          statusCode: 503,
+          requestOptions: o,
+          response: Response(requestOptions: o, statusCode: 503),
+        ));
+    await expectLater(
+      fuente.obtenerTitulos(),
+      throwsA(isA<ErrorDelServidor>().having((e) => e.codigo, 'codigo', 503)),
+    );
+  });
+
+  test('lo demás es FalloDesconocido', () async {
+    final fuente = fuenteQueFalla((o) => DioException(requestOptions: o, message: 'raro'));
+    await expectLater(
+      fuente.obtenerTitulos(),
+      throwsA(isA<FalloDesconocido>().having((e) => e.detalle, 'detalle', 'raro')),
+    );
+  });
+}
+```
+
+```flutter solucion para="m8l1-timeout"
+import 'package:dio/dio.dart';
+
+sealed class FalloRemoto implements Exception {
+  const FalloRemoto();
+}
+
+class TiempoAgotado extends FalloRemoto {
+  const TiempoAgotado();
+}
+
+class SinConexion extends FalloRemoto {
+  const SinConexion();
+}
+
+class ErrorDelServidor extends FalloRemoto {
+  const ErrorDelServidor(this.codigo);
+
+  final int? codigo;
+}
+
+class FalloDesconocido extends FalloRemoto {
+  const FalloDesconocido(this.detalle);
+
+  final String? detalle;
+}
+
+FalloRemoto traducir(DioException e) {
+  return switch (e.type) {
+    DioExceptionType.connectionTimeout ||
+    DioExceptionType.sendTimeout ||
+    DioExceptionType.receiveTimeout =>
+      const TiempoAgotado(),
+    DioExceptionType.connectionError => const SinConexion(),
+    DioExceptionType.badResponse => ErrorDelServidor(e.response?.statusCode),
+    _ => FalloDesconocido(e.message),
+  };
+}
+
+class FuenteLeccionesRemota {
+  FuenteLeccionesRemota(this._dio);
+
+  final Dio _dio;
+
+  Future<List<String>> obtenerTitulos() async {
+    try {
+      final respuesta = await _dio.get<List<dynamic>>('/lecciones');
+      return respuesta.data!.cast<String>();
+    } on DioException catch (e) {
+      throw traducir(e);
+    }
+  }
+}
+```
+
+`FalloRemoto` es una clase sellada (módulo 2): en el Cubit, un `switch` sobre el fallo te obliga a cubrir los cuatro casos, y si mañana agregas `SesionExpirada`, el compilador te señala cada pantalla que todavía no lo maneja.
+
+## Cancelar con CancelToken
+
+Hay peticiones que dejan de importar antes de terminar: el usuario sale de la pantalla, o escribe otra letra en un buscador y la búsqueda anterior ya no sirve. Si no las cancelas, la respuesta vieja puede llegar después de la nueva y pisarla.
+
+```dart
+import 'package:dio/dio.dart';
+
+class FuenteBusqueda {
+  FuenteBusqueda(this._dio);
+
+  final Dio _dio;
+  CancelToken? _anterior;
+
+  Future<List<dynamic>?> buscar(String texto) async {
+    _anterior?.cancel('llegó una búsqueda nueva');
+    final token = CancelToken();
+    _anterior = token;
+    try {
+      final respuesta = await _dio.get<List<dynamic>>(
+        '/buscar',
+        queryParameters: {'q': texto},
+        cancelToken: token,
+      );
+      return respuesta.data;
+    } on DioException catch (e) {
+      if (CancelToken.isCancel(e)) return null; // la canceló este mismo código
+      rethrow;
+    }
+  }
+}
+```
+
+`CancelToken.isCancel(e)` es lo mismo que `e.type == DioExceptionType.cancel`. Una petición cancelada no es un error para el usuario: no la muestres como tal. El otro sitio natural para cancelar es el `close()` de un Cubit: si la pantalla se cierra, cancelas lo pendiente para que nadie llame a `emit` sobre un Cubit cerrado.
+
+## Dónde vive dio en tu arquitectura
+
+```
+Widget  ->  Cubit  ->  Repositorio  ->  FuenteLeccionesRemota  ->  Dio
+                         (dominio)          (datos)
+```
+
+- La **fuente remota** es la única que importa `package:dio`. Hace la petición, convierte el JSON en modelos y traduce `DioException` a fallos propios.
+- El **repositorio** combina fuentes (remota, local, caché; lo verás en las lecciones 4 y 5) y expone a la capa de dominio entidades y fallos con significado.
+- El **Cubit** recibe `List<Leccion>` o un `FalloRemoto` y emite estados. No sabe si los datos vinieron de dio, de una caché o de un archivo.
+
+Si un día cambias dio por otro cliente, o la API cambia de forma, el cambio queda en una sola clase. Y en las pruebas del Cubit no necesitas ningún servidor falso: le pasas un repositorio falso, como hiciste en el módulo 7.
+
+<Quiz preguntas={[
+  {
+    p: "Escribes `await dio.get<List<Leccion>>('/lecciones')`. ¿Qué pasa?",
+    opciones: ["dio convierte cada mapa en `Leccion` usando `fromJson`", "Falla con un error de tipo, porque el JSON decodificado es una `List<dynamic>` de mapas", "Compila y devuelve una lista vacía"],
+    correcta: 1,
+    explicacion: "El parámetro de tipo solo hace un cast de lo que llegó. dio no conoce tus modelos: pide `List<dynamic>` y convierte cada elemento tú."
+  },
+  {
+    p: "El servidor responde 404 a una petición real. ¿Qué recibe tu código?",
+    opciones: ["Un `Response` con `statusCode` 404", "Una `DioException` de tipo `badResponse`", "Una `DioException` de tipo `connectionError`"],
+    correcta: 1,
+    explicacion: "`validateStatus` por defecto solo acepta de 200 a 299. Cualquier otro código se convierte en `badResponse`, con la respuesta en `e.response`."
+  },
+  {
+    p: "En una prueba, tu servidor falso hace `handler.resolve(Response(requestOptions: o, statusCode: 404))`. ¿Qué recibe la fuente remota?",
+    opciones: ["Una `DioException` de tipo `badResponse`", "Un `Response` normal con código 404, sin excepción", "Una excepción de tipo `unknown`"],
+    correcta: 1,
+    explicacion: "`validateStatus` se aplica a lo que llega de la red. Una respuesta resuelta por un interceptor no pasa por esa comprobación; para simular un error, rechaza con `DioException.badResponse`."
+  },
+  {
+    p: "El teléfono está en modo avión y haces una petición. ¿Qué tipo de `DioException` esperas?",
+    opciones: ["`receiveTimeout`", "`connectionError`", "`badResponse`"],
+    correcta: 1,
+    explicacion: "No hay a dónde conectarse, así que la conexión falla enseguida. `receiveTimeout` es cuando sí te conectaste y la respuesta tarda."
+  },
+  {
+    p: "¿Qué clase debería capturar `DioException` y traducirla a fallos propios?",
+    opciones: ["El Cubit, porque es quien muestra el mensaje", "La fuente de datos remota", "El widget, con un `try` en `onPressed`"],
+    correcta: 1,
+    explicacion: "Si la traducción ocurre en la fuente remota, nada por encima de la capa de datos depende de dio, y puedes probar el Cubit con un repositorio falso."
+  }
+]} />

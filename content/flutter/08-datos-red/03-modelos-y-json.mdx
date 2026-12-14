@@ -1,0 +1,1003 @@
+---
+titulo: Modelos y JSON
+resumen: Convertir JSON en modelos Dart y de vuelta, con campos opcionales, listas anidadas, fechas y errores claros; modelos inmutables con copyWith e igualdad; cuándo compensan freezed y json_serializable, y por qué separar el DTO de la entidad.
+minutos: 35
+tarjetas:
+  - id: m8-json-lista-cast
+    frente: "¿Por qué falla `json['etiquetas'] as List<String>` y cómo se escribe bien?"
+    reverso: "`jsonDecode` crea una `List<dynamic>`, aunque solo tenga textos, y el cast a `List<String>` falla. Usa `(json['etiquetas'] as List).cast<String>()` o conviértela elemento a elemento con `map`."
+  - id: m8-json-numero
+    frente: "El campo `precio` llega como `10` en un JSON. ¿Qué pasa con `json['precio'] as double`?"
+    reverso: "Falla: `jsonDecode` crea un `int` para `10` y un `double` solo para `10.0`. Lee los decimales con `(json['precio'] as num).toDouble()`."
+  - id: m8-json-fecha
+    frente: "¿Cómo lees y escribes una fecha ISO 8601 en JSON?"
+    reverso: "Lees con `DateTime.parse(texto)` (con `Z` o con desplazamiento da UTC; sin nada, hora local) y escribes con `fecha.toUtc().toIso8601String()`. `jsonEncode` no sabe codificar un `DateTime`."
+  - id: m8-copywith-null
+    frente: "Con `descripcion: descripcion ?? this.descripcion` en `copyWith`, ¿qué no puedes hacer?"
+    reverso: "Poner el campo en `null`: pasar `null` se confunde con no pasar nada y se conserva el valor anterior. freezed lo resuelve; a mano se usa un valor centinela o una función."
+  - id: m8-freezed-cuando
+    frente: "¿Cuándo compensa usar freezed y json_serializable en vez de escribir los modelos a mano?"
+    reverso: "Cuando hay muchos modelos o modelos grandes que cambian seguido: el código generado no se equivoca en `==`, `hashCode`, `copyWith` ni en los nombres de los campos. El costo es depender de build_runner y de archivos generados."
+  - id: m8-dto-entidad
+    frente: "¿Qué diferencia hay entre un DTO y una entidad de dominio?"
+    reverso: "El DTO copia la forma de la API (nombres, textos, nulos) y vive en la capa de datos. La entidad es como tu app piensa el concepto (enums, `DateTime`, `Duration`, valores por defecto). La fuente remota convierte uno en otro."
+---
+
+dio te entrega `Map<String, dynamic>` y `List<dynamic>`. Si esos mapas viajan hasta los widgets, cada pantalla termina escribiendo `json['minutos'] as int` por su cuenta, y un cambio en la API rompe la app en diez sitios. La regla es convertir en el borde: la fuente remota recibe JSON y entrega modelos con tipos, y del repositorio para arriba nadie vuelve a ver un `dynamic`. Esta lección cubre esa conversión hecha a mano, los fallos que aparecen cuando la API manda algo inesperado, cómo hacer modelos inmutables que funcionen bien con Cubit y cuándo vale la pena generar todo ese código.
+
+## Lo que devuelve jsonDecode
+
+`jsonDecode`, de `dart:convert`, convierte texto en valores de Dart con estos tipos:
+
+| JSON | Dart |
+|---|---|
+| objeto `{...}` | `Map<String, dynamic>` |
+| arreglo `[...]` | `List<dynamic>` |
+| `"texto"` | `String` |
+| `10` | `int` |
+| `10.5` o `10.0` | `double` |
+| `true` / `false` | `bool` |
+| `null` | `null` |
+
+Dos filas de esta tabla causan la mayoría de los errores. Un arreglo siempre es `List<dynamic>`, aunque todos sus elementos sean textos. Y un número sin decimales es `int`: si el precio de un producto llega como `10`, `json['precio'] as double` falla con:
+
+```
+type 'int' is not a subtype of type 'double' in type cast
+```
+
+Para decimales, lee como `num` y convierte: `(json['precio'] as num).toDouble()`.
+
+Si el texto ni siquiera es JSON, `jsonDecode` lanza `FormatException`. Pasa más de lo que crees: una coma de más en una respuesta escrita a mano, o un proxy que devuelve una página HTML de error en vez de tu JSON:
+
+```
+FormatException: Unexpected character (at character 1)
+<html>Error 502</html>
+^
+```
+
+(dio decodifica la respuesta por ti, pero el texto que guardes en el teléfono, en las lecciones 4 y 5, lo decodificas tú.)
+
+## fromJson y toJson a mano
+
+El patrón estándar es un constructor `factory` que recibe el mapa y un método `toJson` que hace lo inverso:
+
+```dart
+class Producto {
+  const Producto({
+    required this.id,
+    required this.nombre,
+    required this.precio,
+    this.descripcion,
+    this.etiquetas = const [],
+  });
+
+  final String id;
+  final String nombre;
+  final double precio;
+  final String? descripcion;
+  final List<String> etiquetas;
+
+  factory Producto.fromJson(Map<String, dynamic> json) => Producto(
+        id: json['id'] as String,
+        nombre: json['nombre'] as String,
+        precio: (json['precio'] as num).toDouble(),
+        descripcion: json['descripcion'] as String?,
+        etiquetas: (json['etiquetas'] as List?)?.cast<String>() ?? const [],
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'nombre': nombre,
+        'precio': precio,
+        'descripcion': descripcion,
+        'etiquetas': etiquetas,
+      };
+}
+```
+
+Cada línea de `fromJson` responde a una pregunta sobre la API:
+
+- **Obligatorio**: `json['id'] as String`. Si falta o es de otro tipo, falla aquí, que es donde quieres que falle.
+- **Opcional que puede ser nulo**: `json['descripcion'] as String?`. Acepta tanto la clave ausente como `"descripcion": null`; en un mapa de Dart, las dos se leen como `null`. Si alguna vez necesitas distinguirlas (en un PATCH, "no tocar" no es lo mismo que "borrar"), usa `json.containsKey('descripcion')`.
+- **Lista con valor por defecto**: `(json['etiquetas'] as List?)?.cast<String>() ?? const []`. Si falta, lista vacía; si está, cada elemento tiene que ser texto.
+
+La lista merece su propia advertencia, porque el error es de los más repetidos:
+
+```dart
+final etiquetas = json['etiquetas'] as List<String>; // falla en ejecución
+```
+
+```
+type 'List<dynamic>' is not a subtype of type 'List<String>' in type cast
+```
+
+`cast<String>()` envuelve la lista y revisa cada elemento al leerlo. Para listas de objetos, en cambio, se usa `map`, porque cada elemento hay que convertirlo:
+
+```dart
+lecciones: (json['lecciones'] as List)
+    .map((item) => Leccion.fromJson(item as Map<String, dynamic>))
+    .toList(),
+```
+
+### Fechas en ISO 8601
+
+JSON no tiene tipo fecha. La convención es un texto ISO 8601, como `"2027-01-10T14:30:00Z"`.
+
+- Para leer: `DateTime.parse(texto)`. Si el texto termina en `Z` o trae desplazamiento (`-04:00`), el resultado está en UTC (`isUtc` es `true`). Si no trae nada, Dart lo interpreta como hora local del teléfono, y eso cambia según dónde esté el usuario.
+- Para escribir: `fecha.toUtc().toIso8601String()` da `"2027-01-10T14:30:00.000Z"`.
+- `jsonEncode` no sabe qué hacer con un `DateTime` y lanza `JsonUnsupportedObjectError: Converting object to an encodable object failed: Instance of 'DateTime'`. Convierte la fecha a texto en tu `toJson`.
+
+Guarda y transmite en UTC; convierte a hora local (`toLocal()`) solo para mostrar, por ejemplo con `DateFormat` del paquete `intl`.
+
+Ahora una respuesta completa, con un objeto dentro de otro, una lista de objetos, una fecha y campos opcionales:
+
+```flutter ejercicio id="m8l3-respuesta-anidada" titulo="Parsear una respuesta anidada"
+import 'dart:convert';
+
+// La API responde:
+// {
+//   "modulo": {
+//     "numero": 8,
+//     "titulo": "Datos y red",
+//     "lecciones": [
+//       {"id": "l-1", "titulo": "dio", "minutos": 35,
+//        "publicada": "2027-01-10T14:30:00Z", "etiquetas": ["red", "http"],
+//        "descripcion": null},
+//       {"id": "l-2", "titulo": "Interceptores", "minutos": 30,
+//        "publicada": "2027-01-17T14:30:00Z"}
+//     ]
+//   }
+// }
+//
+// Implementa Leccion.fromJson, Leccion.toJson, Modulo.fromJson y parsearModulo.
+// - etiquetas: lista vacía si no viene.
+// - descripcion: puede faltar o ser null.
+// - publicada: DateTime; en toJson, el texto ISO 8601 en UTC.
+class Leccion {
+  const Leccion({
+    required this.id,
+    required this.titulo,
+    required this.minutos,
+    required this.publicada,
+    this.etiquetas = const [],
+    this.descripcion,
+  });
+
+  final String id;
+  final String titulo;
+  final int minutos;
+  final DateTime publicada;
+  final List<String> etiquetas;
+  final String? descripcion;
+
+  factory Leccion.fromJson(Map<String, dynamic> json) {
+    throw UnimplementedError();
+  }
+
+  Map<String, dynamic> toJson() {
+    throw UnimplementedError();
+  }
+}
+
+class Modulo {
+  const Modulo({required this.numero, required this.titulo, required this.lecciones});
+
+  final int numero;
+  final String titulo;
+  final List<Leccion> lecciones;
+
+  factory Modulo.fromJson(Map<String, dynamic> json) {
+    throw UnimplementedError();
+  }
+}
+
+// Recibe el texto de la respuesta y devuelve el módulo que viene en "modulo".
+Modulo parsearModulo(String cuerpo) {
+  throw UnimplementedError();
+}
+```
+
+```dart prueba para="m8l3-respuesta-anidada"
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+const respuesta = '''
+{
+  "modulo": {
+    "numero": 8,
+    "titulo": "Datos y red",
+    "lecciones": [
+      {"id": "l-1", "titulo": "dio", "minutos": 35,
+       "publicada": "2027-01-10T14:30:00Z", "etiquetas": ["red", "http"],
+       "descripcion": null},
+      {"id": "l-2", "titulo": "Interceptores", "minutos": 30,
+       "publicada": "2027-01-17T14:30:00Z"}
+    ]
+  }
+}
+''';
+
+void main() {
+  test('lee los datos del módulo', () {
+    final modulo = parsearModulo(respuesta);
+    expect(modulo.numero, 8);
+    expect(modulo.titulo, 'Datos y red');
+  });
+
+  test('convierte la lista anidada en lecciones', () {
+    final lecciones = parsearModulo(respuesta).lecciones;
+    expect(lecciones.map((l) => l.titulo), ['dio', 'Interceptores']);
+    expect(lecciones.first.minutos, 35);
+  });
+
+  test('la fecha es un DateTime en UTC', () {
+    final publicada = parsearModulo(respuesta).lecciones.first.publicada;
+    expect(publicada, DateTime.utc(2027, 1, 10, 14, 30));
+    expect(publicada.isUtc, isTrue);
+  });
+
+  test('las etiquetas son List<String>, y vacías si no vienen', () {
+    final lecciones = parsearModulo(respuesta).lecciones;
+    expect(lecciones[0].etiquetas, isA<List<String>>());
+    expect(lecciones[0].etiquetas, ['red', 'http']);
+    expect(lecciones[1].etiquetas, isEmpty);
+  });
+
+  test('la descripción ausente o nula queda en null', () {
+    final lecciones = parsearModulo(respuesta).lecciones;
+    expect(lecciones[0].descripcion, isNull);
+    expect(lecciones[1].descripcion, isNull);
+  });
+
+  test('toJson escribe la fecha en ISO 8601 y se puede volver a leer', () {
+    final original = parsearModulo(respuesta).lecciones.first;
+    final json = original.toJson();
+    expect(json['publicada'], '2027-01-10T14:30:00.000Z');
+
+    final copia = Leccion.fromJson(jsonDecode(jsonEncode(json)) as Map<String, dynamic>);
+    expect(copia.id, original.id);
+    expect(copia.publicada, original.publicada);
+    expect(copia.etiquetas, original.etiquetas);
+  });
+}
+```
+
+```flutter solucion para="m8l3-respuesta-anidada"
+import 'dart:convert';
+
+class Leccion {
+  const Leccion({
+    required this.id,
+    required this.titulo,
+    required this.minutos,
+    required this.publicada,
+    this.etiquetas = const [],
+    this.descripcion,
+  });
+
+  final String id;
+  final String titulo;
+  final int minutos;
+  final DateTime publicada;
+  final List<String> etiquetas;
+  final String? descripcion;
+
+  factory Leccion.fromJson(Map<String, dynamic> json) => Leccion(
+        id: json['id'] as String,
+        titulo: json['titulo'] as String,
+        minutos: json['minutos'] as int,
+        publicada: DateTime.parse(json['publicada'] as String),
+        etiquetas: (json['etiquetas'] as List?)?.cast<String>() ?? const [],
+        descripcion: json['descripcion'] as String?,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'titulo': titulo,
+        'minutos': minutos,
+        'publicada': publicada.toUtc().toIso8601String(),
+        'etiquetas': etiquetas,
+        'descripcion': descripcion,
+      };
+}
+
+class Modulo {
+  const Modulo({required this.numero, required this.titulo, required this.lecciones});
+
+  final int numero;
+  final String titulo;
+  final List<Leccion> lecciones;
+
+  factory Modulo.fromJson(Map<String, dynamic> json) => Modulo(
+        numero: json['numero'] as int,
+        titulo: json['titulo'] as String,
+        lecciones: (json['lecciones'] as List)
+            .map((item) => Leccion.fromJson(item as Map<String, dynamic>))
+            .toList(),
+      );
+}
+
+Modulo parsearModulo(String cuerpo) {
+  final json = jsonDecode(cuerpo) as Map<String, dynamic>;
+  return Modulo.fromJson(json['modulo'] as Map<String, dynamic>);
+}
+```
+
+## Cuando el JSON no tiene la forma esperada
+
+Un día el backend cambia `"minutos": 35` por `"minutos": "35"`. Tu `fromJson` falla con:
+
+```
+type 'String' is not a subtype of type 'int' in type cast
+```
+
+Es correcto que falle, pero el mensaje no dice qué campo ni qué modelo. En una respuesta con cien lecciones y veinte campos, eso es una tarde perdida. Además es un `TypeError`, y como viste en el módulo 2, un `Error` señala un fallo del programador y no una `Exception` que se espera y se maneja: un `on Exception catch` no lo atrapa.
+
+La solución es fallar tú, antes, con una `FormatException` que diga exactamente qué pasó. Un ayudante genérico lo resuelve para todos los campos:
+
+```dart
+T campo<T>(Map<String, dynamic> json, String clave) {
+  final valor = json[clave];
+  if (valor is T) return valor;
+  throw FormatException('Campo "$clave": se esperaba $T y llegó ${valor.runtimeType}');
+}
+```
+
+Con `campo<int>(json, 'minutos')` el error pasa a ser:
+
+```
+FormatException: Campo "minutos": se esperaba int y llegó String
+```
+
+Y como `null is String?` es verdadero, `campo<String?>(json, 'descripcion')` sirve también para los opcionales.
+
+Dart 3 ofrece otra herramienta para revisar la forma completa de una vez: los patrones de mapa, primos de los patrones de `switch` del módulo 1.
+
+```dart
+factory Leccion.fromJson(Map<String, dynamic> json) {
+  if (json case {'id': String id, 'titulo': String titulo, 'minutos': int minutos}) {
+    return Leccion(id: id, titulo: titulo, minutos: minutos);
+  }
+  throw FormatException('Leccion con forma inesperada: $json');
+}
+```
+
+El patrón comprueba que cada clave exista y tenga el tipo indicado, y te da las variables ya tipadas. Es compacto para modelos pequeños; su límite es que solo dice "no coincide", no qué campo falló. El ayudante da mensajes más precisos.
+
+<Nota tipo="clave">
+Las dos excepciones que interesan al leer JSON son `FormatException`: la de `jsonDecode` cuando el texto no es JSON y la tuya cuando la forma no es la esperada. La fuente remota las atrapa y las traduce a un fallo como `RespuestaInvalida`, igual que traduciste `DioException` en la lección 1. Para el usuario es "algo salió mal, intenta más tarde"; para ti, un registro con el mensaje exacto.
+</Nota>
+
+```flutter ejercicio id="m8l3-json-invalido" titulo="Detectar un JSON mal formado"
+import 'dart:convert';
+
+class Producto {
+  const Producto({required this.id, required this.nombre, required this.existencias, this.nota});
+
+  final String id;
+  final String nombre;
+  final int existencias;
+  final String? nota;
+
+  // Usa campo<T> para cada campo, así un error dice cuál falló.
+  factory Producto.fromJson(Map<String, dynamic> json) => Producto(
+        id: json['id'] as String,
+        nombre: json['nombre'] as String,
+        existencias: json['existencias'] as int,
+        nota: json['nota'] as String?,
+      );
+}
+
+// 1. Implementa campo: devuelve json[clave] si es de tipo T; si no, lanza
+//    FormatException('Campo "<clave>": se esperaba <T> y llegó <tipo recibido>').
+// 2. Usa campo en Producto.fromJson.
+// 3. parsearProductos recibe el texto de la respuesta (un arreglo JSON).
+//    Si el texto no es JSON o no es un arreglo, debe lanzar FormatException.
+T campo<T>(Map<String, dynamic> json, String clave) {
+  return json[clave] as T;
+}
+
+List<Producto> parsearProductos(String cuerpo) {
+  final lista = jsonDecode(cuerpo) as List;
+  return lista.map((item) => Producto.fromJson(item as Map<String, dynamic>)).toList();
+}
+```
+
+```dart prueba para="m8l3-json-invalido"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Matcher formatoCon(List<String> partes) => throwsA(
+      isA<FormatException>().having(
+        (e) => e.message,
+        'message',
+        allOf([for (final p in partes) contains(p)]),
+      ),
+    );
+
+void main() {
+  test('lee una respuesta correcta', () {
+    final productos = parsearProductos(
+      '[{"id": "p-1", "nombre": "Cuaderno", "existencias": 12},'
+      ' {"id": "p-2", "nombre": "Lápiz", "existencias": 40, "nota": "Caja de 12"}]',
+    );
+    expect(productos.map((p) => p.nombre), ['Cuaderno', 'Lápiz']);
+    expect(productos[1].nota, 'Caja de 12');
+    expect(productos[0].nota, isNull);
+  });
+
+  test('un campo con otro tipo da un mensaje con el campo y los tipos', () {
+    expect(
+      () => parsearProductos('[{"id": "p-1", "nombre": "Cuaderno", "existencias": "12"}]'),
+      formatoCon(['"existencias"', 'int', 'String']),
+    );
+  });
+
+  test('un campo obligatorio que falta también es FormatException', () {
+    expect(
+      () => parsearProductos('[{"id": "p-1", "existencias": 12}]'),
+      formatoCon(['"nombre"', 'String', 'Null']),
+    );
+  });
+
+  test('un texto que no es JSON es FormatException', () {
+    expect(() => parsearProductos('<html>Error 502</html>'), throwsFormatException);
+  });
+
+  test('un JSON que no es un arreglo es FormatException', () {
+    expect(() => parsearProductos('{"error": "mantenimiento"}'), throwsFormatException);
+  });
+}
+```
+
+```flutter solucion para="m8l3-json-invalido"
+import 'dart:convert';
+
+class Producto {
+  const Producto({required this.id, required this.nombre, required this.existencias, this.nota});
+
+  final String id;
+  final String nombre;
+  final int existencias;
+  final String? nota;
+
+  factory Producto.fromJson(Map<String, dynamic> json) => Producto(
+        id: campo<String>(json, 'id'),
+        nombre: campo<String>(json, 'nombre'),
+        existencias: campo<int>(json, 'existencias'),
+        nota: campo<String?>(json, 'nota'),
+      );
+}
+
+T campo<T>(Map<String, dynamic> json, String clave) {
+  final valor = json[clave];
+  if (valor is T) return valor;
+  throw FormatException('Campo "$clave": se esperaba $T y llegó ${valor.runtimeType}');
+}
+
+List<Producto> parsearProductos(String cuerpo) {
+  final datos = jsonDecode(cuerpo);
+  if (datos is! List) {
+    throw FormatException('Se esperaba un arreglo y llegó ${datos.runtimeType}');
+  }
+  return datos.map((item) {
+    if (item is! Map<String, dynamic>) {
+      throw FormatException('Se esperaba un objeto y llegó ${item.runtimeType}');
+    }
+    return Producto.fromJson(item);
+  }).toList();
+}
+```
+
+## Modelos inmutables: copyWith, == y hashCode
+
+En el módulo 6 viste que un Cubit emite un estado **nuevo** en vez de modificar el anterior, y que `emit` ignora un estado igual (`==`) al actual. Los modelos que viajan dentro de esos estados tienen que cumplir lo mismo: campos `final`, una forma de crear una copia con cambios (`copyWith`) e igualdad por valor.
+
+Sin `==` sobrescrito, dos lecciones con los mismos datos son distintas, porque `Object.==` compara identidad:
+
+```dart
+final a = Leccion(id: 'l-1', titulo: 'dio');
+final b = Leccion(id: 'l-1', titulo: 'dio');
+print(a == b); // false sin == propio
+```
+
+Eso rompe cosas concretas: un `expect(estado, EstadoCargado([leccion]))` que falla aunque los datos coincidan, un `Set<Leccion>` con duplicados, un `emit` que redibuja la pantalla aunque no cambió nada.
+
+A mano, las tres piezas se ven así:
+
+```dart
+class Leccion {
+  const Leccion({required this.id, required this.titulo, this.descripcion});
+
+  final String id;
+  final String titulo;
+  final String? descripcion;
+
+  Leccion copyWith({String? id, String? titulo, String? descripcion}) => Leccion(
+        id: id ?? this.id,
+        titulo: titulo ?? this.titulo,
+        descripcion: descripcion ?? this.descripcion,
+      );
+
+  @override
+  bool operator ==(Object other) =>
+      other is Leccion &&
+      other.id == id &&
+      other.titulo == titulo &&
+      other.descripcion == descripcion;
+
+  @override
+  int get hashCode => Object.hash(id, titulo, descripcion);
+}
+```
+
+Tres trampas habituales:
+
+- **`==` sin `hashCode`.** Dos objetos iguales deben tener el mismo `hashCode`; si no, `Set` y `Map` los tratan como distintos. Siempre van juntos.
+- **Listas dentro del modelo.** `['a'] == ['a']` es `false` en Dart: las listas comparan identidad. Usa `listEquals(a, b)` de `package:flutter/foundation.dart` en `==` y `Object.hashAll(lista)` en `hashCode`.
+- **`copyWith` no puede poner un campo en `null`.** Con `descripcion ?? this.descripcion`, `copyWith(descripcion: null)` se ve igual que no pasar nada. Si necesitas borrar, agrega un parámetro explícito (`bool borrarDescripcion = false`) o recibe una función (`String? Function()? descripcion`), que sí distingue "no la pasé" de "devuelve null".
+
+Con `equatable` (instalado en el campus y habitual en los estados de Cubit) te ahorras `==` y `hashCode`: extiendes `Equatable` y listas los campos en `props`. Además compara las listas por contenido:
+
+```dart
+import 'package:equatable/equatable.dart';
+
+class Leccion extends Equatable {
+  const Leccion({required this.id, required this.titulo, this.etiquetas = const []});
+
+  final String id;
+  final String titulo;
+  final List<String> etiquetas;
+
+  @override
+  List<Object?> get props => [id, titulo, etiquetas];
+}
+```
+
+`copyWith` sigue siendo tuyo. En el ejercicio lo escribes todo a mano para que veas qué hace cada pieza:
+
+```flutter ejercicio id="m8l3-copywith" titulo="copyWith e igualdad por valor"
+import 'package:flutter/foundation.dart';
+
+// 1. copyWith devuelve una copia con los campos indicados cambiados y el
+//    resto igual. Con borrarDescripcion: true, la copia queda sin descripción.
+// 2. Sobrescribe == y hashCode para comparar por valor, incluido el
+//    contenido de etiquetas (usa listEquals y Object.hashAll).
+class Leccion {
+  const Leccion({
+    required this.id,
+    required this.titulo,
+    required this.minutos,
+    this.descripcion,
+    this.etiquetas = const [],
+  });
+
+  final String id;
+  final String titulo;
+  final int minutos;
+  final String? descripcion;
+  final List<String> etiquetas;
+
+  Leccion copyWith({
+    String? titulo,
+    int? minutos,
+    String? descripcion,
+    bool borrarDescripcion = false,
+    List<String>? etiquetas,
+  }) {
+    return this;
+  }
+}
+```
+
+```dart prueba para="m8l3-copywith"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Leccion base() => const Leccion(
+      id: 'l-1',
+      titulo: 'dio',
+      minutos: 35,
+      descripcion: 'Peticiones HTTP',
+      etiquetas: ['red'],
+    );
+
+void main() {
+  test('copyWith cambia solo el campo indicado', () {
+    final copia = base().copyWith(minutos: 40);
+    expect(copia.minutos, 40);
+    expect(copia.id, 'l-1');
+    expect(copia.titulo, 'dio');
+    expect(copia.descripcion, 'Peticiones HTTP');
+    expect(copia.etiquetas, ['red']);
+  });
+
+  test('copyWith no modifica el original', () {
+    final original = base();
+    original.copyWith(titulo: 'Interceptores');
+    expect(original.titulo, 'dio');
+  });
+
+  test('borrarDescripcion deja la descripción en null', () {
+    expect(base().copyWith(borrarDescripcion: true).descripcion, isNull);
+  });
+
+  test('dos lecciones con los mismos datos son iguales y tienen el mismo hashCode', () {
+    expect(base(), equals(base()));
+    expect(base().hashCode, base().hashCode);
+    expect({base(), base()}, hasLength(1));
+  });
+
+  test('las etiquetas se comparan por contenido', () {
+    final a = base().copyWith(etiquetas: ['red', 'http']);
+    final b = base().copyWith(etiquetas: ['red', 'http']);
+    expect(a, equals(b));
+    expect(a.hashCode, b.hashCode);
+  });
+
+  test('si cambia un campo, ya no son iguales', () {
+    expect(base().copyWith(minutos: 36), isNot(equals(base())));
+    expect(base().copyWith(etiquetas: ['otra']), isNot(equals(base())));
+  });
+}
+```
+
+```flutter solucion para="m8l3-copywith"
+import 'package:flutter/foundation.dart';
+
+class Leccion {
+  const Leccion({
+    required this.id,
+    required this.titulo,
+    required this.minutos,
+    this.descripcion,
+    this.etiquetas = const [],
+  });
+
+  final String id;
+  final String titulo;
+  final int minutos;
+  final String? descripcion;
+  final List<String> etiquetas;
+
+  Leccion copyWith({
+    String? titulo,
+    int? minutos,
+    String? descripcion,
+    bool borrarDescripcion = false,
+    List<String>? etiquetas,
+  }) {
+    return Leccion(
+      id: id,
+      titulo: titulo ?? this.titulo,
+      minutos: minutos ?? this.minutos,
+      descripcion: borrarDescripcion ? null : (descripcion ?? this.descripcion),
+      etiquetas: etiquetas ?? this.etiquetas,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is Leccion &&
+      other.id == id &&
+      other.titulo == titulo &&
+      other.minutos == minutos &&
+      other.descripcion == descripcion &&
+      listEquals(other.etiquetas, etiquetas);
+
+  @override
+  int get hashCode => Object.hash(id, titulo, minutos, descripcion, Object.hashAll(etiquetas));
+}
+```
+
+El `id` no está en `copyWith` a propósito: una lección con otro id es otra lección, no una copia modificada.
+
+## freezed y json_serializable
+
+Ya escribiste `fromJson`, `toJson`, `copyWith`, `==` y `hashCode` a mano. Para un modelo de seis campos son unas cincuenta líneas, y cada campo nuevo exige tocar cinco sitios. Olvidar uno no da error de compilación: da un `==` que ignora el campo nuevo o un `toJson` que no lo envía. Por eso muchos proyectos generan ese código.
+
+<Nota tipo="dato">
+freezed, json_serializable y build_runner **no están instalados en el campus**, así que los bloques de esta sección no se pueden ejecutar aquí. Son para leer y reconocer el patrón cuando lo encuentres en un proyecto.
+</Nota>
+
+**json_serializable** genera solo `fromJson` y `toJson` a partir de anotaciones:
+
+```dart
+// No ejecutable en el campus: requiere json_annotation, json_serializable y build_runner.
+import 'package:json_annotation/json_annotation.dart';
+
+part 'producto.g.dart';
+
+@JsonSerializable(fieldRename: FieldRename.snake)
+class Producto {
+  const Producto({required this.id, required this.nombre, required this.precioUnitario});
+
+  final String id;
+  final String nombre;
+  final double precioUnitario; // en el JSON: "precio_unitario"
+
+  factory Producto.fromJson(Map<String, dynamic> json) => _$ProductoFromJson(json);
+  Map<String, dynamic> toJson() => _$ProductoToJson(this);
+}
+```
+
+**freezed** va más allá: genera `copyWith` (que sí puede poner campos en `null`), `==`, `hashCode`, `toString` y uniones selladas; combinado con json_serializable, también el JSON:
+
+```dart
+// No ejecutable en el campus: requiere freezed, freezed_annotation,
+// json_serializable y build_runner.
+import 'package:freezed_annotation/freezed_annotation.dart';
+
+part 'leccion.freezed.dart';
+part 'leccion.g.dart';
+
+@freezed
+abstract class Leccion with _$Leccion {
+  const factory Leccion({
+    required String id,
+    required String titulo,
+    required int minutos,
+    String? descripcion,
+    @Default([]) List<String> etiquetas,
+    @JsonKey(name: 'publicada_en') required DateTime publicada,
+  }) = _Leccion;
+
+  factory Leccion.fromJson(Map<String, dynamic> json) => _$LeccionFromJson(json);
+}
+```
+
+Los archivos `.freezed.dart` y `.g.dart` no se escriben: los crea build_runner leyendo las anotaciones.
+
+```bash
+dart run build_runner build --delete-conflicting-outputs   # una vez
+dart run build_runner watch --delete-conflicting-outputs   # regenera al guardar
+```
+
+Hasta que lo ejecutas, el proyecto no compila: `_$Leccion` y `_$LeccionFromJson` todavía no existen. Es el error que verás cada vez que clones un proyecto con freezed y olvides este paso. (En freezed 3, la clase lleva `abstract`, o `sealed` si es una unión; en ejemplos viejos de internet verás `class Leccion with _$Leccion` sin la palabra, que ya no compila.)
+
+¿Cuándo compensa?
+
+| Situación | A mano | Generado |
+|---|---|---|
+| Tres o cuatro modelos pequeños y estables | Mejor: sin dependencias ni paso de compilación | Excesivo |
+| Decenas de modelos, una API que cambia cada semana | Propenso a olvidos | Mejor: un campo nuevo es una línea |
+| Uniones selladas con muchas variantes (estados de un Cubit) | Mucho código repetido | Mejor |
+| Necesitas control total del parseo (formatos raros, validación con mensajes propios) | Mejor | Posible con convertidores, pero más indirecto |
+
+El costo de generar es real: build_runner tarda en proyectos grandes, los archivos generados se revisan en los PR (o se excluyen, según el equipo) y un error en una anotación produce mensajes menos claros. Lo que no cambia es todo lo que aprendiste en esta lección: el código generado hace exactamente lo mismo que tu código a mano, y vas a leerlo cuando algo falle.
+
+## DTO frente a entidad de dominio
+
+En el módulo 7 separaste dominio y datos. Los modelos también se separan:
+
+- El **DTO** (objeto de transferencia de datos) copia la forma de la API: los nombres de sus campos (`duracion_seg`, `publicada_en`), sus tipos (el nivel como texto, la fecha como texto) y sus nulos. Vive en la capa de datos, junto a la fuente remota, y tiene `fromJson`.
+- La **entidad** es como tu app piensa el concepto: `Nivel` como enum, `Duration` en vez de segundos, `DateTime` en vez de texto, valores por defecto en vez de nulos. Vive en el dominio y no sabe que existe JSON.
+
+```dart
+// Capa de datos
+class LeccionDto {
+  const LeccionDto({required this.id, required this.titulo, required this.nivel, required this.duracionSeg});
+
+  final String id;
+  final String titulo;
+  final String nivel;
+  final int duracionSeg;
+
+  factory LeccionDto.fromJson(Map<String, dynamic> json) => LeccionDto(
+        id: json['id'] as String,
+        titulo: json['titulo'] as String,
+        nivel: json['nivel'] as String,
+        duracionSeg: json['duracion_seg'] as int,
+      );
+}
+
+// Capa de dominio
+enum Nivel { basico, intermedio, avanzado }
+
+class Leccion {
+  const Leccion({required this.id, required this.titulo, required this.nivel, required this.duracion});
+
+  final String id;
+  final String titulo;
+  final Nivel nivel;
+  final Duration duracion;
+}
+```
+
+¿Vale la pena tener dos clases? Si la API y tu dominio coinciden casi campo a campo, una sola clase con `fromJson` es razonable, y es lo que harás en proyectos pequeños. La separación paga cuando la API no la controlas tú: si el backend renombra `duracion_seg` a `duracion_ms`, cambias el DTO y su conversión, y ninguna pantalla ni Cubit se entera.
+
+```flutter ejercicio id="m8l3-dto" titulo="Del DTO a la entidad"
+class LeccionDto {
+  const LeccionDto({
+    required this.id,
+    required this.titulo,
+    required this.nivel,
+    required this.duracionSeg,
+    this.publicadaEn,
+  });
+
+  final String id;
+  final String titulo;
+  final String nivel;
+  final int duracionSeg;
+  final String? publicadaEn;
+
+  factory LeccionDto.fromJson(Map<String, dynamic> json) => LeccionDto(
+        id: json['id'] as String,
+        titulo: json['titulo'] as String,
+        nivel: json['nivel'] as String,
+        duracionSeg: json['duracion_seg'] as int,
+        publicadaEn: json['publicada_en'] as String?,
+      );
+
+  // Implementa toEntidad:
+  // - nivel: el texto "basico", "intermedio" o "avanzado" pasa al enum Nivel.
+  //   Un texto desconocido lanza FormatException que mencione el valor.
+  // - duracion: Duration a partir de duracionSeg.
+  // - publicada: DateTime si viene publicadaEn; null si no viene (borrador).
+  Leccion toEntidad() {
+    throw UnimplementedError();
+  }
+}
+
+enum Nivel { basico, intermedio, avanzado }
+
+class Leccion {
+  const Leccion({
+    required this.id,
+    required this.titulo,
+    required this.nivel,
+    required this.duracion,
+    this.publicada,
+  });
+
+  final String id;
+  final String titulo;
+  final Nivel nivel;
+  final Duration duracion;
+  final DateTime? publicada;
+}
+```
+
+```dart prueba para="m8l3-dto"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  test('convierte nivel, duración y fecha', () {
+    final leccion = LeccionDto.fromJson({
+      'id': 'l-3',
+      'titulo': 'Modelos y JSON',
+      'nivel': 'intermedio',
+      'duracion_seg': 2100,
+      'publicada_en': '2027-01-24T14:30:00Z',
+    }).toEntidad();
+
+    expect(leccion.id, 'l-3');
+    expect(leccion.nivel, Nivel.intermedio);
+    expect(leccion.duracion, const Duration(minutes: 35));
+    expect(leccion.publicada, DateTime.utc(2027, 1, 24, 14, 30));
+  });
+
+  test('sin fecha de publicación es un borrador', () {
+    final leccion = LeccionDto.fromJson({
+      'id': 'l-4',
+      'titulo': 'Almacenamiento local',
+      'nivel': 'basico',
+      'duracion_seg': 1800,
+    }).toEntidad();
+    expect(leccion.publicada, isNull);
+  });
+
+  test('un nivel desconocido lanza FormatException con el valor', () {
+    final dto = LeccionDto.fromJson({
+      'id': 'l-5',
+      'titulo': 'Caché',
+      'nivel': 'experto',
+      'duracion_seg': 1500,
+    });
+    expect(
+      dto.toEntidad,
+      throwsA(isA<FormatException>().having((e) => e.message, 'message', contains('experto'))),
+    );
+  });
+}
+```
+
+```flutter solucion para="m8l3-dto"
+class LeccionDto {
+  const LeccionDto({
+    required this.id,
+    required this.titulo,
+    required this.nivel,
+    required this.duracionSeg,
+    this.publicadaEn,
+  });
+
+  final String id;
+  final String titulo;
+  final String nivel;
+  final int duracionSeg;
+  final String? publicadaEn;
+
+  factory LeccionDto.fromJson(Map<String, dynamic> json) => LeccionDto(
+        id: json['id'] as String,
+        titulo: json['titulo'] as String,
+        nivel: json['nivel'] as String,
+        duracionSeg: json['duracion_seg'] as int,
+        publicadaEn: json['publicada_en'] as String?,
+      );
+
+  Leccion toEntidad() {
+    final nivelEntidad = switch (nivel) {
+      'basico' => Nivel.basico,
+      'intermedio' => Nivel.intermedio,
+      'avanzado' => Nivel.avanzado,
+      _ => throw FormatException('Nivel desconocido: "$nivel"'),
+    };
+    final fecha = publicadaEn;
+    return Leccion(
+      id: id,
+      titulo: titulo,
+      nivel: nivelEntidad,
+      duracion: Duration(seconds: duracionSeg),
+      publicada: fecha == null ? null : DateTime.parse(fecha),
+    );
+  }
+}
+
+enum Nivel { basico, intermedio, avanzado }
+
+class Leccion {
+  const Leccion({
+    required this.id,
+    required this.titulo,
+    required this.nivel,
+    required this.duracion,
+    this.publicada,
+  });
+
+  final String id;
+  final String titulo;
+  final Nivel nivel;
+  final Duration duracion;
+  final DateTime? publicada;
+}
+```
+
+`Nivel.values.byName(nivel)` también convierte el texto, pero ante un valor desconocido lanza `ArgumentError: Invalid argument (name): No enum value with that name: "experto"`, que es un `Error`. El `switch` te deja lanzar la `FormatException` que el resto de tu capa de datos ya sabe traducir, y separa el nombre del enum en Dart del texto de la API: si mañana la API manda `"BASICO"`, cambias una línea.
+
+<Quiz preguntas={[
+  {
+    p: "La API manda `\"precio\": 10`. ¿Qué línea lo lee bien como `double`?",
+    opciones: ["`json['precio'] as double`", "`(json['precio'] as num).toDouble()`", "`double.parse(json['precio'])`"],
+    correcta: 1,
+    explicacion: "`jsonDecode` crea un `int` para `10`, y el cast a `double` falla. `num` acepta los dos y `toDouble()` convierte. `double.parse` espera un `String`."
+  },
+  {
+    p: "¿Por qué falla `json['etiquetas'] as List<String>` aunque el arreglo solo tenga textos?",
+    opciones: ["Porque los textos de JSON son `dynamic`, no `String`", "Porque `jsonDecode` crea una `List<dynamic>`, y una `List<dynamic>` no es una `List<String>`", "Porque falta el `?` para el caso nulo"],
+    correcta: 1,
+    explicacion: "El tipo de la lista lo fija quien la crea, y `jsonDecode` no sabe qué tendrá dentro. `cast<String>()` o `map` crean la vista o la lista con el tipo correcto."
+  },
+  {
+    p: "Una respuesta trae `\"minutos\": \"35\"` y tu `fromJson` hace `json['minutos'] as int`. Tu fuente remota tiene `on Exception catch (e)`. ¿Qué pasa?",
+    opciones: ["El `catch` lo atrapa y lo traduce", "El `TypeError` no es una `Exception` y se escapa sin traducir", "Dart convierte `\"35\"` en `35` automáticamente"],
+    correcta: 1,
+    explicacion: "Un cast fallido lanza `TypeError`, que es un `Error`. Por eso conviene validar con un ayudante que lance `FormatException`, una `Exception` que la fuente sí maneja."
+  },
+  {
+    p: "Sobrescribes `==` en tu modelo pero no `hashCode`. ¿Qué se rompe?",
+    opciones: ["Nada, `hashCode` solo importa para imprimir", "`Set` y `Map` tratan como distintos a dos objetos iguales", "No compila"],
+    correcta: 1,
+    explicacion: "`Set` y `Map` buscan primero por `hashCode`. Si dos objetos iguales dan códigos distintos, nunca llegan a compararse con `==`. El analizador también te avisa."
+  },
+  {
+    p: "Clonas un proyecto que usa freezed y no compila: `_$Leccion` no existe. ¿Qué falta?",
+    opciones: ["Agregar `import 'leccion.freezed.dart'`", "Ejecutar `dart run build_runner build --delete-conflicting-outputs`", "Cambiar `abstract class` por `class`"],
+    correcta: 1,
+    explicacion: "Los archivos `.freezed.dart` y `.g.dart` los genera build_runner. El `part` ya está en el archivo; lo que falta es generarlos."
+  }
+]} />

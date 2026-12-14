@@ -1,0 +1,145 @@
+---
+titulo: La Ruta desde una API
+resumen: El contenido de la academia deja de vivir en una lista constante y llega de un servidor. Una fuente remota con dio, modelos con fromJson y toJson, interceptores de registro y reintento, y una caché en shared_preferences que mantiene la app útil sin conexión, todo detrás del repositorio del lab 7 y probado sin red real.
+comando: cd labs/ruta_flutter && flutter pub add dio shared_preferences dev:mocktail
+criterios:
+  - "Los modelos `Modulo` y `Leccion` tienen `fromJson` y `toJson`. Una prueba decodifica un JSON de ejemplo con lecciones anidadas y otra comprueba que `Modulo.fromJson(modulo.toJson())` da un módulo igual al original."
+  - "`FuenteRutaRemota` recibe un `Dio` por constructor y pide `GET /modulos` y `GET /modulos/{numero}/lecciones`. En la app, el servidor es un interceptor (`ServidorSimulado`) que responde con `handler.resolve(..., true)` y falla con `handler.reject(..., true)`; un interruptor `enLinea` simula quedarse sin red."
+  - "Un interceptor de registro escribe una línea por petición (método, ruta y código o tipo de error) en una función que recibe por constructor. Una prueba comprueba las líneas de una petición que responde 200 y de una que falla."
+  - "El interceptor de reintento de la lección 2 repite hasta 2 veces los fallos de conexión y los 502, 503 y 504, con espera creciente inyectada, y nunca un 404. Tres pruebas: dos fallos y luego éxito (3 peticiones), tres fallos (termina con error), un 404 (1 petición)."
+  - "`FuenteRutaLocal` guarda los módulos como JSON en shared_preferences junto con la fecha en que se guardaron, y una lectura corrupta devuelve `null` en vez de lanzar."
+  - "La implementación nueva del repositorio del lab 7 combina las dos fuentes: con red devuelve datos frescos y renueva la caché; sin red devuelve la caché; sin red y sin caché lanza `SinConexion`. Un 401 o un 404 no se tapan con la caché. Pruebas para los cuatro casos, con el servidor simulado y `SharedPreferences.setMockInitialValues`."
+  - "Ni los Cubits ni los widgets importan `dio` ni `shared_preferences`: `grep -rlE \"package:(dio|shared_preferences)\" lib/` solo lista archivos de la capa de datos y la raíz de composición (`main.dart` o el archivo de get_it)."
+  - "Con datos de la caché, la pantalla muestra un aviso \"Sin conexión. Datos guardados el ...\"; sin caché, un mensaje con un botón Reintentar. Una prueba de widgets comprueba cada caso."
+  - "`flutter test` pasa sin red real y `flutter run -d windows` (o `-d chrome`) funciona: con `--dart-define=SIN_RED=true` después de una primera ejecución con red, la app abre con los datos guardados."
+---
+
+En el lab 4 los 13 módulos eran una lista `const` en `lib/datos.dart`. En los labs siguientes pusiste estado con Cubit, navegación y, en el 7, un repositorio detrás de una interfaz con su implementación en memoria. Ahora esa implementación se reemplaza por una real: el contenido llega de una API, se guarda en el dispositivo y la app sigue funcionando cuando la red falla. Practicas el módulo entero: dio, interceptores, modelos con JSON, almacenamiento local y caché. Si las capas del lab 7 quedaron bien, los Cubits y las pantallas casi no cambian; ese es el examen real del módulo anterior.
+
+Los nombres de este enunciado (`RepositorioRuta`, `FuenteRutaRemota`) son sugerencias: usa los que ya tengas.
+
+## Punto de partida
+
+```bash
+cd labs/ruta_flutter
+flutter pub add dio shared_preferences dev:mocktail
+flutter test
+```
+
+Empieza con `flutter test` en verde: todo lo que hagas debe dejarlo en verde. Si ya tenías `mocktail` del lab 7, `pub add` no lo duplica. Sin conexión, añade `--offline` al `pub add`: funciona si los paquetes ya están en tu caché de pub.
+
+Una organización posible para lo nuevo:
+
+```
+lib/
+  datos/
+    modelos.dart               Modulo, Leccion: fromJson y toJson
+    servidor_simulado.dart     el interceptor que hace de API
+    interceptores.dart         registro y reintento
+    fuente_ruta_remota.dart    dio
+    fuente_ruta_local.dart     shared_preferences
+    repositorio_ruta_api.dart  implementa RepositorioRuta con las dos fuentes
+  main.dart                    crea Dio, SharedPreferences y registra todo
+test/
+  datos/
+    modelos_test.dart
+    interceptores_test.dart
+    repositorio_ruta_api_test.dart
+  ruta_sin_conexion_test.dart
+```
+
+## Pasos sugeridos
+
+### 1. El contrato de la API
+
+Decide el JSON antes de escribir código. Una propuesta:
+
+```json
+GET /modulos
+[
+  {"numero": 8, "titulo": "Datos y red", "completadas": 3, "total": 6}
+]
+
+GET /modulos/8/lecciones
+[
+  {"id": "m8l1", "titulo": "dio", "minutos": 30, "completada": true},
+  {"id": "m8l4", "titulo": "Almacenamiento local", "minutos": 35, "completada": false}
+]
+```
+
+Los modelos parten del `Modulo` del lab 4, con `fromJson` y `toJson` como en la lección 3. Si en el lab 7 separaste DTOs y modelos de dominio, el JSON va en los DTOs y el repositorio traduce. El getter `progreso` sigue siendo un cálculo, no un campo del JSON.
+
+Para la prueba de ida y vuelta (`fromJson(toJson())`) necesitas igualdad por valor: `equatable` (módulo 6) o un `operator ==` propio.
+
+### 2. El servidor simulado
+
+Un interceptor que responde según `options.path`, con los datos de una constante en Dart (puedes reutilizar los 13 módulos del lab 4). Dale tres perillas: `enLinea`, un número de fallos a provocar antes de responder y una latencia con `Future.delayed`, para ver el indicador de carga en la app.
+
+```dart
+class ServidorSimulado extends Interceptor {
+  bool enLinea = true;
+
+  @override
+  Future<void> onRequest(RequestOptions options, RequestInterceptorHandler handler) async {
+    await Future<void>.delayed(latencia);
+    if (!enLinea) {
+      handler.reject(DioException.connectionError(requestOptions: options, reason: 'sin red'), true);
+      return;
+    }
+    // Según options.path: /modulos, /modulos/8/lecciones o un 404.
+  }
+}
+```
+
+Fíjate en el `true` del final, que viste en la lección 2: sin él, ni el `onResponse` del registro ni el `onError` del reintento se ejecutan, porque el servidor está al final de la lista y una respuesta o un rechazo sin ese argumento se salta los interceptores que quedan. Por eso mismo el servidor se añade **el último**.
+
+Si prefieres un servidor de verdad, la fuente remota no cambia: sirve unos `.json` con cualquier servidor estático que ya tengas instalado, quita el interceptor y apunta `baseUrl` a él. La caché y el reintento se prueban igual apagando ese servidor.
+
+### 3. Interceptores
+
+- **Registro**: recibe `void Function(String) registrar` por constructor; en la app le pasas `debugPrint`, en la prueba `lineas.add`. Una línea al pedir (`-> GET /modulos`), otra al responder (`<- 200 /modulos`) y otra al fallar (`x connectionError /modulos`).
+- **Reintento**: el `ReintentoInterceptor` de la lección 2, con la espera inyectada para que las pruebas no esperen de verdad. Al configurar el `Dio`, el orden es registro, reintento y servidor. Con ese orden, una petición que falla dos veces y luego responde deja en el registro tres líneas `->`, dos `x` y una `<-`, porque `dio.fetch` vuelve a recorrer todos los interceptores.
+
+### 4. Las fuentes
+
+`FuenteRutaRemota` traduce JSON a modelos y deja pasar las `DioException` (o las traduce a los fallos de la lección 1, como prefieras; lo importante es que el repositorio pueda distinguir "sin conexión" de "el servidor respondió con error").
+
+`FuenteRutaLocal` guarda algo así:
+
+```json
+{"guardado": "2027-01-04T10:00:00.000", "modulos": [ ... ]}
+```
+
+y devuelve `null` si no hay nada o si lo guardado no se puede leer. La fecha sirve para el aviso de la pantalla y, si quieres, para una caducidad con reloj inyectado como en la lección 5.
+
+### 5. El repositorio
+
+Implementa la misma interfaz del lab 7. La estrategia mínima es "primero red, caché de respaldo" (lección 5). El repositorio necesita devolver, además de los módulos, si vienen de la caché y de cuándo, para que la pantalla pueda avisar. Un tipo propio lo resuelve sin tocar la lista:
+
+```dart
+class Ruta {
+  const Ruta({required this.modulos, this.guardadoEl});
+
+  final List<Modulo> modulos;
+  final DateTime? guardadoEl; // null: datos frescos de la red
+}
+```
+
+Si te animas, ofrece también `Stream<Ruta> observarRuta()` con stale-while-revalidate y haz que el Cubit se suscriba: la app abrirá al instante con la caché y se actualizará sola.
+
+### 6. La raíz de composición
+
+En `main`: `WidgetsFlutterBinding.ensureInitialized()`, `await SharedPreferences.getInstance()`, el `Dio` con su `baseUrl` y sus tres interceptores, y el registro en get_it del repositorio nuevo **por su interfaz**. Lee el interruptor de red con `const bool.fromEnvironment('SIN_RED')` y pásalo al `ServidorSimulado`.
+
+### 7. Pruebas
+
+Las del repositorio crean un `Dio` con el servidor simulado y llaman a `SharedPreferences.setMockInitialValues({})` en `setUp`. El caso "sin red devuelve la caché" necesita una caché: llama una vez con `enLinea = true`, cambia a `false` y vuelve a llamar. Para la prueba de widgets del aviso no hace falta dio: registra en get_it un repositorio falso que devuelva una `Ruta` con `guardadoEl` y busca el texto del aviso.
+
+## Pistas
+
+- Si en una prueba el registro no muestra la línea `<-`, al servidor le falta el `true` en `handler.resolve`.
+- Si el reintento nunca se ejecuta, revisa dos cosas: el `true` en `handler.reject` y que el servidor esté después del reintento en `dio.interceptors`.
+- `respuesta.data` llega como `List<dynamic>` de `Map<String, dynamic>`: convierte cada elemento con `fromJson` en vez de hacer un `cast<Modulo>()`, que falla al recorrer la lista.
+- `jsonEncode` llama a `toJson()` de cada objeto, así que `jsonEncode(modulos)` funciona; un `Set` no se puede codificar.
+- Si en `flutter run` la app se pinta un instante sin datos y luego aparecen, es lo esperado con la latencia simulada. Para un ajuste guardado como el tema (lección 4), en cambio, obtén `SharedPreferences` antes de `runApp` y así el primer fotograma ya lo usa.
+- Si una prueba pasa sola y falla junto a las demás, falta `setMockInitialValues` en `setUp`: la caché de una prueba la está leyendo la siguiente.

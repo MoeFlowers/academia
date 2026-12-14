@@ -1,0 +1,865 @@
+---
+titulo: Caché y modo sin conexión
+resumen: Tres estrategias de caché (primero red, primero caché y stale-while-revalidate con un Stream), caducidad con un reloj inyectado, cómo reconocer que no hay conexión con dio y cómo guardar cambios para sincronizarlos después.
+minutos: 35
+tarjetas:
+  - id: m8-estrategias-cache
+    frente: "¿Cuándo usas \"primero red con caché de respaldo\" y cuándo \"primero caché\"?"
+    reverso: "Primero red cuando el dato cambia a menudo y quieres lo último (saldo de puntos, pedidos). Primero caché, con caducidad, cuando cambia poco y la velocidad importa más (catálogo, temario)."
+  - id: m8-swr-stream
+    frente: "¿Por qué stale-while-revalidate devuelve un `Stream` y no un `Future`?"
+    reverso: "Porque entrega dos resultados en el tiempo: primero la caché, al instante, y después los datos frescos de la red. Un `Future` solo puede completarse una vez."
+  - id: m8-sin-conexion-dio
+    frente: "¿Qué tipos de `DioException` tratas como \"sin conexión\"?"
+    reverso: "`connectionError` y los timeouts (`connectionTimeout`, `sendTimeout`, `receiveTimeout`). Un `badResponse` (404, 500) no es falta de red: no lo escondas detrás de la caché."
+  - id: m8-reloj-inyectado
+    frente: "¿Cómo pruebas que una caché caduca a los 10 minutos sin esperar 10 minutos?"
+    reverso: "Inyectas el reloj: el repositorio recibe `DateTime Function() ahora` (por defecto `DateTime.now`) y la prueba le pasa una función que devuelve la hora que ella decide."
+  - id: m8-idempotencia
+    frente: "¿Para qué sirve enviar una clave de idempotencia con cada cambio de la cola de pendientes?"
+    reverso: "Si el servidor aplicó el cambio pero la respuesta se perdió, la app lo reenviará. Con la misma clave, el servidor reconoce el duplicado y no lo aplica dos veces."
+  - id: m8-conflictos
+    frente: "Dos dispositivos editaron el mismo registro sin conexión. ¿Qué estrategias hay para resolverlo?"
+    reverso: "Gana la última escritura (simple, pierde datos), versiones con rechazo (`409` y el usuario decide), o mezcla por campo. La elección es de producto, no solo técnica."
+---
+
+En la lección anterior guardaste ajustes y objetos en el dispositivo. Ahora los usas para algo que el usuario nota en cada sesión: abrir la app en el metro y ver la última lista en vez de un indicador que gira para siempre. Aprendes a reconocer con dio que no hay conexión, tres estrategias de caché, cómo decidir cuándo la caché está vieja y cómo guardar los cambios que el usuario hace sin red para enviarlos después. Todo vive en el repositorio: el Cubit del módulo 6 sigue recibiendo datos o un error, sin saber de dónde salieron.
+
+## Reconocer que no hay conexión
+
+La tentación es preguntar antes de cada petición "¿hay internet?". El paquete `connectivity_plus` (no instalado en el campus) dice si el dispositivo está en wifi, datos móviles o nada, pero estar en wifi no significa tener internet: un portal cautivo de hotel o un router sin salida dan "wifi" y ninguna petición funciona. La fuente de verdad es el resultado de la petición. `connectivity_plus` sirve para otra cosa: avisarte de que la red volvió, para reintentar.
+
+Con dio, el tipo de la `DioException` te dice qué pasó (lo viste en la lección 1):
+
+| `type` | Qué significa | ¿Usar la caché? |
+|---|---|---|
+| `connectionError` | no se pudo conectar: sin red, DNS, servidor caído | sí |
+| `connectionTimeout`, `sendTimeout`, `receiveTimeout` | la red es tan lenta que se agotó el tiempo | sí |
+| `badResponse` | el servidor respondió con un error (401, 404, 500) | no, salvo decisión explícita para 5xx |
+| `cancel` | cancelaste tú la petición | no |
+
+```dart
+bool esSinConexion(DioException e) => switch (e.type) {
+      DioExceptionType.connectionError ||
+      DioExceptionType.connectionTimeout ||
+      DioExceptionType.sendTimeout ||
+      DioExceptionType.receiveTimeout =>
+        true,
+      _ => false,
+    };
+```
+
+El comodín `_` importa: dio 5.10 añadió `transformTimeout`, y un `switch` que enumere todos los casos sin comodín dejaría de compilar en cuanto el paquete agregue otro.
+
+<Nota tipo="cuidado">
+No escondas un 401 detrás de la caché. Si el token caducó y el repositorio devuelve los datos guardados, la app parece funcionar, pero nunca pide iniciar sesión otra vez y el usuario ve datos viejos para siempre. La caché responde a "no hay red", no a "algo salió mal".
+</Nota>
+
+En los ejercicios, el servidor es un interceptor como en las lecciones anteriores: responde con `handler.resolve(...)` cuando hay "red" y con `handler.reject(DioException.connectionError(...))` cuando no.
+
+## Estrategia 1: primero red, caché de respaldo
+
+Pides a la red. Si responde, guardas la respuesta y la devuelves. Si falla por conexión, devuelves lo último guardado. Si tampoco hay caché, lanzas un fallo propio (`SinConexion`, como el que tradujiste en la lección 1) para que la interfaz muestre "Sin conexión y sin datos guardados" en vez de un `DioException`.
+
+Es la estrategia para datos que cambian a menudo y donde lo último importa: un pedido, un saldo de puntos. El costo: con red lenta, el usuario espera el timeout completo antes de ver la caché.
+
+```flutter ejercicio id="m8l5-respaldo" titulo="Primero red, caché de respaldo"
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class SinConexion implements Exception {
+  const SinConexion();
+}
+
+bool esSinConexion(DioException e) => switch (e.type) {
+      DioExceptionType.connectionError ||
+      DioExceptionType.connectionTimeout ||
+      DioExceptionType.sendTimeout ||
+      DioExceptionType.receiveTimeout =>
+        true,
+      _ => false,
+    };
+
+// RepositorioNovedades pide GET /novedades, que responde una lista de títulos.
+// Cambia novedades() a "primero red, caché de respaldo":
+// 1. Si la red responde, guarda la lista como JSON en la clave
+//    'cache_novedades' y devuélvela.
+// 2. Si falla por falta de conexión (usa esSinConexion), devuelve la caché.
+// 3. Si falla por conexión y no hay caché, lanza SinConexion.
+// 4. Cualquier otro error (un 404, un 500) se propaga tal cual.
+class RepositorioNovedades {
+  RepositorioNovedades(this._dio, this._prefs);
+
+  final Dio _dio;
+  final SharedPreferences _prefs;
+  static const clave = 'cache_novedades';
+
+  Future<List<String>> novedades() async {
+    final respuesta = await _dio.get<List<dynamic>>('/novedades');
+    return respuesta.data!.cast<String>().toList();
+  }
+}
+```
+
+```dart prueba para="m8l5-respaldo"
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+// Un servidor simulado con un interceptor: nunca sale a la red real.
+class ServidorFalso {
+  bool enLinea = true;
+  int? error;
+  List<String> novedades = ['Dune', 'Solaris'];
+
+  Dio crearDio() {
+    final dio = Dio(BaseOptions(baseUrl: 'https://api.libreria.test'));
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (opciones, handler) {
+      if (!enLinea) {
+        handler.reject(DioException.connectionError(requestOptions: opciones, reason: 'sin red'));
+      } else if (error != null) {
+        final respuesta = Response<dynamic>(requestOptions: opciones, statusCode: error);
+        handler.reject(DioException.badResponse(statusCode: error!, requestOptions: opciones, response: respuesta));
+      } else {
+        handler.resolve(Response(requestOptions: opciones, statusCode: 200, data: novedades));
+      }
+    }));
+    return dio;
+  }
+}
+
+void main() {
+  late ServidorFalso servidor;
+  late SharedPreferences prefs;
+  late RepositorioNovedades repositorio;
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    prefs = await SharedPreferences.getInstance();
+    servidor = ServidorFalso();
+    repositorio = RepositorioNovedades(servidor.crearDio(), prefs);
+  });
+
+  test('con red devuelve los títulos y los guarda en la caché', () async {
+    expect(await repositorio.novedades(), ['Dune', 'Solaris']);
+    expect(prefs.getString('cache_novedades'), '["Dune","Solaris"]');
+  });
+
+  test('sin red devuelve lo último que se guardó', () async {
+    await repositorio.novedades();
+    servidor.enLinea = false;
+
+    expect(await repositorio.novedades(), ['Dune', 'Solaris']);
+  });
+
+  test('sin red y sin caché lanza SinConexion', () async {
+    servidor.enLinea = false;
+
+    await expectLater(repositorio.novedades(), throwsA(isA<SinConexion>()));
+  });
+
+  test('un error del servidor no se esconde detrás de la caché', () async {
+    await repositorio.novedades();
+    servidor.error = 500;
+
+    await expectLater(
+      repositorio.novedades(),
+      throwsA(isA<DioException>().having((e) => e.response?.statusCode, 'statusCode', 500)),
+    );
+  });
+}
+```
+
+```flutter solucion para="m8l5-respaldo"
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class SinConexion implements Exception {
+  const SinConexion();
+}
+
+bool esSinConexion(DioException e) => switch (e.type) {
+      DioExceptionType.connectionError ||
+      DioExceptionType.connectionTimeout ||
+      DioExceptionType.sendTimeout ||
+      DioExceptionType.receiveTimeout =>
+        true,
+      _ => false,
+    };
+
+class RepositorioNovedades {
+  RepositorioNovedades(this._dio, this._prefs);
+
+  final Dio _dio;
+  final SharedPreferences _prefs;
+  static const clave = 'cache_novedades';
+
+  Future<List<String>> novedades() async {
+    try {
+      final respuesta = await _dio.get<List<dynamic>>('/novedades');
+      final titulos = respuesta.data!.cast<String>().toList();
+      await _prefs.setString(clave, jsonEncode(titulos));
+      return titulos;
+    } on DioException catch (e) {
+      if (!esSinConexion(e)) rethrow;
+      final guardado = _prefs.getString(clave);
+      if (guardado == null) throw const SinConexion();
+      return (jsonDecode(guardado) as List<dynamic>).cast<String>();
+    }
+  }
+}
+```
+
+Fíjate en el servidor simulado del error 500: usa `handler.reject` con `DioException.badResponse`. Si respondiera con `handler.resolve(Response(statusCode: 500))`, dio lo trataría como éxito, porque la validación del código de estado ocurre al recibir la respuesta real, y un interceptor que resuelve se la salta.
+
+## Estrategia 2: primero caché, con caducidad
+
+Si hay caché, la devuelves sin tocar la red; solo pides cuando no hay. La app responde al instante y gasta menos datos. El problema es obvio: sin más, la caché vive para siempre. Hace falta una regla de caducidad: guardas junto a los datos el momento en que los guardaste, y si pasaron más de, por ejemplo, 10 minutos, vuelves a la red.
+
+¿Cómo lo pruebas? Con `DateTime.now()` dentro del repositorio tendrías que esperar 10 minutos reales. La solución es la misma de todo el curso: lo que no controlas, inyéctalo. El repositorio recibe una función que da la hora, con `DateTime.now` como valor por defecto (un tear-off de constructor es constante, así que vale como valor por defecto de un parámetro), y la prueba le pasa una que devuelve la hora que ella decide. En el módulo 7 hiciste lo mismo con una interfaz `Reloj`; una función es la versión mínima de esa idea, y si tu proyecto ya tiene un `Reloj`, úsalo.
+
+```dart
+class RepositorioNovedades {
+  RepositorioNovedades(this._dio, this._prefs, {this.ahora = DateTime.now});
+
+  final DateTime Function() ahora;
+  // ...
+}
+
+// En la prueba:
+var hora = DateTime(2027, 1, 4, 10);
+final repositorio = RepositorioNovedades(dio, prefs, ahora: () => hora);
+hora = hora.add(const Duration(minutes: 11)); // "pasaron" 11 minutos
+```
+
+Guarda las fechas con `toIso8601String()` y léelas con `DateTime.parse`: es legible al depurar y no depende de la zona horaria del formato.
+
+```flutter ejercicio id="m8l5-caducidad" titulo="Una caché que caduca"
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+// novedades() siempre va a la red. Haz que primero mire la caché:
+// 1. Si la caché tiene menos de `vigencia` de antigüedad (según ahora()),
+//    devuélvela sin hacer ninguna petición.
+// 2. Si no hay caché o ya caducó, pide a la red y guarda los títulos junto
+//    con el momento en que los guardaste, por ejemplo:
+//    {"guardado": "2027-01-04T10:00:00.000", "titulos": ["Dune"]}
+class RepositorioNovedades {
+  RepositorioNovedades(
+    this._dio,
+    this._prefs, {
+    this.vigencia = const Duration(minutes: 10),
+    this.ahora = DateTime.now,
+  });
+
+  final Dio _dio;
+  final SharedPreferences _prefs;
+  final Duration vigencia;
+  final DateTime Function() ahora;
+  static const clave = 'cache_novedades';
+
+  Future<List<String>> novedades() async {
+    final respuesta = await _dio.get<List<dynamic>>('/novedades');
+    final titulos = respuesta.data!.cast<String>().toList();
+    await _prefs.setString(clave, jsonEncode(titulos));
+    return titulos;
+  }
+}
+```
+
+```dart prueba para="m8l5-caducidad"
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+class ServidorFalso {
+  int peticiones = 0;
+  List<String> novedades = ['Dune'];
+
+  Dio crearDio() {
+    final dio = Dio(BaseOptions(baseUrl: 'https://api.libreria.test'));
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (opciones, handler) {
+      peticiones++;
+      handler.resolve(Response(requestOptions: opciones, statusCode: 200, data: novedades));
+    }));
+    return dio;
+  }
+}
+
+void main() {
+  late ServidorFalso servidor;
+  late SharedPreferences prefs;
+  late DateTime hora;
+
+  RepositorioNovedades crear() =>
+      RepositorioNovedades(servidor.crearDio(), prefs, ahora: () => hora);
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    prefs = await SharedPreferences.getInstance();
+    servidor = ServidorFalso();
+    hora = DateTime(2027, 1, 4, 10);
+  });
+
+  test('la primera vez pide a la red', () async {
+    expect(await crear().novedades(), ['Dune']);
+    expect(servidor.peticiones, 1);
+  });
+
+  test('dentro de la vigencia responde desde la caché, sin peticiones', () async {
+    final repositorio = crear();
+    await repositorio.novedades();
+
+    hora = hora.add(const Duration(minutes: 9));
+    servidor.novedades = ['Dune', 'Solaris'];
+
+    expect(await repositorio.novedades(), ['Dune']);
+    expect(servidor.peticiones, 1);
+  });
+
+  test('pasada la vigencia vuelve a la red y renueva la caché', () async {
+    final repositorio = crear();
+    await repositorio.novedades();
+
+    hora = hora.add(const Duration(minutes: 11));
+    servidor.novedades = ['Dune', 'Solaris'];
+
+    expect(await repositorio.novedades(), ['Dune', 'Solaris']);
+    expect(servidor.peticiones, 2);
+
+    hora = hora.add(const Duration(minutes: 5));
+    expect(await repositorio.novedades(), ['Dune', 'Solaris']);
+    expect(servidor.peticiones, 2);
+  });
+
+  test('la caché vigente sobrevive a un reinicio de la app', () async {
+    await crear().novedades();
+
+    hora = hora.add(const Duration(minutes: 5));
+    expect(await crear().novedades(), ['Dune']);
+    expect(servidor.peticiones, 1);
+  });
+}
+```
+
+```flutter solucion para="m8l5-caducidad"
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class RepositorioNovedades {
+  RepositorioNovedades(
+    this._dio,
+    this._prefs, {
+    this.vigencia = const Duration(minutes: 10),
+    this.ahora = DateTime.now,
+  });
+
+  final Dio _dio;
+  final SharedPreferences _prefs;
+  final Duration vigencia;
+  final DateTime Function() ahora;
+  static const clave = 'cache_novedades';
+
+  Future<List<String>> novedades() async {
+    final vigente = _leerVigente();
+    if (vigente != null) return vigente;
+
+    final respuesta = await _dio.get<List<dynamic>>('/novedades');
+    final titulos = respuesta.data!.cast<String>().toList();
+    await _prefs.setString(
+      clave,
+      jsonEncode({'guardado': ahora().toIso8601String(), 'titulos': titulos}),
+    );
+    return titulos;
+  }
+
+  List<String>? _leerVigente() {
+    final texto = _prefs.getString(clave);
+    if (texto == null) return null;
+    final datos = jsonDecode(texto) as Map<String, dynamic>;
+    final guardado = DateTime.parse(datos['guardado'] as String);
+    if (ahora().difference(guardado) >= vigencia) return null;
+    return (datos['titulos'] as List<dynamic>).cast<String>();
+  }
+}
+```
+
+Las estrategias se combinan. Lo habitual en una app real: caché vigente, se usa; caducada, se pide a la red; caducada y sin red, se devuelve la vieja igualmente, con una marca para que la interfaz diga "Datos de hace 2 horas". Una caché caducada es mejor que una pantalla vacía.
+
+## Estrategia 3: stale-while-revalidate
+
+Las dos anteriores obligan a elegir entre rapidez y frescura. La tercera da las dos: muestra la caché al instante y, a la vez, pide a la red; cuando llegan los datos frescos, los guarda y actualiza la pantalla. El nombre viene de una cabecera HTTP: servir lo viejo (stale) mientras se revalida.
+
+Un `Future` se completa una sola vez, así que no puede entregar dos resultados. Un `Stream` sí (módulo 3), y una función `async*` lo escribe casi como código secuencial:
+
+```dart
+Stream<List<String>> observar() async* {
+  final guardado = _leerCache();
+  if (guardado != null) yield guardado; // 1: lo viejo, al instante
+  final frescos = await _pedirRed();
+  yield frescos;                        // 2: lo nuevo, cuando llegue
+}
+```
+
+Falta decidir qué pasa si la red falla. Si ya emitiste la caché, el usuario tiene algo útil: termina el stream sin error (como mucho, avisa con un indicador discreto). Si no había caché, no hay nada que mostrar: el stream termina con `SinConexion`.
+
+Del lado del Cubit, te suscribes y cancelas en `close`, como hiciste con los streams en el módulo 6:
+
+```dart
+class NovedadesCubit extends Cubit<List<String>?> {
+  NovedadesCubit(this._repositorio) : super(null);
+
+  final RepositorioNovedades _repositorio;
+  StreamSubscription<List<String>>? _suscripcion;
+
+  void cargar() {
+    _suscripcion?.cancel();
+    _suscripcion = _repositorio.observar().listen(emit, onError: (Object _) => emit(const []));
+  }
+
+  @override
+  Future<void> close() async {
+    await _suscripcion?.cancel();
+    return super.close();
+  }
+}
+```
+
+Para probar el orden de las emisiones, `emitsInOrder` de `flutter_test` comprueba una secuencia completa, y `emitsDone` dice que el stream terminó ahí.
+
+```flutter ejercicio id="m8l5-swr" titulo="Caché primero, datos frescos después"
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class SinConexion implements Exception {
+  const SinConexion();
+}
+
+bool esSinConexion(DioException e) => switch (e.type) {
+      DioExceptionType.connectionError ||
+      DioExceptionType.connectionTimeout ||
+      DioExceptionType.sendTimeout ||
+      DioExceptionType.receiveTimeout =>
+        true,
+      _ => false,
+    };
+
+// observar() solo emite lo que llega de la red. Conviértelo en
+// stale-while-revalidate:
+// 1. Si hay caché en 'cache_novedades' (una lista JSON), emítela primero.
+// 2. Pide GET /novedades; emite los títulos frescos y guárdalos en la caché.
+// 3. Si la red falla por conexión y ya emitiste la caché, termina sin error.
+// 4. Si la red falla por conexión y no había caché, lanza SinConexion.
+class RepositorioNovedades {
+  RepositorioNovedades(this._dio, this._prefs);
+
+  final Dio _dio;
+  final SharedPreferences _prefs;
+  static const clave = 'cache_novedades';
+
+  Stream<List<String>> observar() async* {
+    final respuesta = await _dio.get<List<dynamic>>('/novedades');
+    yield respuesta.data!.cast<String>().toList();
+  }
+}
+```
+
+```dart prueba para="m8l5-swr"
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+class ServidorFalso {
+  bool enLinea = true;
+  List<String> novedades = ['Dune', 'Solaris'];
+
+  Dio crearDio() {
+    final dio = Dio(BaseOptions(baseUrl: 'https://api.libreria.test'));
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (opciones, handler) {
+      if (!enLinea) {
+        handler.reject(DioException.connectionError(requestOptions: opciones, reason: 'sin red'));
+      } else {
+        handler.resolve(Response(requestOptions: opciones, statusCode: 200, data: novedades));
+      }
+    }));
+    return dio;
+  }
+}
+
+void main() {
+  final servidor = ServidorFalso();
+
+  setUp(() {
+    servidor.enLinea = true;
+  });
+
+  Future<RepositorioNovedades> crear(Map<String, Object> guardado) async {
+    SharedPreferences.setMockInitialValues(guardado);
+    return RepositorioNovedades(servidor.crearDio(), await SharedPreferences.getInstance());
+  }
+
+  test('emite la caché y después los datos frescos, que guarda', () async {
+    final repositorio = await crear({'cache_novedades': '["Dune"]'});
+
+    await expectLater(
+      repositorio.observar(),
+      emitsInOrder([['Dune'], ['Dune', 'Solaris'], emitsDone]),
+    );
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('cache_novedades'), '["Dune","Solaris"]');
+  });
+
+  test('sin caché emite solo los datos de la red', () async {
+    final repositorio = await crear({});
+
+    await expectLater(repositorio.observar(), emitsInOrder([['Dune', 'Solaris'], emitsDone]));
+  });
+
+  test('sin red emite la caché y termina sin error', () async {
+    final repositorio = await crear({'cache_novedades': '["Dune"]'});
+    servidor.enLinea = false;
+
+    await expectLater(repositorio.observar(), emitsInOrder([['Dune'], emitsDone]));
+  });
+
+  test('sin red y sin caché termina con SinConexion', () async {
+    final repositorio = await crear({});
+    servidor.enLinea = false;
+
+    await expectLater(repositorio.observar(), emitsError(isA<SinConexion>()));
+  });
+}
+```
+
+```flutter solucion para="m8l5-swr"
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class SinConexion implements Exception {
+  const SinConexion();
+}
+
+bool esSinConexion(DioException e) => switch (e.type) {
+      DioExceptionType.connectionError ||
+      DioExceptionType.connectionTimeout ||
+      DioExceptionType.sendTimeout ||
+      DioExceptionType.receiveTimeout =>
+        true,
+      _ => false,
+    };
+
+class RepositorioNovedades {
+  RepositorioNovedades(this._dio, this._prefs);
+
+  final Dio _dio;
+  final SharedPreferences _prefs;
+  static const clave = 'cache_novedades';
+
+  Stream<List<String>> observar() async* {
+    final guardado = _leerCache();
+    if (guardado != null) yield guardado;
+
+    try {
+      final respuesta = await _dio.get<List<dynamic>>('/novedades');
+      final titulos = respuesta.data!.cast<String>().toList();
+      await _prefs.setString(clave, jsonEncode(titulos));
+      yield titulos;
+    } on DioException catch (e) {
+      if (!esSinConexion(e)) rethrow;
+      if (guardado == null) throw const SinConexion();
+    }
+  }
+
+  List<String>? _leerCache() {
+    final texto = _prefs.getString(clave);
+    if (texto == null) return null;
+    return (jsonDecode(texto) as List<dynamic>).cast<String>();
+  }
+}
+```
+
+<Nota tipo="clave">
+Las tres estrategias cambian solo el repositorio. El Cubit ve un `Future` o un `Stream` de títulos y un posible `SinConexion`; la pantalla, un estado. Por eso la caché se decide pantalla por pantalla, según el dato, sin tocar la presentación.
+</Nota>
+
+| Estrategia | Primera respuesta | Frescura | Úsala para |
+|---|---|---|---|
+| Primero red, caché de respaldo | tras la red (o el timeout) | máxima | datos que cambian a menudo |
+| Primero caché, con caducidad | instantánea si está vigente | hasta la vigencia | datos que cambian poco |
+| Stale-while-revalidate | instantánea, luego actualiza | máxima tras la segunda emisión | listas que el usuario abre seguido |
+
+## Escrituras sin conexión: la cola de pendientes
+
+Leer sin red es la mitad. ¿Qué pasa si el usuario marca una lección como completada en el metro? Fallar con "Sin conexión" es honesto pero molesto. Lo que hacen las apps que funcionan sin red:
+
+1. **Aplicar el cambio en local de inmediato** (la interfaz muestra la lección completada).
+2. **Guardar el cambio en una cola persistente** (en disco, no en memoria: la app puede cerrarse antes de recuperar la red).
+3. **Sincronizar más tarde**: al arrancar, al volver la red, al pulsar "reintentar". Los cambios se envían en orden; cada uno que llega se quita de la cola; ante el primer fallo de conexión se detiene y lo que falta espera a la próxima vez.
+
+Hay un caso que parece raro y no lo es: el servidor recibe el cambio y lo aplica, pero la respuesta se pierde por el camino. Para la app fue un fallo, así que lo reenviará. Si el cambio es "sumar 10 puntos", el usuario recibe 20. La defensa es una **clave de idempotencia**: cada cambio lleva un id único (generado al crearlo) en una cabecera, y el servidor recuerda los ids que ya aplicó. Así reenviar es seguro, y es la condición que pedía la lección 2 para que un interceptor de reintento pueda repetir un POST.
+
+```flutter ejercicio id="m8l5-cola" titulo="Sincronizar la cola de pendientes"
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+bool esSinConexion(DioException e) => switch (e.type) {
+      DioExceptionType.connectionError ||
+      DioExceptionType.connectionTimeout ||
+      DioExceptionType.sendTimeout ||
+      DioExceptionType.receiveTimeout =>
+        true,
+      _ => false,
+    };
+
+class Cambio {
+  const Cambio({required this.id, required this.leccion});
+
+  final String id; // único por cambio: es la clave de idempotencia
+  final String leccion;
+
+  factory Cambio.fromJson(Map<String, dynamic> json) =>
+      Cambio(id: json['id'] as String, leccion: json['leccion'] as String);
+
+  Map<String, dynamic> toJson() => {'id': id, 'leccion': leccion};
+}
+
+class ColaPendientes {
+  ColaPendientes(this._dio, this._prefs);
+
+  final Dio _dio;
+  final SharedPreferences _prefs;
+  static const clave = 'pendientes';
+
+  List<Cambio> pendientes() {
+    final texto = _prefs.getString(clave);
+    if (texto == null) return [];
+    return [
+      for (final item in jsonDecode(texto) as List<dynamic>)
+        Cambio.fromJson(item as Map<String, dynamic>),
+    ];
+  }
+
+  Future<void> agregar(Cambio cambio) => _guardar([...pendientes(), cambio]);
+
+  Future<void> _guardar(List<Cambio> cambios) async {
+    await _prefs.setString(clave, jsonEncode([for (final c in cambios) c.toJson()]));
+  }
+
+  // Implementa sincronizar():
+  // 1. Envía los pendientes en orden con POST /progreso, con cambio.toJson()
+  //    como cuerpo y el id del cambio en la cabecera 'Idempotency-Key'.
+  // 2. Quita de la cola (y del disco) cada cambio en cuanto se envía bien.
+  // 3. Si un envío falla por conexión, detente: lo que falta queda en la cola.
+  //    Otros errores se propagan.
+  // 4. Devuelve cuántos cambios se enviaron.
+  Future<int> sincronizar() async => 0;
+}
+```
+
+```dart prueba para="m8l5-cola"
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+class ServidorFalso {
+  int peticiones = 0;
+  int? fallarEnPeticion; // número de petición (desde 1) que falla por conexión
+  final lecciones = <String>[];
+  final claves = <Object?>[];
+
+  Dio crearDio() {
+    final dio = Dio(BaseOptions(baseUrl: 'https://api.academia.test'));
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (opciones, handler) {
+      peticiones++;
+      if (peticiones == fallarEnPeticion) {
+        handler.reject(DioException.connectionError(requestOptions: opciones, reason: 'sin red'));
+        return;
+      }
+      final cuerpo = opciones.data as Map<String, dynamic>;
+      lecciones.add(cuerpo['leccion'] as String);
+      claves.add(opciones.headers['Idempotency-Key']);
+      handler.resolve(Response(requestOptions: opciones, statusCode: 201));
+    }));
+    return dio;
+  }
+}
+
+void main() {
+  late ServidorFalso servidor;
+  late SharedPreferences prefs;
+  late ColaPendientes cola;
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({});
+    prefs = await SharedPreferences.getInstance();
+    servidor = ServidorFalso();
+    cola = ColaPendientes(servidor.crearDio(), prefs);
+    await cola.agregar(const Cambio(id: 'c1', leccion: 'm8l1'));
+    await cola.agregar(const Cambio(id: 'c2', leccion: 'm8l2'));
+    await cola.agregar(const Cambio(id: 'c3', leccion: 'm8l3'));
+  });
+
+  test('envía todo en orden, con la clave de idempotencia, y vacía la cola', () async {
+    expect(await cola.sincronizar(), 3);
+
+    expect(servidor.lecciones, ['m8l1', 'm8l2', 'm8l3']);
+    expect(servidor.claves, ['c1', 'c2', 'c3']);
+    expect(ColaPendientes(servidor.crearDio(), prefs).pendientes(), isEmpty);
+  });
+
+  test('si la red se corta a mitad, conserva en disco lo que falta', () async {
+    servidor.fallarEnPeticion = 2;
+
+    expect(await cola.sincronizar(), 1);
+
+    final enDisco = ColaPendientes(servidor.crearDio(), prefs).pendientes();
+    expect(enDisco.map((c) => c.id), ['c2', 'c3']);
+  });
+
+  test('al volver la red envía lo que había quedado', () async {
+    servidor.fallarEnPeticion = 2;
+    await cola.sincronizar();
+
+    servidor.fallarEnPeticion = null;
+    expect(await cola.sincronizar(), 2);
+
+    expect(servidor.lecciones, ['m8l1', 'm8l2', 'm8l3']);
+    expect(cola.pendientes(), isEmpty);
+  });
+}
+```
+
+```flutter solucion para="m8l5-cola"
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+bool esSinConexion(DioException e) => switch (e.type) {
+      DioExceptionType.connectionError ||
+      DioExceptionType.connectionTimeout ||
+      DioExceptionType.sendTimeout ||
+      DioExceptionType.receiveTimeout =>
+        true,
+      _ => false,
+    };
+
+class Cambio {
+  const Cambio({required this.id, required this.leccion});
+
+  final String id;
+  final String leccion;
+
+  factory Cambio.fromJson(Map<String, dynamic> json) =>
+      Cambio(id: json['id'] as String, leccion: json['leccion'] as String);
+
+  Map<String, dynamic> toJson() => {'id': id, 'leccion': leccion};
+}
+
+class ColaPendientes {
+  ColaPendientes(this._dio, this._prefs);
+
+  final Dio _dio;
+  final SharedPreferences _prefs;
+  static const clave = 'pendientes';
+
+  List<Cambio> pendientes() {
+    final texto = _prefs.getString(clave);
+    if (texto == null) return [];
+    return [
+      for (final item in jsonDecode(texto) as List<dynamic>)
+        Cambio.fromJson(item as Map<String, dynamic>),
+    ];
+  }
+
+  Future<void> agregar(Cambio cambio) => _guardar([...pendientes(), cambio]);
+
+  Future<void> _guardar(List<Cambio> cambios) async {
+    await _prefs.setString(clave, jsonEncode([for (final c in cambios) c.toJson()]));
+  }
+
+  Future<int> sincronizar() async {
+    var enviados = 0;
+    for (final cambio in pendientes()) {
+      try {
+        await _dio.post<void>(
+          '/progreso',
+          data: cambio.toJson(),
+          options: Options(headers: {'Idempotency-Key': cambio.id}),
+        );
+      } on DioException catch (e) {
+        if (esSinConexion(e)) break;
+        rethrow;
+      }
+      await _guardar(pendientes().where((c) => c.id != cambio.id).toList());
+      enviados++;
+    }
+    return enviados;
+  }
+}
+```
+
+Quitar cada cambio justo después de enviarlo, y no todos al final, es lo que hace que un corte a mitad no duplique nada: lo enviado ya salió de la cola en disco.
+
+Un detalle que la prueba no cubre y un proyecto real sí: si el servidor rechaza un cambio con un 400 (dato inválido), `rethrow` lo deja en la cabeza de la cola y bloquea todos los que vienen detrás en cada intento. Decide qué hacer con esos cambios "envenenados": descartarlos y registrarlo, o moverlos a una lista de fallidos que el usuario pueda revisar.
+
+## Conflictos
+
+La cola asume que tu cambio es el único. Con varios dispositivos (o un usuario y un administrador), dos personas pueden editar el mismo registro sin conexión, y cuando ambas sincronizan, uno de los cambios llega sobre una versión que ya no existe. Las estrategias, de la más simple a la más trabajosa:
+
+- **Gana la última escritura**: el servidor guarda lo último que llega. Simple y suficiente cuando los cambios no compiten (marcar lecciones, ajustes personales). Pierde datos en silencio cuando sí compiten.
+- **Versiones con rechazo**: cada registro tiene una versión (un número o un `ETag`). El cliente envía la que conocía; si el servidor tiene otra, responde `409 Conflict` y la app le muestra al usuario las dos versiones para que decida. Es lo que hace un editor de documentos compartidos cuando te avisa que alguien cambió el archivo.
+- **Mezcla por campo**: si uno cambió el título y otro el precio, se combinan; solo hay conflicto si ambos tocaron el mismo campo. Las estructuras CRDT llevan esta idea al extremo y se usan en edición colaborativa.
+
+La elección es de producto antes que técnica: pregunta qué le duele más al usuario, perder un cambio o tener que resolver un aviso. Para la mayoría de las apps de un solo usuario por cuenta, la última escritura más una cola idempotente basta.
+
+<Quiz preguntas={[
+  {
+    p: "Tu repositorio devuelve la caché ante cualquier `DioException`. El token caduca y el servidor responde 401. ¿Qué ve el usuario?",
+    opciones: ["Una pantalla de inicio de sesión", "Los datos viejos de la caché, para siempre, sin que nadie le pida volver a entrar", "Un error de conexión"],
+    correcta: 1,
+    explicacion: "Un `badResponse` no es falta de red. Si lo tapas con la caché, el problema real nunca llega a la interfaz. Usa la caché solo para `connectionError` y los timeouts."
+  },
+  {
+    p: "¿Por qué el repositorio con caducidad recibe `DateTime Function() ahora` en vez de llamar a `DateTime.now()` dentro?",
+    opciones: ["Porque `DateTime.now()` no funciona en Flutter web", "Para que la prueba controle la hora y compruebe la caducidad sin esperar", "Porque así la caché ocupa menos espacio"],
+    correcta: 1,
+    explicacion: "Es inyección de dependencias aplicada al tiempo: en producción pasas `DateTime.now` y en la prueba una función que devuelve la hora que quieras."
+  },
+  {
+    p: "En stale-while-revalidate, la caché ya se emitió y la petición falla por conexión. ¿Qué debe hacer el stream?",
+    opciones: ["Terminar con el error de dio", "Terminar sin error: el usuario ya tiene datos útiles", "Emitir una lista vacía"],
+    correcta: 1,
+    explicacion: "Si ya mostraste la caché, un error haría que la interfaz la cambiara por un mensaje de fallo. Solo cuando no había caché el stream debe terminar con `SinConexion`."
+  },
+  {
+    p: "Tu cola de pendientes quita todos los cambios del disco al terminar el bucle. La red se corta en el tercero de cinco. ¿Qué pasa en el siguiente intento?",
+    opciones: ["Envía solo los dos que faltan", "Vuelve a enviar los cinco, y los dos primeros llegan duplicados", "No envía nada"],
+    correcta: 1,
+    explicacion: "Como nada se quitó del disco, la cola sigue completa. Quita cada cambio justo después de enviarlo, y usa una clave de idempotencia por si la respuesta se pierde."
+  },
+  {
+    p: "Simulas un error 500 en una prueba con `handler.resolve(Response(requestOptions: opciones, statusCode: 500))`. ¿Qué recibe el repositorio?",
+    opciones: ["Una `DioException` de tipo `badResponse`", "Una respuesta normal con `statusCode` 500, sin excepción", "Una `DioException` de tipo `connectionError`"],
+    correcta: 1,
+    explicacion: "La validación del código de estado ocurre al recibir la respuesta real; un interceptor que resuelve se la salta. Para simular un error, usa `handler.reject(DioException.badResponse(...))`."
+  }
+]} />
