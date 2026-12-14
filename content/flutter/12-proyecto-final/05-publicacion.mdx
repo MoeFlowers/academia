@@ -1,0 +1,626 @@
+---
+titulo: Publicar la academia
+resumen: La lista de verificación antes de publicar la academia en Flutter (rendimiento, accesibilidad, tema oscuro, textos, estados vacíos y versión), la versión web en una subcarpeta, el zip de Windows, cómo presentarla en un portafolio sin datos reales y cómo seguir mejorándola release a release.
+minutos: 30
+tarjetas:
+  - id: m12-medir-en-profile
+    frente: "¿En qué modo revisas el rendimiento de la academia antes de publicarla, y por qué no en debug?"
+    reverso: "En profile (`flutter run --profile`). Debug compila JIT con aserciones y va mucho más lento; release no deja conectar DevTools. Profile se parece a release y permite medir."
+  - id: m12-base-href-git-bash
+    frente: "En Git Bash, `flutter build web --base-href /academia/` falla con `C:/Program Files/Git/academia/`. ¿Por qué y cómo se arregla?"
+    reverso: "Git Bash convierte los argumentos que parecen rutas de Unix en rutas de Windows. Ejecútalo con `MSYS_NO_PATHCONV=1` delante, o desde PowerShell."
+  - id: m12-color-fijo-oscuro
+    frente: "Un texto con `Color(0xFF55524B)` (el `--ink-soft` claro de DESIGN.md) pasa la prueba de contraste en claro y falla en oscuro. ¿Cuál es el arreglo de raíz?"
+    reverso: "Leer el color del tema (`Theme.of(context).colorScheme.onSurfaceVariant`), que vale el token claro u oscuro según el modo, en vez de escribir el valor a mano."
+  - id: m12-changelog-commits
+    frente: "Con Conventional Commits, ¿qué tipos de commit entran en el changelog que lee un usuario?"
+    reverso: "`feat` (Nuevo), `fix` (Correcciones), `perf` (Rendimiento) y cualquiera con `!` o un pie `BREAKING CHANGE:` (Cambios incompatibles). `docs`, `test`, `chore`, `ci` o `refactor` no cambian nada que el usuario vea."
+  - id: m12-demo-sin-datos-reales
+    frente: "¿Por qué la demo pública de la academia no usa tu `data/progress.json`?"
+    reverso: "Porque tu progreso es un registro de tus hábitos (qué días estudiaste, qué fallas). La demo arranca con un entorno de datos ficticios, por ejemplo `--dart-define=ENTORNO=demo`."
+---
+
+La app funciona y tiene pruebas. Publicarla es otro trabajo: revisar lo que las pruebas no ven, construir para cada plataforma, ponerla donde alguien pueda abrirla y contar qué es sin enseñar datos de nadie. El módulo 11 te dio las herramientas (DevTools, versionado, `flutter build web`, `flutter build windows`, el CI); esta lección las convierte en un procedimiento para la academia, con tres piezas que sí se pueden comprobar: una auditoría de accesibilidad en los dos temas, el changelog generado desde los commits y la versión siguiente decidida por ellos.
+
+## Antes de publicar: la lista de la academia
+
+Una lista escrita evita publicar con prisa y descubrir el error en la demo. Esta es la de la academia, con cómo se comprueba cada punto:
+
+| Punto | Cómo se comprueba | Dónde lo viste |
+|---|---|---|
+| Rendimiento | `flutter run --profile -d windows` (o `-d chrome`), DevTools abierto en Performance. Desplaza la Ruta de arriba abajo, voltea veinte tarjetas, cambia de tema. Ningún fotograma por encima de 16 ms. | Módulo 11, lecciones 1 y 2 |
+| Animaciones | Cada una tiene propósito (DESIGN.md: trazo del árbol, volteo, números de avance). Si `MediaQuery.disableAnimationsOf(context)` es `true` (quien pide menos movimiento), pasan a cambios instantáneos; una prueba con `FakeAccessibilityFeatures(disableAnimations: true)` lo comprueba. | Módulo 9 |
+| Accesibilidad | Las pautas de etiqueta, tamaño de objetivo y contraste en una prueba por pantalla, en claro y en oscuro (ejercicio de abajo). Texto al 200 % sin desbordes. Navegación con Tab por la barra lateral en escritorio y web. | Módulo 9, lección 3 |
+| Tema oscuro | Recorre las seis pantallas en oscuro. Ningún color escrito a mano: todo sale del `ColorScheme` o de una extensión del tema. | Módulo 5, lección 2 |
+| Textos | Ni "Lorem", ni "TODO", ni un `null` impreso, ni restos en inglés si publicas solo en español. Los botones dicen qué hacen ("Exportar progreso", no "Aceptar"). | Módulo 5, lección 6 |
+| Vacíos y errores | Inicio la primera vez, Repaso sin tarjetas, Laboratorios sin criterios marcados, contenido que no carga, un archivo de importación inválido. Cada uno con un mensaje que dice qué hacer. | Módulo 6, lección 3 |
+| Versión | `version:` del `pubspec` subida, visible en Ajustes, una entrada nueva en el changelog y la etiqueta `v1.0.0` en git. | Módulo 11, lecciones 4 y 5 |
+
+<Nota tipo="clave">
+El rendimiento se mide en **profile**, nunca en debug. En debug la app compila JIT con todas las aserciones activas y una lista que va a 30 fps puede ir perfecta en release. Release, en cambio, no deja conectar DevTools. Profile está en medio: compilado como release, con las herramientas de medición.
+</Nota>
+
+### Accesibilidad en los dos temas
+
+El fallo más común de una app con tema oscuro no lo atrapa ninguna prueba de texto: un color escrito a mano que se veía bien en claro. En la academia es fácil de cometer, porque DESIGN.md da los valores exactos y la tentación es copiarlos: `Color(0xFF55524B)` es `--ink-soft` en claro, y sobre el papel oscuro (`#121519`) apenas se lee.
+
+Las pautas de `flutter_test` lo detectan si las corres en los dos modos. La de contraste no lee los colores de tus widgets: pinta la pantalla y mide los píxeles reales del texto y de su fondo, así que también atrapa una transparencia o un fondo heredado.
+
+```flutter ejercicio id="m12l5-auditoria" titulo="La sección de progreso, en claro y en oscuro"
+import 'package:flutter/material.dart';
+
+// Una versión reducida del temaAcademia de la lección 1.
+ThemeData temaAcademia(Brightness brillo) {
+  final oscuro = brillo == Brightness.dark;
+  final esquema = ColorScheme.fromSeed(seedColor: const Color(0xFF0A5FB4), brightness: brillo).copyWith(
+    primary: oscuro ? const Color(0xFF62B2F2) : const Color(0xFF0A5FB4),
+    surface: oscuro ? const Color(0xFF121519) : const Color(0xFFF5F2EA),
+    onSurface: oscuro ? const Color(0xFFECE8DF) : const Color(0xFF1D1C1A),
+    onSurfaceVariant: oscuro ? const Color(0xFFA9A398) : const Color(0xFF55524B),
+  );
+  return ThemeData(colorScheme: esquema);
+}
+
+// La prueba corre las pautas de etiqueta, tamaño y contraste en claro y en
+// oscuro. Hoy fallan dos cosas: el botón de importar no dice qué hace, y el
+// texto de ayuda solo se lee en claro. Arréglalas sin tocar temaAcademia.
+class SeccionProgreso extends StatelessWidget {
+  const SeccionProgreso({super.key, this.alExportar, this.alImportar});
+
+  final VoidCallback? alExportar;
+  final VoidCallback? alImportar;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Progreso', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 8),
+            const Text(
+              'Exporta tu avance para abrirlo en la versión web.',
+              style: TextStyle(color: Color(0xFF55524B)),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                FilledButton.icon(
+                  onPressed: alExportar ?? () {},
+                  icon: const Icon(Icons.download),
+                  label: const Text('Exportar'),
+                ),
+                const SizedBox(width: 8),
+                IconButton(onPressed: alImportar ?? () {}, icon: const Icon(Icons.upload)),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m12l5-auditoria"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Future<void> montar(WidgetTester tester, ThemeMode modo) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: temaAcademia(Brightness.light),
+      darkTheme: temaAcademia(Brightness.dark),
+      themeMode: modo,
+      home: const SeccionProgreso(),
+    ),
+  );
+}
+
+void main() {
+  for (final modo in [ThemeMode.light, ThemeMode.dark]) {
+    final nombre = modo == ThemeMode.light ? 'en claro' : 'en oscuro';
+
+    testWidgets('$nombre, todo lo que se toca tiene etiqueta', (tester) async {
+      final semantica = tester.ensureSemantics();
+      await montar(tester, modo);
+      await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+      semantica.dispose();
+    });
+
+    testWidgets('$nombre, los objetivos miden al menos 48 x 48', (tester) async {
+      final semantica = tester.ensureSemantics();
+      await montar(tester, modo);
+      await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+      semantica.dispose();
+    });
+
+    testWidgets('$nombre, el texto tiene contraste suficiente', (tester) async {
+      final semantica = tester.ensureSemantics();
+      await montar(tester, modo);
+      await expectLater(tester, meetsGuideline(textContrastGuideline));
+      semantica.dispose();
+    });
+  }
+
+  testWidgets('el botón de importar sigue llamando a alImportar', (tester) async {
+    var importado = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: temaAcademia(Brightness.light),
+        home: SeccionProgreso(alImportar: () => importado = true),
+      ),
+    );
+    await tester.tap(find.byIcon(Icons.upload));
+    expect(importado, isTrue);
+  });
+}
+```
+
+```flutter solucion para="m12l5-auditoria"
+import 'package:flutter/material.dart';
+
+ThemeData temaAcademia(Brightness brillo) {
+  final oscuro = brillo == Brightness.dark;
+  final esquema = ColorScheme.fromSeed(seedColor: const Color(0xFF0A5FB4), brightness: brillo).copyWith(
+    primary: oscuro ? const Color(0xFF62B2F2) : const Color(0xFF0A5FB4),
+    surface: oscuro ? const Color(0xFF121519) : const Color(0xFFF5F2EA),
+    onSurface: oscuro ? const Color(0xFFECE8DF) : const Color(0xFF1D1C1A),
+    onSurfaceVariant: oscuro ? const Color(0xFFA9A398) : const Color(0xFF55524B),
+  );
+  return ThemeData(colorScheme: esquema);
+}
+
+class SeccionProgreso extends StatelessWidget {
+  const SeccionProgreso({super.key, this.alExportar, this.alImportar});
+
+  final VoidCallback? alExportar;
+  final VoidCallback? alImportar;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text('Progreso', style: Theme.of(context).textTheme.titleLarge),
+            const SizedBox(height: 8),
+            Text(
+              'Exporta tu avance para abrirlo en la versión web.',
+              style: TextStyle(color: Theme.of(context).colorScheme.onSurfaceVariant),
+            ),
+            const SizedBox(height: 16),
+            Row(
+              children: [
+                FilledButton.icon(
+                  onPressed: alExportar ?? () {},
+                  icon: const Icon(Icons.download),
+                  label: const Text('Exportar'),
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  onPressed: alImportar ?? () {},
+                  tooltip: 'Importar progreso',
+                  icon: const Icon(Icons.upload),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+Con el color fijo, la prueba en oscuro falla con `Expected contrast ratio of at least 4.5 but found 2.35 for a font size of 14.0.` El arreglo no es buscar otro gris que sirva en los dos modos: es que el widget pida el **rol** (`onSurfaceVariant`) y el tema decida el valor. Así, si mañana ajustas `--ink-soft` en DESIGN.md, cambias una línea del tema y no cuarenta widgets.
+
+## La versión y el changelog, desde los commits
+
+En el módulo 11 subiste la versión a mano eligiendo la parte (mayor, menor, parche). Si tus commits siguen Conventional Commits (`feat:`, `fix:`, `feat(repaso)!:`), esa decisión y el texto del changelog ya están escritos en el historial: solo hay que leerlos. Es lo que hacen herramientas como release-please o semantic-release; aquí escribes la parte que importa para entenderlas.
+
+La forma de un commit convencional es `tipo(ámbito)!: descripción`, con el ámbito y el `!` opcionales. El `!`, o un pie `BREAKING CHANGE:` en el cuerpo, marca un cambio incompatible. Para un usuario de la academia, solo algunos tipos importan:
+
+| Tipo | Sección del changelog | Versión |
+|---|---|---|
+| Con `!` o `BREAKING CHANGE:` | Cambios incompatibles | Sube la mayor |
+| `feat` | Nuevo | Sube la menor |
+| `fix` | Correcciones | Sube el parche |
+| `perf` | Rendimiento | Sube el parche |
+| `docs`, `test`, `chore`, `ci`, `refactor`, `style`, `build` | No aparece | No cambia nada |
+
+En la academia, un cambio incompatible es cualquier cosa que rompa a quien ya la usa. El ejemplo claro es el formato del progreso: si el JSON exportado deja de ser el `version: 1` que entiende la web, eso es un `!`.
+
+```flutter ejercicio id="m12l5-changelog" titulo="El changelog desde los commits"
+// generarChangelog(version, fecha, commits) devuelve el texto de una entrada
+// del CHANGELOG.md. Cada commit es el mensaje completo (puede tener cuerpo
+// después de una línea en blanco). Reglas:
+// - Encabezado: '## <version> (<fecha>)'.
+// - Secciones en este orden, solo si tienen algo:
+//   '### Cambios incompatibles' (con ! o un pie 'BREAKING CHANGE:'),
+//   '### Nuevo' (feat), '### Correcciones' (fix), '### Rendimiento' (perf).
+//   Un commit incompatible va solo en la primera, no también en la suya.
+// - Cada línea: '- descripción' o, con ámbito, '- **ámbito:** descripción'.
+// - Se ignoran los otros tipos y los mensajes que no siguen el formato.
+// - Sin nada que mostrar: el encabezado y 'Sin cambios visibles para el usuario.'
+// - Una línea en blanco entre el encabezado y cada sección. Sin salto final.
+// Ahora solo copia los mensajes.
+String generarChangelog(String version, String fecha, List<String> commits) {
+  return ['## $version ($fecha)', '', for (final c in commits) '- $c'].join('\n');
+}
+```
+
+```dart prueba para="m12l5-changelog"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  test('agrupa feat y fix en sus secciones', () {
+    final texto = generarChangelog('1.1.0', '2027-02-01', [
+      'feat: exportar el progreso al portapapeles',
+      'fix: la racha contaba dos veces el mismo día',
+    ]);
+    expect(
+      texto,
+      '## 1.1.0 (2027-02-01)\n'
+      '\n'
+      '### Nuevo\n'
+      '- exportar el progreso al portapapeles\n'
+      '\n'
+      '### Correcciones\n'
+      '- la racha contaba dos veces el mismo día',
+    );
+  });
+
+  test('muestra el ámbito en negrita', () {
+    final texto = generarChangelog('1.2.0', '2027-03-01', ['feat(repaso): voltear con la barra espaciadora']);
+    expect(texto, '## 1.2.0 (2027-03-01)\n\n### Nuevo\n- **repaso:** voltear con la barra espaciadora');
+  });
+
+  test('un ! o un pie BREAKING CHANGE va solo en Cambios incompatibles', () {
+    final texto = generarChangelog('2.0.0', '2027-04-01', [
+      'feat(progreso)!: nuevo formato de exportación',
+      'fix: importar acepta el formato anterior\n\nBREAKING CHANGE: los archivos de la 1.x se convierten al abrirlos',
+      'perf(ruta): el árbol se dibuja una sola vez',
+    ]);
+    expect(
+      texto,
+      '## 2.0.0 (2027-04-01)\n'
+      '\n'
+      '### Cambios incompatibles\n'
+      '- **progreso:** nuevo formato de exportación\n'
+      '- importar acepta el formato anterior\n'
+      '\n'
+      '### Rendimiento\n'
+      '- **ruta:** el árbol se dibuja una sola vez',
+    );
+  });
+
+  test('ignora docs, test, chore y los mensajes que no siguen el formato', () {
+    final texto = generarChangelog('1.1.1', '2027-02-10', [
+      'docs: README con capturas',
+      'test(repaso): casos de la web',
+      'chore: actualiza dependencias',
+      "Merge branch 'feat/exportar'",
+      'arreglos varios',
+      'fix(ajustes): el selector de tema no marcaba Sistema',
+    ]);
+    expect(texto, '## 1.1.1 (2027-02-10)\n\n### Correcciones\n- **ajustes:** el selector de tema no marcaba Sistema');
+  });
+
+  test('sin cambios visibles lo dice', () {
+    final texto = generarChangelog('1.1.2', '2027-02-11', ['ci: cache de pub', 'refactor: separa la fuente local']);
+    expect(texto, '## 1.1.2 (2027-02-11)\n\nSin cambios visibles para el usuario.');
+  });
+}
+```
+
+```flutter solucion para="m12l5-changelog"
+final _formato = RegExp(r'^(\w+)(?:\(([^)]+)\))?(!)?: (.+)$');
+
+const _secciones = {
+  'feat': '### Nuevo',
+  'fix': '### Correcciones',
+  'perf': '### Rendimiento',
+};
+
+String generarChangelog(String version, String fecha, List<String> commits) {
+  final incompatibles = <String>[];
+  final porTipo = {for (final tipo in _secciones.keys) tipo: <String>[]};
+
+  for (final mensaje in commits) {
+    final [titulo, ...cuerpo] = mensaje.split('\n');
+    final partes = _formato.firstMatch(titulo);
+    if (partes == null) continue;
+    final [tipo, ambito, exclamacion, descripcion] = [for (var i = 1; i <= 4; i++) partes[i]];
+    final linea = ambito == null ? '- $descripcion' : '- **$ambito:** $descripcion';
+    final rompe = exclamacion != null || cuerpo.any((l) => l.startsWith('BREAKING CHANGE:'));
+    if (rompe) {
+      incompatibles.add(linea);
+    } else if (porTipo[tipo] case final lista?) {
+      lista.add(linea);
+    }
+  }
+
+  final bloques = [
+    if (incompatibles.isNotEmpty) ['### Cambios incompatibles', ...incompatibles].join('\n'),
+    for (final MapEntry(key: tipo, value: titulo) in _secciones.entries)
+      if (porTipo[tipo]!.isNotEmpty) [titulo, ...porTipo[tipo]!].join('\n'),
+  ];
+  if (bloques.isEmpty) bloques.add('Sin cambios visibles para el usuario.');
+  return ['## $version ($fecha)', ...bloques].join('\n\n');
+}
+```
+
+La lista de commits sale de `git log v1.0.0..HEAD --format=%B%x00` (los mensajes completos desde la última etiqueta, separados por un carácter nulo para no confundir el cuerpo de un commit con el siguiente). Un script en `tool/changelog.dart` que lee esa salida, llama a `generarChangelog` y antepone el resultado a `CHANGELOG.md` es todo lo que necesitas; el CI puede comprobar que la entrada de la versión del `pubspec` existe antes de construir.
+
+Con los mismos commits se decide la versión siguiente. La regla es la de la tabla: gana el cambio más grande.
+
+```flutter ejercicio id="m12l5-version" titulo="La versión siguiente, decidida por los commits"
+/// La forma de un commit convencional. Ya está resuelta: úsala.
+({String tipo, bool incompatible})? leerCommit(String mensaje) {
+  final [titulo, ...cuerpo] = mensaje.split('\n');
+  final partes = RegExp(r'^(\w+)(?:\([^)]+\))?(!)?: .+$').firstMatch(titulo);
+  if (partes == null) return null;
+  return (
+    tipo: partes[1]!,
+    incompatible: partes[2] != null || cuerpo.any((l) => l.startsWith('BREAKING CHANGE:')),
+  );
+}
+
+// siguienteVersion('1.4.2+17', commits) devuelve la versión del pubspec que
+// toca publicar, con el build siempre +1:
+// - algún commit incompatible: sube la mayor  -> '2.0.0+18'
+// - si no, algún feat: sube la menor          -> '1.5.0+18'
+// - si no, algún fix o perf: sube el parche   -> '1.4.3+18'
+// - si no hay nada de eso: null (no hay nada que publicar).
+// Ahora siempre sube el parche.
+String? siguienteVersion(String actual, List<String> commits) {
+  final [nombre, build] = actual.split('+');
+  final [mayor, menor, parche] = nombre.split('.').map(int.parse).toList();
+  return '$mayor.$menor.${parche + 1}+${int.parse(build) + 1}';
+}
+```
+
+```dart prueba para="m12l5-version"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  test('una corrección sube el parche y el build', () {
+    expect(siguienteVersion('1.4.2+17', ['fix: la racha contaba dos veces']), '1.4.3+18');
+  });
+
+  test('una mejora de rendimiento también sube el parche', () {
+    expect(siguienteVersion('1.4.2+17', ['perf(ruta): menos reconstrucciones']), '1.4.3+18');
+  });
+
+  test('una función nueva sube la menor y pone el parche a cero', () {
+    expect(siguienteVersion('1.4.2+17', ['fix: un detalle', 'feat(repaso): atajos de teclado']), '1.5.0+18');
+  });
+
+  test('un cambio incompatible sube la mayor y pone las otras a cero', () {
+    expect(siguienteVersion('1.4.2+17', ['feat: algo nuevo', 'feat(progreso)!: nuevo formato']), '2.0.0+18');
+  });
+
+  test('un pie BREAKING CHANGE cuenta como incompatible', () {
+    expect(
+      siguienteVersion('1.4.2+17', ['fix: importar\n\nBREAKING CHANGE: cambia el formato']),
+      '2.0.0+18',
+    );
+  });
+
+  test('desde 0.9.0, un cambio incompatible da la 1.0.0', () {
+    expect(siguienteVersion('0.9.0+40', ['feat!: primera versión estable']), '1.0.0+41');
+  });
+
+  test('sin commits que el usuario note no hay versión nueva', () {
+    expect(siguienteVersion('1.4.2+17', ['docs: README', 'test: más casos', 'mensaje sin formato']), isNull);
+  });
+}
+```
+
+```flutter solucion para="m12l5-version"
+({String tipo, bool incompatible})? leerCommit(String mensaje) {
+  final [titulo, ...cuerpo] = mensaje.split('\n');
+  final partes = RegExp(r'^(\w+)(?:\([^)]+\))?(!)?: .+$').firstMatch(titulo);
+  if (partes == null) return null;
+  return (
+    tipo: partes[1]!,
+    incompatible: partes[2] != null || cuerpo.any((l) => l.startsWith('BREAKING CHANGE:')),
+  );
+}
+
+String? siguienteVersion(String actual, List<String> commits) {
+  final [nombre, build] = actual.split('+');
+  final [mayor, menor, parche] = nombre.split('.').map(int.parse).toList();
+  final leidos = commits.map(leerCommit).nonNulls.toList();
+  final siguienteBuild = int.parse(build) + 1;
+
+  if (leidos.any((c) => c.incompatible)) return '${mayor + 1}.0.0+$siguienteBuild';
+  if (leidos.any((c) => c.tipo == 'feat')) return '$mayor.${menor + 1}.0+$siguienteBuild';
+  if (leidos.any((c) => c.tipo == 'fix' || c.tipo == 'perf')) return '$mayor.$menor.${parche + 1}+$siguienteBuild';
+  return null;
+}
+```
+
+El orden de los `if` es la regla: se pregunta primero por lo más grande. Si preguntaras primero por `fix`, un release con una corrección y un cambio incompatible saldría como parche y quien actualice perdería su progreso sin aviso.
+
+## Publicar la versión web
+
+La forma más fácil de que alguien vea la academia es un enlace. La versión web cabe en cualquier hosting estático (módulo 11, lección 6). Para GitHub Pages en un repositorio llamado `academia`, la app vive en `/academia/`:
+
+```bash
+flutter build web --release --base-href /academia/ --no-web-resources-cdn
+```
+
+`--no-web-resources-cdn` sirve CanvasKit desde tu propio sitio en vez de descargarlo de una CDN de Google (la opción viene activa por defecto). Para una app de estudio que debe abrir sin depender de terceros, como pide el diseño del campus, es lo coherente. La carpeta `build/web` queda en unos 40 MB, casi todo motores de render en `canvaskit/`; el navegador solo descarga el que usa.
+
+Si trabajas en Git Bash, el primer intento puede fallar así:
+
+```text
+Received a --base-href value of "C:/Program Files/Git/academia/"
+--base-href should start and end with /
+```
+
+Git Bash convierte los argumentos que parecen rutas de Unix (`/academia/`) en rutas de Windows antes de pasarlos al programa. Ejecútalo con `MSYS_NO_PATHCONV=1 flutter build web ...` o desde PowerShell. El valor también debe empezar y terminar con `/`: con `--base-href academia` el mensaje es el mismo, con tu valor tal cual.
+
+### Probarla antes de subirla
+
+Con `--base-href /academia/`, servir `build/web` en la raíz no funciona: el navegador pedirá `/academia/main.dart.js`. Reproduce la estructura del hosting: copia `build/web` a una carpeta `academia` dentro de otra y sirve la de afuera. Con Python, por ejemplo:
+
+```bash
+mkdir -p ../publicar
+cp -r build/web ../publicar/academia
+cd ../publicar
+python -m http.server 8080 --bind 127.0.0.1
+# abre http://127.0.0.1:8080/academia/
+```
+
+Si `/academia/` carga pero una recarga en `/academia/ruta` da 404, estás usando URLs sin `#` (`usePathUrlStrategy`) y el servidor no tiene una regla que devuelva `index.html` en cualquier ruta. En GitHub Pages, que no permite esa regla, quédate con la estrategia por defecto (`/academia/#/ruta`): el fragmento no llega al servidor y siempre se sirve `index.html`.
+
+### Publicarla desde el CI
+
+Un workflow que construye en cada push a `main` y publica en Pages. Necesita activar Pages con origen "GitHub Actions" en los ajustes del repositorio:
+
+```yaml
+# .github/workflows/web.yml (ejemplo; no se ejecuta en el campus)
+# Fija la versión vigente de cada acción al crearlo.
+name: Publicar web
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+    steps:
+      - uses: actions/checkout@v6
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: 3.44.4
+      - run: flutter test
+      - run: flutter build web --release --base-href /${{ github.event.repository.name }}/ --no-web-resources-cdn
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/web
+      - uses: actions/deploy-pages@v4
+```
+
+El `flutter test` antes del build no es decoración: si las pruebas fallan, la demo pública se queda en la última versión buena.
+
+## La versión de escritorio para Windows
+
+```bash
+flutter build windows --release
+```
+
+Lo que se distribuye es la carpeta `build\windows\x64\runner\Release\` entera (el `.exe` solo no arranca, módulo 11). Para una demo de portafolio, un zip con nombre y versión basta:
+
+```powershell
+Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath academia-1.0.0-windows.zip
+```
+
+Tres detalles antes de subirlo:
+
+- **El nombre de la ventana** es el nombre del proyecto (`ruta_flutter`): lo fija `window.Create(L"ruta_flutter", ...)` en `windows/runner/main.cpp`. Cámbialo por "Academia".
+- **La versión del archivo** sale del `version:` del `pubspec`: la plantilla de `windows/runner/Runner.rc` la toma de `FLUTTER_VERSION`. En el mismo archivo están `CompanyName` y `ProductName`, que conviene cambiar también.
+- **Dónde guarda el progreso.** shared_preferences en Windows escribe un `shared_preferences.json` en la carpeta de soporte de la app (`%APPDATA%\<CompanyName>\<ProductName>\`). Para probar la importación como lo haría alguien que la descarga por primera vez, borra ese archivo y abre la app: tiene que arrancar en el estado vacío, no fallar.
+
+## Mostrarla en un portafolio
+
+Quien revisa un portafolio dedica uno o dos minutos a cada proyecto. En ese tiempo tiene que ver qué es, que funciona y cómo está hecho.
+
+**Datos de muestra, nunca los tuyos.** Tu `data/progress.json` dice qué días estudiaste y qué tarjetas fallas: es un registro de hábitos, y no tiene por qué estar en una demo. Agrega un entorno `demo` al `configurarDependencias` del lab 7 con un progreso ficticio verosímil (unos módulos completos, una racha de 6 días, tarjetas pendientes) y construye la demo con `--dart-define=ENTORNO=demo`. Lo mismo para cualquier nombre que aparezca en la interfaz: "Estudiante", no el tuyo.
+
+**Capturas.** Cuatro bastan: Inicio a 1440 px en claro, Repaso con una tarjeta volteada a 390 px en oscuro, la Ruta a 1440 px en oscuro y Ajustes a 390 px en claro. Sácalas de la app real: los PNG de tus goldens usan la fuente Ahem y muestran bloques en vez de letras. Para los 390 px, la vista de dispositivo de las herramientas del navegador sobre la versión web.
+
+**Un video corto.** De 30 a 60 segundos, sin cortes largos: abrir la app, completar una lección y ver subir la racha, voltear y calificar dos tarjetas, cambiar a oscuro, achicar la ventana hasta el diseño de teléfono. En Windows, la Xbox Game Bar (Win + Alt + R) graba la ventana de una app.
+
+**El README.** Es la portada del repositorio:
+
+```markdown
+# Academia en Flutter
+
+App de estudio con ruta de módulos, repaso espaciado (SM-2) y racha diaria.
+Port en Flutter de una academia web hecha en React, compatible con su
+formato de progreso.
+
+[Demo web](https://<usuario>.github.io/academia/) · [Descargar para Windows](enlace al release)
+
+![Inicio en escritorio](docs/capturas/inicio-1440-claro.png)
+
+## Qué hace
+- Inicio con racha y siguiente lección; Ruta; Lección; Repaso con SM-2;
+  Laboratorios con criterios; Ajustes con tema e importar/exportar.
+
+## Cómo está hecha
+- Capas por feature (domain, data, presentation), get_it como raíz de composición.
+- Estado con Cubit; go_router con shell adaptable (barra abajo o riel).
+- SM-2, racha y currículo portados de TypeScript con sus mismos casos de prueba.
+
+## Pruebas
+- `flutter test --coverage`: unitarias, bloc_test, widgets con MockCubit,
+  golden de la tarjeta de módulo y flujos completos. Cobertura por capa en el CI.
+
+## Ejecutarla
+flutter run -d windows   # o -d chrome
+flutter run -d chrome --dart-define=ENTORNO=demo
+
+## Decisiones
+Enlaces a docs/adr/: por qué Cubit, por qué el JSON de progreso conserva
+las claves en inglés, por qué la estrategia de URL con #.
+```
+
+<Nota tipo="dato">
+La sección de decisiones es la que más dice de ti. Cualquiera puede listar paquetes; explicar por qué el formato de progreso conserva las claves de la versión web, o por qué la regla de SM-2 se prueba en el dominio y no en la pantalla, muestra criterio. Un ADR por decisión, de diez líneas, en `docs/adr/`.
+</Nota>
+
+## Cómo seguir mejorándola
+
+Publicar la 1.0.0 no la termina. Lo que hace que un proyecto de portafolio parezca vivo es un historial de releases pequeños con su changelog:
+
+- **Úsala tú.** Estudia con ella una semana y anota cada fricción como un issue con su etiqueta (`bug`, `mejora`, `accesibilidad`). Los mejores issues salen del uso diario, no de una lista inventada.
+- **Sincronizar con el runner.** El campus guarda el progreso en `data/progress.json` mediante `GET` y `PUT /api/progress` (mira `connect` en `store.ts`: si hay cambios locales que el runner no recibió, ganan). Con dio y el repositorio del lab 8, la app Flutter puede hacer lo mismo y las dos versiones compartirían el progreso sin exportar a mano.
+- **El contenido real.** Un script en `tool/` que lee `content/` y genera el JSON que consume la app, para que cada lección nueva del campus aparezca en Flutter sin copiarla.
+- **Recordatorios de repaso** con notificaciones locales en escritorio y móvil (un paquete de pub que el campus no tiene instalado).
+- **Mantenimiento.** `flutter pub outdated` cada mes, una actualización de Flutter cuando salga un estable nuevo y el CI en verde como condición para todo lo demás.
+
+Cada una de estas es una rama `feat/...`, un PR con sus pruebas y una línea en el changelog que generaste arriba.
+
+<Quiz preguntas={[
+  {
+    p: "Quieres comprobar que la Ruta se desplaza sin saltos antes de publicar. ¿Cómo?",
+    opciones: ["`flutter run` normal y mirar si se ve fluida", "`flutter run --profile` con DevTools en Performance, buscando fotogramas de más de 16 ms", "`flutter build web --release` y abrir el `index.html` con doble clic"],
+    correcta: 1,
+    explicacion: "Debug es mucho más lento que release y engaña; release no permite DevTools. Profile mide algo parecido a lo que verá el usuario."
+  },
+  {
+    p: "Publicas en `https://usuario.github.io/academia/` sin `--base-href`. ¿Qué pasa?",
+    opciones: ["Funciona igual, Flutter detecta la subcarpeta", "Pantalla en blanco: el navegador pide `/main.dart.js` en la raíz del dominio y recibe 404", "Solo fallan las rutas profundas como `/academia/ruta`"],
+    correcta: 1,
+    explicacion: "Sin `--base-href`, la etiqueta `<base>` vale `/` y los archivos se buscan en la raíz. En esta lección, `/main.dart.js` dio 404 al servir la build en `/academia/`."
+  },
+  {
+    p: "Tus commits desde la 1.4.2 son `fix: racha`, `docs: README` y `feat(progreso)!: nuevo formato`. ¿Qué versión publicas?",
+    opciones: ["1.4.3", "1.5.0", "2.0.0"],
+    correcta: 2,
+    explicacion: "Gana el cambio más grande: el `!` marca un cambio incompatible y sube la mayor, con menor y parche a cero."
+  },
+  {
+    p: "¿Qué progreso muestra la demo pública de la academia?",
+    opciones: ["Tu `data/progress.json`, para que se vea real", "Ninguno: la demo arranca siempre vacía", "Un progreso ficticio de un entorno `demo`, construido con `--dart-define=ENTORNO=demo`"],
+    correcta: 2,
+    explicacion: "Una demo vacía no enseña la racha ni el repaso; la tuya expone tus hábitos de estudio. Un entorno de muestra resuelve las dos cosas."
+  }
+]} />
