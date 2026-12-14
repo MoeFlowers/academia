@@ -1,0 +1,648 @@
+---
+titulo: Internacionalización con flutter_localizations e intl
+resumen: Cómo decide Flutter el idioma de la app, qué aportan flutter_localizations y los archivos ARB con flutter gen-l10n, y cómo formatear fechas, precios, números compactos y plurales con intl según el locale.
+minutos: 30
+tarjetas:
+  - id: m5-delegados-material
+    frente: "Tu app declara `supportedLocales: [Locale('es')]` y nada más. ¿Qué falta para que los widgets de Material funcionen en español?"
+    reverso: "`localizationsDelegates: GlobalMaterialLocalizations.delegates` (de `flutter_localizations`). Sin un delegado de Material para `es`, Flutter avisa y los widgets que usan `MaterialLocalizations` fallan con \"No MaterialLocalizations found\"."
+  - id: m5-resolucion-locale
+    frente: "El dispositivo está en francés y tu app soporta `es` y `en_US`, en ese orden. ¿En qué idioma se muestra?"
+    reverso: "En `es`: si ningún locale soportado coincide, `MaterialApp` usa el primero de `supportedLocales`. Por eso el idioma principal va primero."
+  - id: m5-intl-locale-explicito
+    frente: "¿`DateFormat.yMMMMd()` usa el locale del `MaterialApp`?"
+    reverso: "No. intl no sabe nada del árbol de widgets: sin argumento usa `Intl.defaultLocale` (por defecto, `en_US`). Pásale el locale: `DateFormat.yMMMMd(Localizations.localeOf(context).toString())`."
+  - id: m5-initialize-date
+    frente: "¿Cuándo necesitas `initializeDateFormatting()`?"
+    reverso: "Cuando formateas fechas con `DateFormat` en un locale distinto de `en_US` fuera de una app con `GlobalMaterialLocalizations` cargado (en `main` antes de `runApp`, en una prueba sin widgets, en un script). Sin eso, `DateFormat` lanza `LocaleDataException`."
+  - id: m5-nbsp-intl
+    frente: "Tu prueba espera `'1.234,50 €'` y `NumberFormat` devuelve algo que se ve igual, pero falla. ¿Por qué?"
+    reverso: "intl separa el número y el símbolo con un espacio que no se parte (U+00A0), no con un espacio normal. Escríbelo en la prueba como `'1.234,50\\u00A0€'`."
+  - id: m5-intl-plural
+    frente: "¿Por qué usar `Intl.plural` en vez de `n == 1 ? 'lección' : 'lecciones'`?"
+    reverso: "Porque cada idioma tiene sus propias categorías de plural (`zero`, `one`, `two`, `few`, `many`, `other`) y reglas para elegirlas. En español, por ejemplo, un millón cae en `many` (\"1.000.000 de lecciones\"). `Intl.plural` aplica las reglas del locale."
+---
+
+Esta academia está en español, pero el proyecto que la sigue podría tener usuarios en otros países desde el primer día. Internacionalizar es más que traducir textos: el mismo dato se escribe distinto según el lugar. La fecha `2027-03-05` es "5 de marzo de 2027" en español y "March 5, 2027" en inglés de EE. UU.; mil doscientos euros son "1.234,50 €" en España y "€1,234.50" en EE. UU.; y "1 lección, 2 lecciones" sigue reglas que cambian de un idioma a otro. En esta lección configuras el idioma de la app con `flutter_localizations`, ves cómo se organizan las traducciones con archivos ARB y formateas datos con `intl`.
+
+## El locale: qué idioma usa la app
+
+Un `Locale` es un código de idioma y, opcionalmente, de región: `Locale('es')`, `Locale('es', 'VE')`, `Locale('en', 'US')`. `MaterialApp` decide cuál usar con tres parámetros:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+
+MaterialApp(
+  supportedLocales: const [Locale('es'), Locale('en', 'US')],
+  localizationsDelegates: GlobalMaterialLocalizations.delegates,
+  // locale: const Locale('en', 'US'), // opcional: fuerza un idioma
+  home: const Portada(),
+)
+```
+
+- `supportedLocales`: los idiomas que tu app sabe mostrar.
+- `locale`: si lo pones, la app usa ese idioma y no el del dispositivo. Es lo que usarás para un selector de idioma en Ajustes.
+- `localizationsDelegates`: quién aporta los textos de cada idioma.
+
+Sin `locale`, Flutter compara la lista de idiomas del dispositivo con `supportedLocales` y elige la mejor coincidencia: idioma y región exactos, luego solo el idioma (un dispositivo en `en_GB` recibe `en_US`). Si nada coincide, usa el **primero** de `supportedLocales`. Por eso tu idioma principal va primero: con `[Locale('es'), Locale('en', 'US')]`, un dispositivo en francés ve la app en español.
+
+Dentro de cualquier widget, `Localizations.localeOf(context)` te dice qué locale ganó. Es un widget heredado más, como `Theme.of`: el widget se reconstruye si el idioma cambia.
+
+### flutter_localizations: los textos de Material
+
+Los widgets de Material tienen sus propios textos: "Atrás" en el botón de volver, los nombres de los meses del selector de fecha, "Pegar" en el menú de un campo de texto. Esos textos los aporta un `MaterialLocalizations`. Sin configurar nada, `MaterialApp` solo trae los de inglés de EE. UU.
+
+El paquete `flutter_localizations` (viene con el SDK) trae las traducciones de esos textos para unos 80 idiomas. Se agrega al `pubspec.yaml` así:
+
+```yaml
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  intl: any
+```
+
+`GlobalMaterialLocalizations.delegates` es una lista con tres delegados: Material, Cupertino y los de Widgets (dirección del texto, entre otros). Si declaras `es` en `supportedLocales` y olvidas los delegados, Flutter te avisa en cuanto arranca:
+
+```
+Warning: This application's locale, es, is not supported by all of its localization delegates.
+
+• A MaterialLocalizations delegate that supports the es locale was not found.
+• A CupertinoLocalizations delegate that supports the es locale was not found.
+```
+
+Y cualquier widget que necesite esos textos falla con `No MaterialLocalizations found.`. Es un error que no ves si pruebas la app solo en un dispositivo en inglés.
+
+## Tus textos: archivos ARB y flutter gen-l10n
+
+Para los textos propios de tu app, Flutter usa archivos ARB (JSON con un formato convenido) y un generador que los convierte en una clase Dart. Esta parte genera código y no se puede ejecutar en el campus; la ves aquí y la usarás en el laboratorio, en tu proyecto.
+
+Un archivo por idioma, en `lib/l10n/`:
+
+```json
+{
+  "@@locale": "es",
+  "titulo": "Academia",
+  "saludo": "Hola, {nombre}",
+  "@saludo": {
+    "description": "Saludo de la portada",
+    "placeholders": {
+      "nombre": { "type": "String" }
+    }
+  },
+  "pendientes": "{n, plural, =0{Nada pendiente} =1{1 lección pendiente} other{{n} lecciones pendientes}}",
+  "@pendientes": {
+    "placeholders": {
+      "n": { "type": "int" }
+    }
+  }
+}
+```
+
+`app_en.arb` tiene las mismas claves con los textos en inglés. Las entradas `@clave` son metadatos: la descripción para quien traduce y el tipo de cada parámetro. Los plurales usan la sintaxis ICU (`{n, plural, ...}`), la misma que verás abajo con `Intl.plural`.
+
+Un `l10n.yaml` en la raíz del proyecto le dice al generador dónde están y cuál es la plantilla (por defecto, `app_en.arb`; aquí el español):
+
+```yaml
+arb-dir: lib/l10n
+template-arb-file: app_es.arb
+output-localization-file: app_localizations.dart
+preferred-supported-locales: [es]
+```
+
+La última línea importa más de lo que parece. El generador ordena `supportedLocales` alfabéticamente (`en`, `es`), y ya viste que, si el idioma del dispositivo no coincide con ninguno, la app usa el primero. Sin `preferred-supported-locales`, un usuario con el teléfono en francés vería tu app en inglés.
+
+Y en el `pubspec.yaml`, dentro de la sección `flutter:`, `generate: true`. Con eso, `flutter gen-l10n` genera `lib/l10n/app_localizations.dart`: una clase abstracta `AppLocalizations` con un getter o un método por clave, una subclase por idioma y su delegado. Se usa así:
+
+```dart
+import 'l10n/app_localizations.dart';
+
+MaterialApp(
+  localizationsDelegates: AppLocalizations.localizationsDelegates,
+  supportedLocales: AppLocalizations.supportedLocales,
+  home: const Portada(),
+);
+
+// dentro de un build:
+final t = AppLocalizations.of(context)!;
+Text(t.saludo('Ana'));
+Text(t.pendientes(3));
+```
+
+`AppLocalizations.localizationsDelegates` ya incluye los tres delegados globales, y `supportedLocales` sale de los ARB que existan. El `!` está porque, por defecto, `of` devuelve un valor nulable (la opción `nullable-getter: false` del `l10n.yaml` lo quita).
+
+<Nota tipo="cuidado">
+Muchos tutoriales importan `package:flutter_gen/gen_l10n/app_localizations.dart`. Ese "paquete sintético" se eliminó: en Flutter 3.44, poner `synthetic-package: true` en el `l10n.yaml` hace que la herramienta se detenga con un error. El archivo generado vive en tu código (por defecto, en la misma carpeta que los ARB) y se importa como cualquier otro.
+</Nota>
+
+### Lo que genera gen-l10n, escrito a mano
+
+Por dentro, la clase generada es un `LocalizationsDelegate` que, para cada locale, carga un objeto con los textos de ese idioma; `of(context)` lo busca con `Localizations.of`. Escribirlo una vez a mano te enseña qué hay detrás de `AppLocalizations.of(context)` y por qué falla cuando el delegado no está en la lista.
+
+```flutter ejercicio id="m5l6-delegado" titulo="Un delegado de traducciones"
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+
+// Así es, en pequeño, lo que genera flutter gen-l10n.
+// Falta el inglés:
+// 1. Escribe TextosEn: "Academy", "Hello, <nombre>" y los pendientes
+//    "Nothing pending", "1 pending lesson", "<n> pending lessons".
+// 2. Haz que el delegado acepte "en" y cargue TextosEn para ese idioma.
+abstract class Textos {
+  static Textos of(BuildContext context) => Localizations.of<Textos>(context, Textos)!;
+
+  static const LocalizationsDelegate<Textos> delegate = _TextosDelegate();
+  static const supportedLocales = [Locale('es'), Locale('en')];
+
+  String get titulo;
+  String saludo(String nombre);
+  String pendientes(int n);
+}
+
+class TextosEs extends Textos {
+  @override
+  String get titulo => 'Academia';
+
+  @override
+  String saludo(String nombre) => 'Hola, $nombre';
+
+  @override
+  String pendientes(int n) => Intl.plural(
+    n,
+    zero: 'Nada pendiente',
+    one: '1 lección pendiente',
+    other: '$n lecciones pendientes',
+    locale: 'es',
+  );
+}
+
+class _TextosDelegate extends LocalizationsDelegate<Textos> {
+  const _TextosDelegate();
+
+  @override
+  bool isSupported(Locale locale) => locale.languageCode == 'es';
+
+  @override
+  Future<Textos> load(Locale locale) => SynchronousFuture(TextosEs());
+
+  @override
+  bool shouldReload(_TextosDelegate old) => false;
+}
+
+class Portada extends StatelessWidget {
+  const Portada({super.key, required this.pendientes});
+
+  final int pendientes;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Textos.of(context);
+    return Column(
+      children: [
+        Text(t.titulo),
+        Text(t.saludo('Ana')),
+        Text(t.pendientes(pendientes)),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m5l6-delegado"
+import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget app(Locale locale, int pendientes) => MaterialApp(
+  locale: locale,
+  supportedLocales: Textos.supportedLocales,
+  localizationsDelegates: const [Textos.delegate, ...GlobalMaterialLocalizations.delegates],
+  home: Scaffold(body: Portada(pendientes: pendientes)),
+);
+
+void main() {
+  testWidgets('en español usa TextosEs', (tester) async {
+    await tester.pumpWidget(app(const Locale('es'), 1));
+    expect(find.text('Academia'), findsOneWidget);
+    expect(find.text('Hola, Ana'), findsOneWidget);
+    expect(find.text('1 lección pendiente'), findsOneWidget);
+  });
+
+  testWidgets('en inglés usa los textos en inglés', (tester) async {
+    await tester.pumpWidget(app(const Locale('en'), 3));
+    expect(find.text('Academy'), findsOneWidget);
+    expect(find.text('Hello, Ana'), findsOneWidget);
+    expect(find.text('3 pending lessons'), findsOneWidget);
+  });
+
+  testWidgets('los plurales en inglés', (tester) async {
+    await tester.pumpWidget(app(const Locale('en'), 1));
+    expect(find.text('1 pending lesson'), findsOneWidget);
+
+    await tester.pumpWidget(app(const Locale('en'), 0));
+    expect(find.text('Nothing pending'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m5l6-delegado"
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+
+abstract class Textos {
+  static Textos of(BuildContext context) => Localizations.of<Textos>(context, Textos)!;
+
+  static const LocalizationsDelegate<Textos> delegate = _TextosDelegate();
+  static const supportedLocales = [Locale('es'), Locale('en')];
+
+  String get titulo;
+  String saludo(String nombre);
+  String pendientes(int n);
+}
+
+class TextosEs extends Textos {
+  @override
+  String get titulo => 'Academia';
+
+  @override
+  String saludo(String nombre) => 'Hola, $nombre';
+
+  @override
+  String pendientes(int n) => Intl.plural(
+    n,
+    zero: 'Nada pendiente',
+    one: '1 lección pendiente',
+    other: '$n lecciones pendientes',
+    locale: 'es',
+  );
+}
+
+class TextosEn extends Textos {
+  @override
+  String get titulo => 'Academy';
+
+  @override
+  String saludo(String nombre) => 'Hello, $nombre';
+
+  @override
+  String pendientes(int n) => Intl.plural(
+    n,
+    zero: 'Nothing pending',
+    one: '1 pending lesson',
+    other: '$n pending lessons',
+    locale: 'en',
+  );
+}
+
+class _TextosDelegate extends LocalizationsDelegate<Textos> {
+  const _TextosDelegate();
+
+  @override
+  bool isSupported(Locale locale) => const ['es', 'en'].contains(locale.languageCode);
+
+  @override
+  Future<Textos> load(Locale locale) =>
+      SynchronousFuture(locale.languageCode == 'en' ? TextosEn() : TextosEs());
+
+  @override
+  bool shouldReload(_TextosDelegate old) => false;
+}
+
+class Portada extends StatelessWidget {
+  const Portada({super.key, required this.pendientes});
+
+  final int pendientes;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = Textos.of(context);
+    return Column(
+      children: [
+        Text(t.titulo),
+        Text(t.saludo('Ana')),
+        Text(t.pendientes(pendientes)),
+      ],
+    );
+  }
+}
+```
+
+`SynchronousFuture` es un `Future` que ya tiene su valor y entrega el resultado sin esperar al siguiente ciclo: así los textos están listos en el primer fotograma. gen-l10n hace lo mismo. Si el delegado no acepta un idioma, `Localizations.of<Textos>` devuelve `null` y el `!` de `of` revienta: es el error que verás si olvidas añadir `AppLocalizations.localizationsDelegates` al `MaterialApp`.
+
+## Formatear con intl
+
+El paquete `intl` formatea fechas y números con las reglas de cada locale (las del proyecto Unicode CLDR). Las dos clases principales son `DateFormat` y `NumberFormat`, y a las dos les pasas el locale como texto (`'es'`, `'en_US'`).
+
+### Fechas: DateFormat e initializeDateFormatting
+
+```dart
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:intl/intl.dart';
+
+Future<void> main() async {
+  await initializeDateFormatting();
+  final fecha = DateTime(2027, 3, 5, 14, 30);
+
+  print(DateFormat.yMMMMd('es').format(fecha));      // 5 de marzo de 2027
+  print(DateFormat.yMMMMd('en_US').format(fecha));   // March 5, 2027
+  print(DateFormat.yMMMMEEEEd('es').format(fecha));  // viernes, 5 de marzo de 2027
+  print(DateFormat.yMd('es').format(fecha));         // 5/3/2027
+  print(DateFormat.yMd('en_US').format(fecha));      // 3/5/2027
+  print(DateFormat('dd/MM/yyyy').format(fecha));     // 05/03/2027
+}
+```
+
+Los constructores con nombre (`yMMMMd`, `yMd`, `Hm`) son *esqueletos*: dicen qué partes mostrar y el locale decide el orden y la puntuación. Un patrón fijo como `'dd/MM/yyyy'` siempre sale igual, aunque el usuario sea de EE. UU. y espere el mes primero. Prefiere los esqueletos para lo que lee el usuario.
+
+Los nombres de meses y días de cada idioma no vienen cargados. Si formateas en `es` sin cargarlos, `DateFormat` lanza:
+
+```
+LocaleDataException: Locale data has not been initialized, call initializeDateFormatting(<locale>).
+```
+
+`initializeDateFormatting()`, de `package:intl/date_symbol_data_local.dart`, los carga (todos, o solo el locale que le pases). Dentro de una app que tiene `GlobalMaterialLocalizations` en sus delegados no suele hacer falta: ese delegado carga los datos de fechas de los idiomas que soporta al construirse. Sí hace falta en el código que corre antes (en `main`, antes de `runApp`), en pruebas sin widgets y en código de Dart puro.
+
+### Números, monedas y formato compacto
+
+```dart
+NumberFormat.currency(locale: 'es', symbol: '€').format(1234.5);    // 1.234,50 €
+NumberFormat.currency(locale: 'en_US', symbol: '€').format(1234.5); // €1,234.50
+NumberFormat.decimalPattern('es').format(1234567.891);              // 1.234.567,891
+NumberFormat.compact(locale: 'es').format(1200);                    // 1,2 mil
+NumberFormat.compact(locale: 'en_US').format(1200);                 // 1.2K
+NumberFormat.compactLong(locale: 'es').format(2500000);             // 2,5 millones
+```
+
+El locale decide los separadores de miles y decimales y dónde va el símbolo; la moneda la decides tú con `symbol` (o `name: 'USD'`). Son dos cosas distintas: un usuario en España que compra en dólares ve "1.234,50 $", y uno de EE. UU. que paga en euros ve "€1,234.50". No deduzcas la moneda del idioma.
+
+<Nota tipo="cuidado">
+El espacio entre "1.234,50" y "€", y el de "1,2 mil", no es un espacio normal: es U+00A0, un espacio que no se parte, para que el número y su unidad nunca queden en líneas distintas. En pantalla se ve igual; en una prueba, `expect(texto, '1.234,50 €')` falla. Escríbelo como `'1.234,50 €'`. (En inglés de EE. UU., la hora de `DateFormat.jm` usa otro parecido, U+202F, antes de "PM".)
+</Nota>
+
+```flutter ejercicio id="m5l6-formatos" titulo="Precios, fechas y seguidores"
+import 'package:intl/intl.dart';
+
+// Completa las funciones con intl. Cada una recibe el locale ('es', 'en_US').
+// prepararFormatos se llama una vez antes de las pruebas: carga ahí los datos
+// de fechas (initializeDateFormatting, de package:intl/date_symbol_data_local.dart).
+
+Future<void> prepararFormatos() async {}
+
+/// 1234.5 en euros: "1.234,50 €" en es y "€1,234.50" en en_US.
+String precio(double valor, String locale) => '$valor €';
+
+/// 5 de marzo de 2027: "5 de marzo de 2027" en es y "March 5, 2027" en en_US.
+String fecha(DateTime dia, String locale) => '${dia.day}/${dia.month}/${dia.year}';
+
+/// 1200: "1,2 mil" en es y "1.2K" en en_US.
+String seguidores(int cantidad, String locale) => '$cantidad';
+```
+
+```dart prueba para="m5l6-formatos"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+//   es el espacio que no se parte que intl pone entre número y unidad.
+void main() {
+  setUpAll(prepararFormatos);
+
+  test('precio en euros según el locale', () {
+    expect(precio(1234.5, 'es'), '1.234,50 €');
+    expect(precio(1234.5, 'en_US'), '€1,234.50');
+    expect(precio(3, 'es'), '3,00 €');
+  });
+
+  test('fecha larga según el locale', () {
+    expect(fecha(DateTime(2027, 3, 5), 'es'), '5 de marzo de 2027');
+    expect(fecha(DateTime(2027, 3, 5), 'en_US'), 'March 5, 2027');
+  });
+
+  test('seguidores en formato compacto', () {
+    expect(seguidores(1200, 'es'), '1,2 mil');
+    expect(seguidores(1200, 'en_US'), '1.2K');
+    expect(seguidores(2500000, 'en_US'), '2.5M');
+    expect(seguidores(950, 'es'), '950');
+  });
+}
+```
+
+```flutter solucion para="m5l6-formatos"
+import 'package:intl/date_symbol_data_local.dart';
+import 'package:intl/intl.dart';
+
+Future<void> prepararFormatos() => initializeDateFormatting();
+
+String precio(double valor, String locale) =>
+    NumberFormat.currency(locale: locale, symbol: '€').format(valor);
+
+String fecha(DateTime dia, String locale) => DateFormat.yMMMMd(locale).format(dia);
+
+String seguidores(int cantidad, String locale) =>
+    NumberFormat.compact(locale: locale).format(cantidad);
+```
+
+Si escribes `fecha` bien pero dejas `prepararFormatos` vacío, la prueba de fechas falla con la `LocaleDataException` de arriba: es la prueba sin widgets que no tiene a `GlobalMaterialLocalizations` para cargar los datos por ti.
+
+## Plurales con Intl.plural
+
+`n == 1 ? 'lección' : 'lecciones'` funciona en español para casi todo, y por eso es una trampa. Cada idioma tiene sus categorías de plural: el inglés usa `one` y `other`; el ruso, `one`, `few`, `many` y `other`; el árabe, las seis (`zero`, `one`, `two`, `few`, `many`, `other`). Y el español también tiene sorpresas: con un millón exacto se dice "1.000.000 **de** lecciones", y CLDR lo modela con la categoría `many`.
+
+`Intl.plural` recibe el número, un texto por categoría y el locale, y elige según las reglas del idioma:
+
+```dart
+String pendientes(int n) => Intl.plural(
+  n,
+  zero: 'Nada pendiente',          // opcional: el caso 0 con texto propio
+  one: '1 lección pendiente',
+  many: '$n de lecciones pendientes',
+  other: '$n lecciones pendientes', // obligatorio
+  locale: 'es',
+);
+```
+
+`zero`, `one` y `two` también se usan para los valores exactos 0, 1 y 2 aunque el idioma no tenga esas categorías, así que `zero` te sirve para "Nada pendiente". Si falta la categoría que toca, se usa `other`. En los ARB, la sintaxis `{n, plural, =0{...} =1{...} other{...}}` termina en una llamada como esta.
+
+```flutter ejercicio id="m5l6-plural" titulo="Lecciones pendientes"
+import 'package:intl/intl.dart';
+
+// resumen(1) dice "Te quedan 1 lecciones". Usa Intl.plural (locale 'es') para:
+//   0         -> "No tienes lecciones pendientes"
+//   1         -> "Te queda 1 lección"
+//   1500      -> "Te quedan 1.500 lecciones"        (número con NumberFormat)
+//   1000000   -> "Te quedan 1.000.000 de lecciones" (categoría many)
+String resumen(int pendientes) => 'Te quedan $pendientes lecciones';
+```
+
+```dart prueba para="m5l6-plural"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  test('cero tiene su propio texto', () {
+    expect(resumen(0), 'No tienes lecciones pendientes');
+  });
+
+  test('uno va en singular', () {
+    expect(resumen(1), 'Te queda 1 lección');
+  });
+
+  test('varios van en plural', () {
+    expect(resumen(2), 'Te quedan 2 lecciones');
+  });
+
+  test('los miles llevan separador', () {
+    expect(resumen(1500), 'Te quedan 1.500 lecciones');
+  });
+
+  test('un millón usa la categoría many', () {
+    expect(resumen(1000000), 'Te quedan 1.000.000 de lecciones');
+  });
+}
+```
+
+```flutter solucion para="m5l6-plural"
+import 'package:intl/intl.dart';
+
+String resumen(int pendientes) {
+  final numero = NumberFormat.decimalPattern('es').format(pendientes);
+  return Intl.plural(
+    pendientes,
+    zero: 'No tienes lecciones pendientes',
+    one: 'Te queda 1 lección',
+    many: 'Te quedan $numero de lecciones',
+    other: 'Te quedan $numero lecciones',
+    locale: 'es',
+  );
+}
+```
+
+## Formatear según el locale de la app
+
+`intl` no conoce el árbol de widgets. `DateFormat.yMMMMd()` sin argumento no usa el locale del `MaterialApp`, sino `Intl.defaultLocale`, que por defecto es `en_US`. Dentro de un widget, pásale el locale que ganó:
+
+```dart
+final locale = Localizations.localeOf(context).toString(); // 'es', 'en_US'
+final texto = DateFormat.yMMMMd(locale).format(fecha);
+```
+
+`toString()` da el formato con guion bajo que espera intl (`en_US`); `toLanguageTag()` da el de la web (`en-US`), que intl también acepta. Otra opción es asignar `Intl.defaultLocale` cuando cambia el idioma, pero es estado global que se desincroniza con facilidad; pasar el locale explícito es más fácil de seguir y de probar.
+
+```flutter ejercicio id="m5l6-locale" titulo="Un widget que sigue al MaterialApp"
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+
+// Bienvenida siempre está en español.
+// Lee el locale con Localizations.localeOf(context):
+// - si el idioma es inglés, muestra "Welcome"; si no, "Bienvenido".
+// - formatea la fecha con DateFormat.yMMMMd en ese locale.
+class Bienvenida extends StatelessWidget {
+  const Bienvenida({super.key, required this.fecha});
+
+  final DateTime fecha;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        const Text('Bienvenido'),
+        Text(DateFormat.yMMMMd('es').format(fecha)),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m5l6-locale"
+import 'package:flutter/material.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget app(Locale locale) => MaterialApp(
+  locale: locale,
+  supportedLocales: const [Locale('es'), Locale('en', 'US')],
+  localizationsDelegates: GlobalMaterialLocalizations.delegates,
+  home: Scaffold(body: Bienvenida(fecha: DateTime(2027, 3, 5))),
+);
+
+void main() {
+  testWidgets('en español', (tester) async {
+    await tester.pumpWidget(app(const Locale('es')));
+    expect(find.text('Bienvenido'), findsOneWidget);
+    expect(find.text('5 de marzo de 2027'), findsOneWidget);
+  });
+
+  testWidgets('en inglés de EE. UU.', (tester) async {
+    await tester.pumpWidget(app(const Locale('en', 'US')));
+    expect(find.text('Welcome'), findsOneWidget);
+    expect(find.text('March 5, 2027'), findsOneWidget);
+  });
+
+  testWidgets('un idioma no soportado cae en el primero de la lista', (tester) async {
+    await tester.pumpWidget(app(const Locale('fr')));
+    expect(find.text('Bienvenido'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m5l6-locale"
+import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
+
+class Bienvenida extends StatelessWidget {
+  const Bienvenida({super.key, required this.fecha});
+
+  final DateTime fecha;
+
+  @override
+  Widget build(BuildContext context) {
+    final locale = Localizations.localeOf(context);
+    return Column(
+      children: [
+        Text(locale.languageCode == 'en' ? 'Welcome' : 'Bienvenido'),
+        Text(DateFormat.yMMMMd(locale.toString()).format(fecha)),
+      ],
+    );
+  }
+}
+```
+
+Esta prueba no llama a `initializeDateFormatting`: los datos de fechas los carga `GlobalMaterialLocalizations` al construir el `MaterialApp`. Y en una app real, los textos `'Welcome'` y `'Bienvenido'` no irían en un `if`, sino en los ARB; aquí el `if` solo sirve para ver que el widget sigue al locale.
+
+<Quiz preguntas={[
+  {
+    p: "Tu app tiene `supportedLocales: [Locale('en', 'US'), Locale('es')]`. Un usuario con el teléfono en portugués la abre. ¿En qué idioma la ve?",
+    opciones: ["En portugués, traducido por Flutter", "En inglés, porque es el primero de la lista", "En español, porque es el más parecido"],
+    correcta: 1,
+    explicacion: "Si ningún locale soportado coincide con los del dispositivo, se usa el primero de `supportedLocales`. Pon primero tu idioma principal."
+  },
+  {
+    p: "En un widget dentro de un `MaterialApp` con `locale: Locale('es')`, escribes `DateFormat.yMMMMd().format(fecha)`. ¿Qué sale?",
+    opciones: ["\"5 de marzo de 2027\"", "\"March 5, 2027\"", "Una `LocaleDataException`"],
+    correcta: 1,
+    explicacion: "intl no lee el locale del `MaterialApp`. Sin argumento usa `Intl.defaultLocale`, que por defecto es `en_US`. Pásale `Localizations.localeOf(context).toString()`."
+  },
+  {
+    p: "Un script de Dart puro formatea `DateFormat.yMMMMd('es')` y lanza `LocaleDataException`. ¿Qué falta?",
+    opciones: ["Agregar `flutter_localizations` al pubspec", "`await initializeDateFormatting()` antes de formatear", "Usar `Locale('es')` en vez de `'es'`"],
+    correcta: 1,
+    explicacion: "Los nombres de meses y días de cada idioma no vienen cargados. `initializeDateFormatting` los carga; en una app con `GlobalMaterialLocalizations` lo hace ese delegado."
+  },
+  {
+    p: "¿Dónde vive el archivo que genera `flutter gen-l10n` en Flutter 3.44?",
+    opciones: ["En el paquete sintético `package:flutter_gen/gen_l10n/`", "En tu código, por defecto en la carpeta de los ARB (`lib/l10n/`)", "En `build/`, y no se puede importar"],
+    correcta: 1,
+    explicacion: "El paquete sintético se eliminó. El archivo se genera en tu proyecto y se importa como cualquier otro."
+  },
+  {
+    p: "¿Por qué `Intl.plural` recibe el `locale`?",
+    opciones: ["Para traducir el texto automáticamente", "Porque las categorías de plural y sus reglas cambian de un idioma a otro", "No hace falta: solo importa si `n` es 1"],
+    correcta: 1,
+    explicacion: "`Intl.plural` no traduce: elige cuál de tus textos usar según las reglas del idioma. En español, por ejemplo, 1.000.000 cae en `many`."
+  }
+]} />

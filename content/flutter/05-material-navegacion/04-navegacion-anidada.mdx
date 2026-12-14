@@ -1,0 +1,923 @@
+---
+titulo: Navegación anidada, deep links y sesión
+resumen: Una barra de navegación que conserva el estado de cada pestaña con StatefulShellRoute, cuándo pasar datos por la ruta y cuándo por extra, cómo se ven las URLs en web y cómo devolver al usuario al enlace que abrió después de iniciar sesión.
+minutos: 35
+tarjetas:
+  - id: m5-shellroute-vs-stateful
+    frente: "¿Qué diferencia hay entre `ShellRoute` y `StatefulShellRoute.indexedStack` al cambiar de pestaña?"
+    reverso: "`ShellRoute` tiene un solo Navigator: al cambiar de pestaña reemplaza la página y la anterior pasa por `dispose`. `StatefulShellRoute.indexedStack` tiene un Navigator por rama dentro de un `IndexedStack`: las ramas ocultas siguen vivas con su estado y su pila."
+  - id: m5-gobranch
+    frente: "Con `StatefulShellRoute`, ¿cómo cambias de pestaña desde la barra inferior?"
+    reverso: "`navigationShell.goBranch(indice)`. Con `initialLocation: indice == navigationShell.currentIndex` vuelves a la raíz de la rama al tocar la pestaña en la que ya estás."
+  - id: m5-extra-deep-link
+    frente: "¿Por qué no basta con pasar un objeto por `extra` a una pantalla de detalle?"
+    reverso: "Porque `extra` vive en memoria: no está en la URL. Un deep link, un enlace compartido o recargar la página en web llegan sin él. La ruta debe llevar el id (`/libros/:id`) y la pantalla buscar el objeto con ese id; `extra` como mucho es un atajo."
+  - id: m5-url-strategy
+    frente: "En Flutter 3.44 para web, ¿cómo quitas el `#` de las URLs?"
+    reverso: "Llama a `usePathUrlStrategy()` (de `package:flutter_web_plugins/url_strategy.dart`) antes de `runApp`, y configura el servidor para que cualquier ruta devuelva `index.html`. Sin eso, la estrategia por defecto sigue siendo la de hash (`/#/libros/3`)."
+  - id: m5-redirect-desde
+    frente: "¿Cómo devuelves al usuario al enlace que abrió sin sesión después de que inicie sesión?"
+    reverso: "El redirect manda a `/entrar?desde=<ruta pedida>` (con `Uri(path:, queryParameters:)`). Cuando la sesión notifica, `refreshListenable` vuelve a evaluar el redirect, que en `/entrar` con sesión devuelve `state.uri.queryParameters['desde'] ?? '/'`."
+---
+
+En la lección anterior montaste un `GoRouter` con rutas, parámetros, `go`, `push` y un `redirect`. Con eso cubres una app de pantallas sueltas. Las apps reales suelen tener otra forma: una barra de navegación fija abajo (o un riel a la izquierda en escritorio) con varias secciones, y cada sección con su propia pila de pantallas. Esta lección resuelve esa forma con `StatefulShellRoute`, decide qué datos van en la URL y cuáles no, explica qué pasa con esas URLs en web y hace que un enlace abierto sin sesión no se pierda al iniciarla. Es la estructura que tendrá el laboratorio y, más adelante, el proyecto final.
+
+## Un shell: la parte que no cambia
+
+Un *shell* es un widget que envuelve a varias rutas: el `Scaffold` con la `NavigationBar` que se queda quieto mientras el contenido cambia. go_router tiene dos versiones.
+
+`ShellRoute` crea un `Navigator` anidado y te pasa su contenido como `child`:
+
+```dart
+ShellRoute(
+  builder: (context, state, child) {
+    return Scaffold(
+      body: child,
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: state.uri.path.startsWith('/ajustes') ? 1 : 0,
+        onDestinationSelected: (i) => context.go(i == 0 ? '/inicio' : '/ajustes'),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.home_outlined), label: 'Inicio'),
+          NavigationDestination(icon: Icon(Icons.settings_outlined), label: 'Ajustes'),
+        ],
+      ),
+    );
+  },
+  routes: [
+    GoRoute(path: '/inicio', builder: (context, state) => const Inicio()),
+    GoRoute(path: '/ajustes', builder: (context, state) => const Ajustes()),
+  ],
+)
+```
+
+Funciona, y para un shell sin pestañas (un marco con cabecera común, por ejemplo) es suficiente. El problema aparece con pestañas: ese Navigator es uno solo. Al ir de `/inicio` a `/ajustes`, la página de Inicio sale de la pila y su State pasa por `dispose` (módulo 4, lección 3). Si el usuario había desplazado una lista larga, escrito en un buscador o abierto un detalle dentro de Inicio, al volver lo encuentra todo desde cero. En una app de verdad eso se nota en el primer minuto de uso.
+
+## StatefulShellRoute.indexedStack: un Navigator por pestaña
+
+`StatefulShellRoute.indexedStack` crea un Navigator **por rama** y los pone en un `IndexedStack`, el widget que pinta un solo hijo pero mantiene montados a todos. Cada rama es un `StatefulShellBranch` con sus propias rutas:
+
+```dart
+StatefulShellRoute.indexedStack(
+  builder: (context, state, navigationShell) {
+    return Scaffold(
+      body: navigationShell,
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: navigationShell.currentIndex,
+        onDestinationSelected: (indice) => navigationShell.goBranch(
+          indice,
+          // Tocar la pestaña en la que ya estás vuelve a su raíz.
+          initialLocation: indice == navigationShell.currentIndex,
+        ),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.home_outlined), label: 'Inicio'),
+          NavigationDestination(icon: Icon(Icons.settings_outlined), label: 'Ajustes'),
+        ],
+      ),
+    );
+  },
+  branches: [
+    StatefulShellBranch(routes: [
+      GoRoute(
+        path: '/inicio',
+        builder: (context, state) => const Inicio(),
+        routes: [
+          GoRoute(path: 'leccion/:id', builder: (context, state) => const Leccion()),
+        ],
+      ),
+    ]),
+    StatefulShellBranch(routes: [
+      GoRoute(path: '/ajustes', builder: (context, state) => const Ajustes()),
+    ]),
+  ],
+)
+```
+
+Tres cosas cambian respecto a `ShellRoute`:
+
+- El builder recibe un `StatefulNavigationShell` en vez de un `child`. Es un widget: lo pones donde iría el contenido.
+- `navigationShell.currentIndex` te dice qué rama está activa. Ya no hace falta deducirlo del path.
+- Para cambiar de pestaña usas `navigationShell.goBranch(indice)`, que vuelve a la última ubicación de esa rama. Si estabas en `/inicio/leccion/4`, vas a Ajustes y vuelves, apareces otra vez en la lección 4 con su estado intacto.
+
+`context.go('/ajustes')` también funciona dentro de un `StatefulShellRoute`: go_router encuentra la rama que contiene esa ruta y la activa. La diferencia es que `go` te lleva a esa ruta concreta, y `goBranch` a donde el usuario dejó esa rama.
+
+<Nota tipo="clave">
+Las ramas ocultas siguen montadas: sus `State` no pasan por `dispose` y sus timers o suscripciones siguen vivos. Es lo que quieres para conservar el estado, pero significa que una pestaña que sondea un servidor cada 5 segundos lo seguirá haciendo aunque no se vea. Si eso importa, pausa el trabajo cuando la rama no está activa.
+</Nota>
+
+En las pruebas, los hijos ocultos de un `IndexedStack` cuentan como *offstage*, y los buscadores como `find.text` los ignoran por defecto. Por eso, con la pestaña Ajustes activa, `find.text('Cuenta: 2')` no encuentra nada aunque el contador siga vivo.
+
+```flutter ejercicio id="m5l4-shell" titulo="Pestañas que recuerdan"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+// La barra inferior funciona, pero al volver a Contador la cuenta empieza en 0:
+// ShellRoute tiene un solo Navigator y reemplaza la página al cambiar de pestaña.
+// Cambia ShellRoute por StatefulShellRoute.indexedStack, con una rama por
+// pestaña, y cambia de pestaña con navigationShell.goBranch.
+GoRouter crearRouter() {
+  return GoRouter(
+    initialLocation: '/contador',
+    routes: [
+      ShellRoute(
+        builder: (context, state, child) {
+          final indice = state.uri.path.startsWith('/ajustes') ? 1 : 0;
+          return Scaffold(
+            body: child,
+            bottomNavigationBar: NavigationBar(
+              selectedIndex: indice,
+              onDestinationSelected: (i) => context.go(i == 0 ? '/contador' : '/ajustes'),
+              destinations: const [
+                NavigationDestination(icon: Icon(Icons.add), label: 'Contador'),
+                NavigationDestination(icon: Icon(Icons.settings), label: 'Ajustes'),
+              ],
+            ),
+          );
+        },
+        routes: [
+          GoRoute(path: '/contador', builder: (context, state) => const Contador()),
+          GoRoute(path: '/ajustes', builder: (context, state) => const Text('Pantalla de ajustes')),
+        ],
+      ),
+    ],
+  );
+}
+
+class Contador extends StatefulWidget {
+  const Contador({super.key});
+
+  @override
+  State<Contador> createState() => _ContadorState();
+}
+
+class _ContadorState extends State<Contador> {
+  int _cuenta = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Text('Cuenta: $_cuenta'),
+        FilledButton(
+          onPressed: () => setState(() => _cuenta++),
+          child: const Text('Sumar'),
+        ),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m5l4-shell"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('tocar Ajustes muestra la pantalla de ajustes', (tester) async {
+    final router = crearRouter();
+    await tester.pumpWidget(MaterialApp.router(routerConfig: router));
+
+    await tester.tap(find.text('Ajustes'));
+    await tester.pumpAndSettle();
+    expect(find.text('Pantalla de ajustes'), findsOneWidget);
+    expect(router.state.uri.path, '/ajustes');
+  });
+
+  testWidgets('al volver a Contador, la cuenta se conserva', (tester) async {
+    await tester.pumpWidget(MaterialApp.router(routerConfig: crearRouter()));
+
+    await tester.tap(find.text('Sumar'));
+    await tester.tap(find.text('Sumar'));
+    await tester.pump();
+    expect(find.text('Cuenta: 2'), findsOneWidget);
+
+    await tester.tap(find.text('Ajustes'));
+    await tester.pumpAndSettle();
+    expect(find.text('Cuenta: 2'), findsNothing, reason: 'en Ajustes no debe verse el contador');
+
+    await tester.tap(find.text('Contador'));
+    await tester.pumpAndSettle();
+    expect(find.text('Cuenta: 2'), findsOneWidget, reason: 'el State del contador se perdió al cambiar de pestaña');
+  });
+}
+```
+
+```flutter solucion para="m5l4-shell"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+GoRouter crearRouter() {
+  return GoRouter(
+    initialLocation: '/contador',
+    routes: [
+      StatefulShellRoute.indexedStack(
+        builder: (context, state, navigationShell) {
+          return Scaffold(
+            body: navigationShell,
+            bottomNavigationBar: NavigationBar(
+              selectedIndex: navigationShell.currentIndex,
+              onDestinationSelected: (indice) => navigationShell.goBranch(
+                indice,
+                initialLocation: indice == navigationShell.currentIndex,
+              ),
+              destinations: const [
+                NavigationDestination(icon: Icon(Icons.add), label: 'Contador'),
+                NavigationDestination(icon: Icon(Icons.settings), label: 'Ajustes'),
+              ],
+            ),
+          );
+        },
+        branches: [
+          StatefulShellBranch(routes: [
+            GoRoute(path: '/contador', builder: (context, state) => const Contador()),
+          ]),
+          StatefulShellBranch(routes: [
+            GoRoute(path: '/ajustes', builder: (context, state) => const Text('Pantalla de ajustes')),
+          ]),
+        ],
+      ),
+    ],
+  );
+}
+
+class Contador extends StatefulWidget {
+  const Contador({super.key});
+
+  @override
+  State<Contador> createState() => _ContadorState();
+}
+
+class _ContadorState extends State<Contador> {
+  int _cuenta = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Text('Cuenta: $_cuenta'),
+        FilledButton(
+          onPressed: () => setState(() => _cuenta++),
+          child: const Text('Sumar'),
+        ),
+      ],
+    );
+  }
+}
+```
+
+La prueba crea un router nuevo en cada `testWidgets` con `crearRouter()`. Si el router fuera una variable global, la segunda prueba empezaría donde terminó la primera: es la misma razón por la que en la app real conviene crear el `GoRouter` una sola vez (en un `State` o en `main`) y no dentro de un `build`, donde se crearía de nuevo en cada reconstrucción y perdería la navegación.
+
+### Rutas de detalle dentro de una rama
+
+Una pantalla de detalle (un libro, una lección) casi siempre pertenece a una pestaña: el usuario quiere seguir viendo la barra y volver a la lista con la flecha. Para eso, la ruta del detalle tiene que ser **subruta** de la ruta raíz de su rama (`/libros` → `:id`). Si la declaras como ruta suelta fuera del `StatefulShellRoute`, go_router la encuentra igual, pero la pila queda solo con el detalle, en el Navigator raíz y sin el shell: sin barra y sin pertenecer a ninguna pestaña.
+
+Leer el parámetro es lo que ya hiciste en la lección anterior: `state.pathParameters['id']` es un `String` y lo conviertes con `int.tryParse` en el `builder`, para que la pantalla reciba un `int?` y no sepa nada de URLs.
+
+```flutter ejercicio id="m5l4-id" titulo="El detalle dentro de su pestaña"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+const catalogo = {
+  1: 'Dart desde cero',
+  2: 'Flutter en la práctica',
+  3: 'Diseño de interfaces',
+};
+
+// El detalle está fuera del shell: se abre sin la barra de navegación,
+// y siempre recibe id: null.
+// 1. Mueve la ruta del detalle a la rama de Libros, como subruta ':id' de '/libros'.
+// 2. Lee el id de state.pathParameters con int.tryParse y pásalo a DetalleLibro.
+GoRouter crearRouter({String inicial = '/libros'}) {
+  return GoRouter(
+    initialLocation: inicial,
+    routes: [
+      StatefulShellRoute.indexedStack(
+        builder: (context, state, navigationShell) => Scaffold(
+          body: navigationShell,
+          bottomNavigationBar: NavigationBar(
+            selectedIndex: navigationShell.currentIndex,
+            onDestinationSelected: navigationShell.goBranch,
+            destinations: const [
+              NavigationDestination(icon: Icon(Icons.book_outlined), label: 'Libros'),
+              NavigationDestination(icon: Icon(Icons.settings_outlined), label: 'Ajustes'),
+            ],
+          ),
+        ),
+        branches: [
+          StatefulShellBranch(routes: [
+            GoRoute(path: '/libros', builder: (context, state) => const ListaLibros()),
+          ]),
+          StatefulShellBranch(routes: [
+            GoRoute(
+              path: '/ajustes',
+              builder: (context, state) => const Scaffold(body: Text('Pantalla de ajustes')),
+            ),
+          ]),
+        ],
+      ),
+      GoRoute(
+        path: '/libros/:id',
+        builder: (context, state) => const DetalleLibro(id: null),
+      ),
+    ],
+  );
+}
+
+class ListaLibros extends StatelessWidget {
+  const ListaLibros({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: ListView(
+        children: [
+          for (final MapEntry(:key, :value) in catalogo.entries)
+            ListTile(title: Text(value), onTap: () => context.go('/libros/$key')),
+        ],
+      ),
+    );
+  }
+}
+
+class DetalleLibro extends StatelessWidget {
+  const DetalleLibro({super.key, required this.id});
+
+  final int? id;
+
+  @override
+  Widget build(BuildContext context) {
+    final titulo = catalogo[id];
+    return Scaffold(
+      appBar: AppBar(),
+      body: Center(
+        child: switch ((id, titulo)) {
+          (null, _) => const Text('Id no válido'),
+          (_, null) => const Text('Libro no encontrado'),
+          (final id, final titulo?) => Text('$titulo (id $id)'),
+        },
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m5l4-id"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('un enlace a /libros/3 abre el libro con la barra visible', (tester) async {
+    await tester.pumpWidget(MaterialApp.router(routerConfig: crearRouter(inicial: '/libros/3')));
+
+    expect(find.text('Diseño de interfaces (id 3)'), findsOneWidget);
+    expect(find.byType(NavigationBar), findsOneWidget, reason: 'el detalle debe quedar dentro del shell');
+    expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex, 0);
+  });
+
+  testWidgets('/libros/abc muestra "Id no válido"', (tester) async {
+    await tester.pumpWidget(MaterialApp.router(routerConfig: crearRouter(inicial: '/libros/abc')));
+    expect(find.text('Id no válido'), findsOneWidget);
+  });
+
+  testWidgets('/libros/99 muestra "Libro no encontrado"', (tester) async {
+    await tester.pumpWidget(MaterialApp.router(routerConfig: crearRouter(inicial: '/libros/99')));
+    expect(find.text('Libro no encontrado'), findsOneWidget);
+  });
+
+  testWidgets('el detalle sigue abierto al volver de Ajustes', (tester) async {
+    await tester.pumpWidget(MaterialApp.router(routerConfig: crearRouter()));
+
+    await tester.tap(find.text('Flutter en la práctica'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Ajustes'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Libros'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Flutter en la práctica (id 2)'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m5l4-id"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+const catalogo = {
+  1: 'Dart desde cero',
+  2: 'Flutter en la práctica',
+  3: 'Diseño de interfaces',
+};
+
+GoRouter crearRouter({String inicial = '/libros'}) {
+  return GoRouter(
+    initialLocation: inicial,
+    routes: [
+      StatefulShellRoute.indexedStack(
+        builder: (context, state, navigationShell) => Scaffold(
+          body: navigationShell,
+          bottomNavigationBar: NavigationBar(
+            selectedIndex: navigationShell.currentIndex,
+            onDestinationSelected: navigationShell.goBranch,
+            destinations: const [
+              NavigationDestination(icon: Icon(Icons.book_outlined), label: 'Libros'),
+              NavigationDestination(icon: Icon(Icons.settings_outlined), label: 'Ajustes'),
+            ],
+          ),
+        ),
+        branches: [
+          StatefulShellBranch(routes: [
+            GoRoute(
+              path: '/libros',
+              builder: (context, state) => const ListaLibros(),
+              routes: [
+                GoRoute(
+                  path: ':id',
+                  builder: (context, state) =>
+                      DetalleLibro(id: int.tryParse(state.pathParameters['id'] ?? '')),
+                ),
+              ],
+            ),
+          ]),
+          StatefulShellBranch(routes: [
+            GoRoute(
+              path: '/ajustes',
+              builder: (context, state) => const Scaffold(body: Text('Pantalla de ajustes')),
+            ),
+          ]),
+        ],
+      ),
+    ],
+  );
+}
+
+class ListaLibros extends StatelessWidget {
+  const ListaLibros({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: ListView(
+        children: [
+          for (final MapEntry(:key, :value) in catalogo.entries)
+            ListTile(title: Text(value), onTap: () => context.go('/libros/$key')),
+        ],
+      ),
+    );
+  }
+}
+
+class DetalleLibro extends StatelessWidget {
+  const DetalleLibro({super.key, required this.id});
+
+  final int? id;
+
+  @override
+  Widget build(BuildContext context) {
+    final titulo = catalogo[id];
+    return Scaffold(
+      appBar: AppBar(),
+      body: Center(
+        child: switch ((id, titulo)) {
+          (null, _) => const Text('Id no válido'),
+          (_, null) => const Text('Libro no encontrado'),
+          (final id, final titulo?) => Text('$titulo (id $id)'),
+        },
+      ),
+    );
+  }
+}
+```
+
+`initialLocation` en la prueba hace de deep link: el router arranca directamente en `/libros/3` sin pasar por la lista. Como el detalle es subruta de `/libros`, go_router construye la pila de la rama `[ListaLibros, DetalleLibro(3)]`, activa la pestaña Libros y el `AppBar` muestra la flecha para volver a la lista, aunque el usuario nunca la haya visto.
+
+## Qué va en la URL y qué no
+
+Para llevar datos de una pantalla a otra tienes tres sitios:
+
+| Dónde | Ejemplo | Sobrevive a un deep link y a recargar en web |
+|---|---|---|
+| Parámetro de ruta | `/libros/42` → `state.pathParameters['id']` | Sí |
+| Parámetro de consulta | `/libros?orden=titulo` → `state.uri.queryParameters['orden']` | Sí |
+| `extra` | `context.go('/libros/42', extra: libro)` → `state.extra` | No |
+
+Los dos primeros son texto dentro de la URL. Por eso siempre son `String` (o `null`, si falta un parámetro de consulta) y te toca convertirlos y validarlos: `int.tryParse` devuelve `null` con `/libros/abc`, en vez de lanzar como `int.parse`. Un parámetro de ruta mal formado no es un caso raro: llega en cuanto alguien edita la URL a mano o comparte un enlace viejo.
+
+`extra` acepta cualquier objeto y es tentador: pasas el `Libro` entero y la pantalla de detalle no tiene que buscar nada. El problema es que `extra` vive solo en memoria. No llega cuando:
+
+- El usuario abre un enlace (`https://tuapp.com/libros/42`, o un enlace en Android o iOS que abre la app directamente en esa pantalla).
+- El usuario recarga la página en web. El navegador vuelve a pedir la URL y Flutter arranca desde cero con esa URL; `extra` no estaba en ella.
+- El sistema cierra la app en segundo plano y la restaura.
+
+La pantalla que hace `state.extra! as Libro` funciona en todas tus pruebas manuales, porque siempre llegas tocando la lista, y falla con `Null check operator used on a null value` la primera vez que alguien comparte un enlace. La regla: la URL lleva lo necesario para reconstruir la pantalla (el id), y la pantalla obtiene el resto a partir de ese id. `extra` se queda para cosas que de verdad no pueden ir en una URL y cuya ausencia sabes manejar.
+
+```flutter ejercicio id="m5l4-extra" titulo="Un detalle que sobrevive al enlace directo"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+class Producto {
+  const Producto(this.id, this.nombre, this.precio);
+
+  final int id;
+  final String nombre;
+  final double precio;
+}
+
+const productos = [
+  Producto(1, 'Cuaderno', 3.5),
+  Producto(2, 'Teclado', 25),
+  Producto(3, 'Lámpara', 18),
+];
+
+Producto? buscarProducto(int? id) {
+  for (final p in productos) {
+    if (p.id == id) return p;
+  }
+  return null;
+}
+
+// Desde la lista funciona, porque el producto viaja en extra.
+// Con un enlace directo a /productos/2, extra es null y la pantalla falla.
+// Usa extra si llega y, si no, busca el producto con el id de la ruta.
+// Si no existe, muestra el texto "Producto no encontrado".
+GoRouter crearRouter({String inicial = '/'}) {
+  return GoRouter(
+    initialLocation: inicial,
+    routes: [
+      GoRoute(
+        path: '/',
+        builder: (context, state) => Scaffold(
+          body: ListView(
+            children: [
+              for (final p in productos)
+                ListTile(
+                  title: Text(p.nombre),
+                  onTap: () => context.go('/productos/${p.id}', extra: p),
+                ),
+            ],
+          ),
+        ),
+        routes: [
+          GoRoute(
+            path: 'productos/:id',
+            builder: (context, state) {
+              final producto = state.extra! as Producto;
+              return Scaffold(body: Text('${producto.nombre}: ${producto.precio}'));
+            },
+          ),
+        ],
+      ),
+    ],
+  );
+}
+```
+
+```dart prueba para="m5l4-extra"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('desde la lista se abre el detalle', (tester) async {
+    await tester.pumpWidget(MaterialApp.router(routerConfig: crearRouter()));
+    await tester.tap(find.text('Lámpara'));
+    await tester.pumpAndSettle();
+    expect(find.text('Lámpara: 18.0'), findsOneWidget);
+  });
+
+  testWidgets('un enlace directo a /productos/2 funciona sin extra', (tester) async {
+    await tester.pumpWidget(MaterialApp.router(routerConfig: crearRouter(inicial: '/productos/2')));
+    expect(find.text('Teclado: 25.0'), findsOneWidget);
+  });
+
+  testWidgets('un id que no existe muestra "Producto no encontrado"', (tester) async {
+    await tester.pumpWidget(MaterialApp.router(routerConfig: crearRouter(inicial: '/productos/7')));
+    expect(find.text('Producto no encontrado'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m5l4-extra"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+class Producto {
+  const Producto(this.id, this.nombre, this.precio);
+
+  final int id;
+  final String nombre;
+  final double precio;
+}
+
+const productos = [
+  Producto(1, 'Cuaderno', 3.5),
+  Producto(2, 'Teclado', 25),
+  Producto(3, 'Lámpara', 18),
+];
+
+Producto? buscarProducto(int? id) {
+  for (final p in productos) {
+    if (p.id == id) return p;
+  }
+  return null;
+}
+
+GoRouter crearRouter({String inicial = '/'}) {
+  return GoRouter(
+    initialLocation: inicial,
+    routes: [
+      GoRoute(
+        path: '/',
+        builder: (context, state) => Scaffold(
+          body: ListView(
+            children: [
+              for (final p in productos)
+                ListTile(
+                  title: Text(p.nombre),
+                  onTap: () => context.go('/productos/${p.id}', extra: p),
+                ),
+            ],
+          ),
+        ),
+        routes: [
+          GoRoute(
+            path: 'productos/:id',
+            builder: (context, state) {
+              final id = int.tryParse(state.pathParameters['id'] ?? '');
+              final producto = state.extra as Producto? ?? buscarProducto(id);
+              if (producto == null) {
+                return const Scaffold(body: Text('Producto no encontrado'));
+              }
+              return Scaffold(body: Text('${producto.nombre}: ${producto.precio}'));
+            },
+          ),
+        ],
+      ),
+    ],
+  );
+}
+```
+
+`state.extra as Producto?` es un cast que acepta `null`; `state.extra! as Producto` exige un valor. En una app con red, `buscarProducto` sería una carga desde un repositorio (módulos 7 y 8) y `extra` serviría para pintar algo mientras llega la respuesta.
+
+## Deep links y URLs en web
+
+En móvil, un deep link es una URL que el sistema entrega a tu app al abrirla (`https://tuapp.com/libros/42` o un esquema propio como `academia://libros/42`). go_router la recibe como ubicación inicial y la resuelve con las mismas rutas que usas por dentro: si tus pantallas se construyen a partir de la URL, los deep links funcionan sin código extra. Lo que sí hay que configurar es la parte nativa (los *App Links* de Android en el `AndroidManifest.xml` y los *Universal Links* de iOS con el archivo `apple-app-site-association` en tu dominio). Eso se hace al publicar la app (módulo 11) y no se puede probar en el campus.
+
+En web la URL está siempre a la vista, y Flutter tiene dos estrategias para escribirla:
+
+- **Hash** (la de defecto, también en Flutter 3.44): `https://tuapp.com/#/libros/42`. Todo lo que va después de `#` lo maneja el navegador sin pedir nada al servidor, así que funciona en cualquier hosting estático sin configurar nada.
+- **Path**: `https://tuapp.com/libros/42`. Más limpia y la que esperan los usuarios, pero al recargar en `/libros/42` el navegador pide ese archivo al servidor, que no existe. El servidor tiene que responder `index.html` para cualquier ruta (una regla de *rewrite* en Firebase Hosting, Netlify o Vercel, o `try_files $uri /index.html;` en nginx).
+
+Para usar la estrategia de path, agrega el paquete del SDK al `pubspec.yaml` y llama a `usePathUrlStrategy()` antes de `runApp`:
+
+```yaml
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_web_plugins:
+    sdk: flutter
+```
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:flutter_web_plugins/url_strategy.dart';
+
+void main() {
+  usePathUrlStrategy();
+  runApp(const App());
+}
+```
+
+`url_strategy.dart` exporta una versión vacía en plataformas que no son web, así que esta línea no rompe la compilación para Android, iOS o Windows. Si la app no vive en la raíz del dominio (`https://midominio.com/academia/`), ajusta también `<base href="/academia/">` en `web/index.html`.
+
+<Nota tipo="cuidado">
+Por defecto, `push` no cambia la URL del navegador: la barra sigue mostrando la ruta base y la pantalla apilada no se puede compartir ni recargar. Lo que el usuario deba poder enlazar o recuperar al recargar (un detalle, una pestaña) navega con `go`. `push` se queda para pantallas de paso, como un diálogo a pantalla completa o un paso de un formulario, cuyo resultado esperas con `await`.
+</Nota>
+
+## Deep links y sesión: volver a donde iba
+
+En la lección anterior protegiste rutas con `redirect` y conectaste la sesión con `refreshListenable`: al entrar o salir no navegas a mano, cambias la sesión y el redirect hace el resto. Ahora junta eso con los deep links. Un compañero te manda el enlace `/libros/3`; lo abres sin haber iniciado sesión. El redirect te manda a `/entrar`, entras, y el redirect te deja en `/`. Has perdido el enlace: tienes que buscar el libro a mano.
+
+La solución es que el redirect recuerde a dónde ibas. Al mandar a `/entrar`, guarda la ubicación pedida en un parámetro de consulta; cuando la sesión cambia y `refreshListenable` vuelve a evaluar el redirect, lee ese parámetro y devuelve al usuario ahí:
+
+```dart
+redirect: (context, state) {
+  final enEntrar = state.matchedLocation == '/entrar';
+  if (!sesion.activa) {
+    if (enEntrar) return null;
+    return Uri(path: '/entrar', queryParameters: {'desde': state.uri.toString()}).toString();
+  }
+  if (enEntrar) return state.uri.queryParameters['desde'] ?? '/';
+  return null;
+},
+```
+
+Detalles que importan:
+
+- `state.uri.toString()` incluye la consulta de la ruta original (`/libros?orden=titulo`). `state.matchedLocation` no la incluye.
+- `Uri(path:, queryParameters:)` codifica el valor: `/libros/3` viaja como `%2Flibros%2F3` y `queryParameters['desde']` lo devuelve decodificado. Si lo armas a mano con `'/entrar?desde=${...}'`, una ruta con su propio `?` o `&` rompe la consulta.
+- Si el usuario llega a `/entrar` por su cuenta, no hay `desde` y va a `/`.
+
+Como `desde` llega en la URL, cualquiera puede escribir lo que quiera ahí. Dentro de go_router solo puede apuntar a una ruta de tu app, pero si algún día ese valor termina en un `launchUrl` o en un servidor, valida que empiece por `/` antes de usarlo.
+
+```flutter ejercicio id="m5l4-desde" titulo="Volver al enlace después de entrar"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+class Sesion extends ChangeNotifier {
+  bool _activa = false;
+  bool get activa => _activa;
+
+  void entrar() {
+    _activa = true;
+    notifyListeners();
+  }
+
+  void salir() {
+    _activa = false;
+    notifyListeners();
+  }
+}
+
+// El router de la lección anterior: sin sesión manda a /entrar y, al entrar,
+// siempre va a /. Haz que recuerde la ruta pedida:
+// - sin sesión, manda a /entrar con un parámetro de consulta desde=<ruta pedida>
+//   (créalo con Uri(path: ..., queryParameters: ...)).
+// - al entrar, vuelve a esa ruta; si no hay desde, a /.
+GoRouter crearRouter(Sesion sesion, {String inicial = '/'}) {
+  return GoRouter(
+    initialLocation: inicial,
+    refreshListenable: sesion,
+    redirect: (context, state) {
+      final enEntrar = state.matchedLocation == '/entrar';
+      if (!sesion.activa) return enEntrar ? null : '/entrar';
+      if (enEntrar) return '/';
+      return null;
+    },
+    routes: [
+      GoRoute(
+        path: '/',
+        builder: (context, state) => const Scaffold(body: Text('Inicio')),
+        routes: [
+          GoRoute(
+            path: 'libros/:id',
+            builder: (context, state) => Scaffold(
+              body: Column(
+                children: [
+                  Text('Libro ${state.pathParameters['id']}'),
+                  TextButton(onPressed: sesion.salir, child: const Text('Salir')),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+      GoRoute(
+        path: '/entrar',
+        builder: (context, state) => Scaffold(
+          body: TextButton(onPressed: sesion.entrar, child: const Text('Entrar')),
+        ),
+      ),
+    ],
+  );
+}
+```
+
+```dart prueba para="m5l4-desde"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('un enlace sin sesión manda a /entrar recordando la ruta', (tester) async {
+    final router = crearRouter(Sesion(), inicial: '/libros/3');
+    await tester.pumpWidget(MaterialApp.router(routerConfig: router));
+
+    expect(find.text('Entrar'), findsOneWidget);
+    expect(router.state.uri.path, '/entrar');
+    expect(router.state.uri.queryParameters['desde'], '/libros/3');
+  });
+
+  testWidgets('al entrar vuelve al libro del enlace', (tester) async {
+    await tester.pumpWidget(MaterialApp.router(routerConfig: crearRouter(Sesion(), inicial: '/libros/3')));
+
+    await tester.tap(find.text('Entrar'));
+    await tester.pumpAndSettle();
+    expect(find.text('Libro 3'), findsOneWidget);
+  });
+
+  testWidgets('sin enlace, al entrar va a Inicio', (tester) async {
+    await tester.pumpWidget(MaterialApp.router(routerConfig: crearRouter(Sesion())));
+
+    await tester.tap(find.text('Entrar'));
+    await tester.pumpAndSettle();
+    expect(find.text('Inicio'), findsOneWidget);
+  });
+
+  testWidgets('si la sesión se cierra en el libro, al volver a entrar regresa a él', (tester) async {
+    final sesion = Sesion()..entrar();
+    await tester.pumpWidget(MaterialApp.router(routerConfig: crearRouter(sesion, inicial: '/libros/2')));
+    expect(find.text('Libro 2'), findsOneWidget);
+
+    sesion.salir(); // como un token que caduca: nadie navega
+    await tester.pumpAndSettle();
+    expect(find.text('Entrar'), findsOneWidget);
+
+    await tester.tap(find.text('Entrar'));
+    await tester.pumpAndSettle();
+    expect(find.text('Libro 2'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m5l4-desde"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+class Sesion extends ChangeNotifier {
+  bool _activa = false;
+  bool get activa => _activa;
+
+  void entrar() {
+    _activa = true;
+    notifyListeners();
+  }
+
+  void salir() {
+    _activa = false;
+    notifyListeners();
+  }
+}
+
+GoRouter crearRouter(Sesion sesion, {String inicial = '/'}) {
+  return GoRouter(
+    initialLocation: inicial,
+    refreshListenable: sesion,
+    redirect: (context, state) {
+      final enEntrar = state.matchedLocation == '/entrar';
+      if (!sesion.activa) {
+        if (enEntrar) return null;
+        return Uri(path: '/entrar', queryParameters: {'desde': state.uri.toString()}).toString();
+      }
+      if (enEntrar) return state.uri.queryParameters['desde'] ?? '/';
+      return null;
+    },
+    routes: [
+      GoRoute(
+        path: '/',
+        builder: (context, state) => const Scaffold(body: Text('Inicio')),
+        routes: [
+          GoRoute(
+            path: 'libros/:id',
+            builder: (context, state) => Scaffold(
+              body: Column(
+                children: [
+                  Text('Libro ${state.pathParameters['id']}'),
+                  TextButton(onPressed: sesion.salir, child: const Text('Salir')),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+      GoRoute(
+        path: '/entrar',
+        builder: (context, state) => Scaffold(
+          body: TextButton(onPressed: sesion.entrar, child: const Text('Entrar')),
+        ),
+      ),
+    ],
+  );
+}
+```
+
+La última prueba es el caso que justifica `refreshListenable`: la sesión se cierra sin que nadie navegue (en el módulo 8 será un interceptor de red que recibe un 401), el redirect manda a `/entrar` con `desde=/libros/2`, y al volver a entrar el usuario sigue donde estaba. En el módulo 6 la sesión será un Cubit; el redirect no cambia.
+
+<Quiz preguntas={[
+  {
+    p: "Tu app tiene pestañas con `ShellRoute`. El usuario desplaza la lista de Inicio, va a Ajustes y vuelve: la lista está otra vez arriba. ¿Por qué?",
+    opciones: ["Porque `ListView` no guarda la posición de desplazamiento", "Porque `ShellRoute` usa un solo Navigator y la página de Inicio se desechó al cambiar de pestaña", "Porque falta un `ScrollController` global"],
+    correcta: 1,
+    explicacion: "Con un solo Navigator, ir a `/ajustes` reemplaza la página de Inicio y su State pasa por `dispose`. `StatefulShellRoute.indexedStack` mantiene un Navigator vivo por rama."
+  },
+  {
+    p: "La pantalla de detalle hace `state.extra! as Libro`. Funciona tocando la lista, pero falla al recargar la página en web. ¿Qué cambias?",
+    opciones: ["Guardar el libro en una variable global antes de navegar", "Leer el id de `state.pathParameters` y buscar el libro con él; `extra` como mucho es un atajo", "Usar `push` en vez de `go`"],
+    correcta: 1,
+    explicacion: "Al recargar, Flutter arranca de cero con la URL; lo que estaba en memoria (incluida una variable global y `extra`) no existe. Solo la URL sobrevive."
+  },
+  {
+    p: "Publicas tu app web con `usePathUrlStrategy()`. Navegar dentro de la app funciona, pero recargar en `/libros/3` da un 404. ¿Qué falta?",
+    opciones: ["Volver a la estrategia de hash", "Configurar el servidor para que cualquier ruta devuelva `index.html`", "Llamar a `usePathUrlStrategy()` después de `runApp`"],
+    correcta: 1,
+    explicacion: "Con la estrategia de path el navegador pide `/libros/3` al servidor. El servidor tiene que responder con `index.html` y dejar que go_router resuelva la ruta."
+  },
+  {
+    p: "Un usuario sin sesión abre `/libros/3`, entra y termina en `/`. Tu redirect manda a `'/entrar'` y, con sesión, de `/entrar` a `'/'`. ¿Qué cambias?",
+    opciones: ["Guardar `/libros/3` en `extra` al redirigir", "Redirigir a `/entrar?desde=/libros/3` y, con sesión, devolver `queryParameters['desde']`", "Usar `push('/entrar')` para que `/libros/3` quede debajo en la pila"],
+    correcta: 1,
+    explicacion: "`redirect` devuelve una ubicación, no puede pasar `extra`, y un redirect no apila. La ruta pedida tiene que viajar en la URL de `/entrar`, que es lo único que sobrevive al cambio."
+  }
+]} />

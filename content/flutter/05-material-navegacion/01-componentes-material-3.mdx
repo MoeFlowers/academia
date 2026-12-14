@@ -1,0 +1,679 @@
+---
+titulo: Componentes de Material 3
+resumen: Los componentes que arman casi cualquier pantalla (Scaffold, barras de navegación, botones, entradas, avisos y listas), cuál elegir según el caso y los cambios de Material 3 que todavía confunden en código viejo.
+minutos: 35
+tarjetas:
+  - id: m5-navigationbar-vs-bottom
+    frente: "¿Qué cambia al pasar de `BottomNavigationBar` a `NavigationBar`?"
+    reverso: "`items` pasa a `destinations` (con `NavigationDestination`), `currentIndex` a `selectedIndex` y `onTap` a `onDestinationSelected`. `NavigationBar` es el componente de Material 3: más alto (80 px) y con un indicador en forma de píldora."
+  - id: m5-enfasis-botones
+    frente: "Ordena los botones de Material 3 de más a menos énfasis."
+    reverso: "`FilledButton` (la acción principal de la pantalla), `FilledButton.tonal`, `ElevatedButton` (solo si debe separarse de un fondo con imagen o color), `OutlinedButton` (secundaria) y `TextButton` (la de menor peso, como Cancelar en un diálogo)."
+  - id: m5-scaffoldmessenger
+    frente: "¿Con qué muestras un SnackBar y por qué no con el Scaffold?"
+    reverso: "`ScaffoldMessenger.of(context).showSnackBar(...)`. El messenger lo crea `MaterialApp`, así que cualquier `context` debajo lo encuentra, y el aviso sobrevive si cambias de pantalla."
+  - id: m5-showdialog-resultado
+    frente: "¿Cómo devuelve un valor un diálogo abierto con `showDialog`?"
+    reverso: "`showDialog<T>` devuelve un `Future<T?>`. El botón cierra con `Navigator.pop(context, valor)`; si el usuario toca fuera, el Future termina en `null`, así que lo normal es `?? false`."
+  - id: m5-radiogroup
+    frente: "En Flutter 3.44, ¿dónde va el valor elegido de un grupo de `Radio`?"
+    reverso: "En un `RadioGroup<T>` que envuelve a los radios, con `groupValue` y `onChanged`. Los parámetros `groupValue` y `onChanged` de `Radio` y `RadioListTile` están obsoletos."
+---
+
+En el módulo 4 armaste pantallas con `Row`, `Column` y listas, casi siempre con un `Text` o un `ColoredBox` como contenido. Una app real usa componentes ya hechos: una barra de navegación, botones con jerarquía, campos de texto, avisos. Flutter trae la biblioteca de Material 3 completa, y esta lección te da el mapa: qué pieza resuelve cada problema, cuál reemplaza a cuál y cómo se prueban. En la lección 2 les darás tu propio aspecto con un tema, y en la 3 conectarás las pantallas con go_router.
+
+## Scaffold: el esqueleto de una pantalla
+
+`Scaffold` reparte la pantalla en huecos con nombre. No pinta casi nada por sí mismo: coloca lo que le das.
+
+```dart
+import 'package:flutter/material.dart';
+
+class Catalogo extends StatelessWidget {
+  const Catalogo({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('Catálogo'),
+        actions: [
+          IconButton(icon: const Icon(Icons.search), tooltip: 'Buscar', onPressed: () {}),
+        ],
+      ),
+      drawer: const Drawer(child: Center(child: Text('Menú'))),
+      body: const Center(child: Text('Productos')),
+      floatingActionButton: FloatingActionButton(
+        onPressed: () {},
+        tooltip: 'Agregar',
+        child: const Icon(Icons.add),
+      ),
+    );
+  }
+}
+```
+
+| Hueco | Para qué |
+|---|---|
+| `appBar` | Título, botón de volver (lo pone solo si hay una pantalla debajo en la pila) y acciones a la derecha. |
+| `body` | El contenido. Recibe el espacio que dejan las barras. |
+| `drawer` / `endDrawer` | Panel lateral. Si hay `drawer` y `appBar`, el AppBar muestra el botón de menú sin que hagas nada. |
+| `floatingActionButton` | La acción principal de la pantalla, si la hay. |
+| `bottomNavigationBar` | La barra de navegación inferior. |
+
+En Material 3 el `AppBar` no tiene sombra y usa el color `surface` del tema. Si vienes de tutoriales viejos con un AppBar azul y sombra, eso era Material 2; desde Flutter 3.16 `useMaterial3` es `true` por defecto.
+
+## Navegación entre secciones
+
+Hay cuatro componentes para cambiar entre las secciones principales de una app. Se eligen por el ancho de la pantalla, no por gusto:
+
+| Componente | Cuándo |
+|---|---|
+| `NavigationBar` | Teléfono, de 3 a 5 secciones. Va en `bottomNavigationBar`. |
+| `NavigationRail` | Tableta o ventana mediana: la misma navegación en una columna a la izquierda. |
+| `NavigationDrawer` | Muchas secciones, o pantallas anchas de escritorio. Va en `drawer` o fijo al lado del contenido. |
+| `Drawer` | El contenedor genérico de un panel lateral, con cualquier hijo (por ejemplo, una lista de `ListTile`). |
+
+`BottomNavigationBar` es el componente de Material 2. Sigue existiendo y no está obsoleto, pero no sigue el diseño de Material 3: si lo ves en código nuevo, cámbialo por `NavigationBar`. Las piezas se corresponden una a una:
+
+```dart
+// Material 2
+BottomNavigationBar(
+  currentIndex: _indice,
+  onTap: (i) => setState(() => _indice = i),
+  items: const [
+    BottomNavigationBarItem(icon: Icon(Icons.home), label: 'Inicio'),
+    BottomNavigationBarItem(icon: Icon(Icons.person), label: 'Perfil'),
+  ],
+)
+
+// Material 3
+NavigationBar(
+  selectedIndex: _indice,
+  onDestinationSelected: (i) => setState(() => _indice = i),
+  destinations: const [
+    NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home), label: 'Inicio'),
+    NavigationDestination(icon: Icon(Icons.person_outline), selectedIcon: Icon(Icons.person), label: 'Perfil'),
+  ],
+)
+```
+
+`NavigationBar` no guarda qué sección está activa: el índice vive en tu State y se lo pasas en cada `build`. Es el mismo patrón de los widgets controlados que viste con `TextField`: el componente avisa, tú decides.
+
+`NavigationRail` y `NavigationDrawer` usan los mismos nombres (`selectedIndex`, `onDestinationSelected`), así que pasar de uno a otro según el ancho con un `LayoutBuilder` (módulo 4) cambia poco código. En las lecciones 3 y 4 verás que, con go_router, el índice deja de vivir en un State y sale de la URL.
+
+```flutter ejercicio id="m5l1-navbar" titulo="De BottomNavigationBar a NavigationBar"
+import 'package:flutter/material.dart';
+
+// Esta pantalla funciona, pero usa el componente de Material 2.
+// Cámbialo por una NavigationBar con tres NavigationDestination
+// (Inicio, Cursos, Perfil) que siga cambiando la página del body.
+class Principal extends StatefulWidget {
+  const Principal({super.key});
+
+  @override
+  State<Principal> createState() => _PrincipalState();
+}
+
+class _PrincipalState extends State<Principal> {
+  int _indice = 0;
+
+  static const _paginas = ['Página de inicio', 'Página de cursos', 'Página de perfil'];
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(child: Text(_paginas[_indice])),
+      bottomNavigationBar: BottomNavigationBar(
+        currentIndex: _indice,
+        onTap: (i) => setState(() => _indice = i),
+        items: const [
+          BottomNavigationBarItem(icon: Icon(Icons.home), label: 'Inicio'),
+          BottomNavigationBarItem(icon: Icon(Icons.school), label: 'Cursos'),
+          BottomNavigationBarItem(icon: Icon(Icons.person), label: 'Perfil'),
+        ],
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m5l1-navbar"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('usa NavigationBar con tres destinos', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Principal()));
+    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.byType(BottomNavigationBar), findsNothing);
+    expect(find.byType(NavigationDestination), findsNWidgets(3));
+  });
+
+  testWidgets('tocar Cursos cambia la página y el destino activo', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Principal()));
+    expect(find.text('Página de inicio'), findsOneWidget);
+
+    await tester.tap(find.text('Cursos'));
+    await tester.pumpAndSettle();
+    expect(find.text('Página de cursos'), findsOneWidget);
+    expect(tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex, 1);
+  });
+}
+```
+
+```flutter solucion para="m5l1-navbar"
+import 'package:flutter/material.dart';
+
+class Principal extends StatefulWidget {
+  const Principal({super.key});
+
+  @override
+  State<Principal> createState() => _PrincipalState();
+}
+
+class _PrincipalState extends State<Principal> {
+  int _indice = 0;
+
+  static const _paginas = ['Página de inicio', 'Página de cursos', 'Página de perfil'];
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(child: Text(_paginas[_indice])),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _indice,
+        onDestinationSelected: (i) => setState(() => _indice = i),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home), label: 'Inicio'),
+          NavigationDestination(icon: Icon(Icons.school_outlined), selectedIcon: Icon(Icons.school), label: 'Cursos'),
+          NavigationDestination(icon: Icon(Icons.person_outline), selectedIcon: Icon(Icons.person), label: 'Perfil'),
+        ],
+      ),
+    );
+  }
+}
+```
+
+## Botones: se eligen por énfasis
+
+Material 3 tiene cinco botones de texto y no son intercambiables: cada uno dice cuánto importa la acción. Una pantalla bien hecha tiene, como mucho, una acción de énfasis alto.
+
+| Botón | Énfasis | Ejemplo |
+|---|---|---|
+| `FilledButton` | Alto | Pagar, Guardar, Inscribirme |
+| `FilledButton.tonal` | Medio alto | Agregar al carrito, junto a un Pagar principal |
+| `ElevatedButton` | Medio | Una acción sobre un fondo con imagen o color, donde la sombra la separa |
+| `OutlinedButton` | Medio bajo | Ver detalles, Editar |
+| `TextButton` | Bajo | Cancelar en un diálogo, Ver todo en una cabecera |
+| `IconButton` | Según la variante | Acciones del AppBar; tiene `.filled`, `.filledTonal` y `.outlined` |
+
+Un detalle que se olvida: en Material 2, `ElevatedButton` era el botón principal. En Material 3 ese papel es de `FilledButton`, y `ElevatedButton` queda para casos concretos. Todos tienen `.icon` para llevar un ícono además del texto (`FilledButton.icon(icon: ..., label: ...)`), y todos se deshabilitan igual: con `onPressed: null`. No hay un parámetro `enabled`; el botón se pinta gris y no responde.
+
+```dart
+Row(
+  mainAxisAlignment: MainAxisAlignment.end,
+  children: [
+    TextButton(onPressed: () {}, child: const Text('Cancelar')),
+    const SizedBox(width: 8),
+    FilledButton(onPressed: carritoVacio ? null : pagar, child: const Text('Pagar')),
+  ],
+)
+```
+
+`IconButton` necesita `tooltip`: es lo que lee un lector de pantalla y lo que aparece al dejar el ratón encima en web y escritorio. Un ícono sin texto no le dice nada a quien no lo ve.
+
+## Entradas
+
+| Componente | Para qué | Callback |
+|---|---|---|
+| `TextField` | Texto libre | `onChanged`, o lee un `TextEditingController` |
+| `Checkbox` / `CheckboxListTile` | Sí o no dentro de una lista o un formulario | `onChanged(bool?)` |
+| `Switch` / `SwitchListTile` | Un ajuste que se aplica en el acto (modo oscuro, notificaciones) | `onChanged(bool)` |
+| `Radio` / `RadioListTile` dentro de `RadioGroup` | Una opción entre pocas, todas a la vista | `onChanged` del `RadioGroup` |
+| `Slider` | Un número dentro de un rango | `onChanged(double)` |
+| `DropdownMenu` | Una opción entre muchas, en un menú | `onSelected(T?)` |
+
+Todos son controlados: muestran el valor que les pasas y te avisan del cambio, pero no se cambian solos. Un `Switch(value: false, onChanged: (v) {})` nunca se mueve, porque nadie guarda el `v`. La validación, los formularios y el teclado se ven en la lección 5 de este módulo.
+
+### RadioGroup en Flutter 3.44
+
+Si buscas un ejemplo de radios en internet, casi todos pasan `groupValue` y `onChanged` a cada `Radio`. En Flutter 3.44 esos dos parámetros están obsoletos (el aviso dice `deprecated after v3.32.0-0.0.pre`): el valor elegido y el callback viven en un `RadioGroup<T>` que envuelve a todos los radios del grupo. Cada `Radio` solo declara su `value`. Además de quitar repetición, el grupo maneja el teclado: con las flechas se pasa de una opción a otra.
+
+```dart
+// Obsoleto: el analizador avisa "'groupValue' is deprecated and shouldn't be used."
+RadioListTile<String>(value: 'normal', groupValue: _envio, onChanged: (v) => setState(() => _envio = v!))
+
+// La forma actual
+RadioGroup<String>(
+  groupValue: _envio,
+  onChanged: (v) => setState(() => _envio = v!),
+  child: const Column(
+    children: [
+      RadioListTile(value: 'normal', title: Text('Normal')),
+      RadioListTile(value: 'express', title: Text('Express')),
+    ],
+  ),
+)
+```
+
+<Nota tipo="cuidado">
+El código obsoleto compila y funciona, así que es fácil no darse cuenta. `flutter analyze` lo marca con `deprecated_member_use`: córrelo antes de cada commit y no acumules avisos, porque los parámetros obsoletos se eliminan en alguna versión futura y entonces el código deja de compilar.
+</Nota>
+
+```flutter ejercicio id="m5l1-radiogroup" titulo="Migrar a RadioGroup"
+import 'package:flutter/material.dart';
+
+// El selector de envío usa groupValue y onChanged en cada RadioListTile,
+// que están obsoletos. Muévelos a un RadioGroup<String> que envuelva
+// a los tres RadioListTile. El texto de abajo debe seguir actualizándose.
+class SelectorEnvio extends StatefulWidget {
+  const SelectorEnvio({super.key});
+
+  @override
+  State<SelectorEnvio> createState() => _SelectorEnvioState();
+}
+
+class _SelectorEnvioState extends State<SelectorEnvio> {
+  String _envio = 'normal';
+
+  void _elegir(String? valor) => setState(() => _envio = valor!);
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        RadioListTile<String>(value: 'normal', groupValue: _envio, onChanged: _elegir, title: const Text('Normal')),
+        RadioListTile<String>(value: 'express', groupValue: _envio, onChanged: _elegir, title: const Text('Express')),
+        RadioListTile<String>(value: 'retiro', groupValue: _envio, onChanged: _elegir, title: const Text('Retiro en tienda')),
+        Text('Envío: $_envio'),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m5l1-radiogroup"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget pantalla() => const MaterialApp(home: Scaffold(body: SelectorEnvio()));
+
+void main() {
+  testWidgets('los radios están dentro de un RadioGroup<String>', (tester) async {
+    await tester.pumpWidget(pantalla());
+    expect(find.byType(RadioGroup<String>), findsOneWidget);
+    for (final tile in tester.widgetList<RadioListTile<String>>(find.byType(RadioListTile<String>))) {
+      // ignore: deprecated_member_use
+      expect(tile.groupValue, isNull, reason: 'el groupValue va en el RadioGroup, no en cada radio');
+    }
+  });
+
+  testWidgets('elegir Express actualiza el texto', (tester) async {
+    await tester.pumpWidget(pantalla());
+    expect(find.text('Envío: normal'), findsOneWidget);
+
+    await tester.tap(find.text('Express'));
+    await tester.pump();
+    expect(find.text('Envío: express'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m5l1-radiogroup"
+import 'package:flutter/material.dart';
+
+class SelectorEnvio extends StatefulWidget {
+  const SelectorEnvio({super.key});
+
+  @override
+  State<SelectorEnvio> createState() => _SelectorEnvioState();
+}
+
+class _SelectorEnvioState extends State<SelectorEnvio> {
+  String _envio = 'normal';
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        RadioGroup<String>(
+          groupValue: _envio,
+          onChanged: (valor) => setState(() => _envio = valor!),
+          child: const Column(
+            children: [
+              RadioListTile<String>(value: 'normal', title: Text('Normal')),
+              RadioListTile<String>(value: 'express', title: Text('Express')),
+              RadioListTile<String>(value: 'retiro', title: Text('Retiro en tienda')),
+            ],
+          ),
+        ),
+        Text('Envío: $_envio'),
+      ],
+    );
+  }
+}
+```
+
+### DropdownMenu frente a DropdownButton
+
+`DropdownButton` es el desplegable de Material 2: un texto con una flecha que abre una lista. `DropdownMenu` es el de Material 3: parece un campo de texto, lleva etiqueta, y con `enableFilter: true` el usuario puede escribir para filtrar las opciones, algo que se agradece con más de diez.
+
+```dart
+DropdownMenu<String>(
+  label: const Text('Categoría'),
+  initialSelection: 'libros',
+  enableFilter: true,
+  onSelected: (valor) => setState(() => _categoria = valor),
+  dropdownMenuEntries: const [
+    DropdownMenuEntry(value: 'libros', label: 'Libros'),
+    DropdownMenuEntry(value: 'musica', label: 'Música'),
+    DropdownMenuEntry(value: 'juegos', label: 'Juegos'),
+  ],
+)
+```
+
+`DropdownButton` no está obsoleto y es más compacto (cabe en una fila de tabla). Para un formulario o una pantalla de filtros, usa `DropdownMenu`. Si usas `DropdownButtonFormField`, ten en cuenta que su parámetro `value` está obsoleto y se reemplaza por `initialValue`.
+
+## Avisos: SnackBar, diálogos y hojas inferiores
+
+Tres formas de interrumpir al usuario, de menos a más:
+
+- **SnackBar**: un aviso breve abajo que se va solo. "Producto agregado", con una acción opcional como Deshacer. No pide respuesta.
+- **Hoja inferior modal** (`showModalBottomSheet`): opciones o un formulario corto sobre la pantalla actual. Cómoda en teléfono porque queda al alcance del pulgar.
+- **Diálogo** (`showDialog`): bloquea la pantalla hasta que el usuario responde. Para confirmar algo irreversible o un error que necesita atención.
+
+### SnackBar con ScaffoldMessenger
+
+```dart
+ScaffoldMessenger.of(context).showSnackBar(
+  SnackBar(
+    content: const Text('Producto agregado'),
+    action: SnackBarAction(label: 'Deshacer', onPressed: deshacer),
+  ),
+);
+```
+
+El `ScaffoldMessenger` lo crea `MaterialApp` por encima de todas las pantallas. Eso tiene dos ventajas. Primero, cualquier `context` lo encuentra, incluso el del mismo `build` que crea el `Scaffold`. Segundo, si muestras un aviso y en seguida navegas a otra pantalla, el aviso pasa a la pantalla nueva en vez de desaparecer.
+
+En código anterior a Flutter 2 verás `Scaffold.of(context).showSnackBar`. Ese método ya no existe, y `Scaffold.of(context)` con un `context` del mismo `build` que crea el Scaffold falla con `Scaffold.of() called with a context that does not contain a Scaffold`: ese `context` está por encima del Scaffold, no dentro.
+
+Si el usuario pulsa varias veces, los SnackBars se encolan y se muestran uno tras otro. Para que el nuevo reemplace al actual, llama antes a `ScaffoldMessenger.of(context).hideCurrentSnackBar()`.
+
+```flutter ejercicio id="m5l1-snackbar" titulo="Avisar con un SnackBar"
+import 'package:flutter/material.dart';
+
+// Al pulsar "Guardar", muestra un SnackBar con el texto
+// "Cambios guardados" y una acción "Deshacer" (su onPressed puede
+// quedar vacío).
+class BotonGuardar extends StatelessWidget {
+  const BotonGuardar({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return FilledButton(
+      onPressed: () {},
+      child: const Text('Guardar'),
+    );
+  }
+}
+```
+
+```dart prueba para="m5l1-snackbar"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('pulsar Guardar muestra el aviso con Deshacer', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Center(child: BotonGuardar()))));
+    expect(find.byType(SnackBar), findsNothing);
+
+    await tester.tap(find.text('Guardar'));
+    await tester.pump();
+    expect(find.widgetWithText(SnackBar, 'Cambios guardados'), findsOneWidget);
+    expect(find.widgetWithText(SnackBarAction, 'Deshacer'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m5l1-snackbar"
+import 'package:flutter/material.dart';
+
+class BotonGuardar extends StatelessWidget {
+  const BotonGuardar({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return FilledButton(
+      onPressed: () {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Cambios guardados'),
+            action: SnackBarAction(label: 'Deshacer', onPressed: () {}),
+          ),
+        );
+      },
+      child: const Text('Guardar'),
+    );
+  }
+}
+```
+
+### Diálogos que devuelven un valor
+
+`showDialog` empuja una ruta nueva sobre el `Navigator`, igual que una pantalla, y devuelve un `Future` que termina cuando esa ruta se cierra. El valor con el que la cierras (`Navigator.pop(context, valor)`) es el resultado del Future. Es el mismo mecanismo que usarás para que una pantalla devuelva un dato en la lección 3.
+
+```dart
+final borrar = await showDialog<bool>(
+  context: context,
+  builder: (context) => AlertDialog(
+    title: const Text('¿Borrar la lista?'),
+    actions: [
+      TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancelar')),
+      FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Borrar')),
+    ],
+  ),
+);
+```
+
+Dos detalles. El `builder` recibe su propio `context`, el de la ruta del diálogo: ese es el que cierras. Y el tipo es `bool?`, no `bool`: si el usuario toca fuera del diálogo o pulsa atrás en Android, la ruta se cierra sin valor y el Future termina en `null`. Si no quieres permitirlo, `barrierDismissible: false`.
+
+`showModalBottomSheet` funciona igual: devuelve un `Future<T?>` y se cierra con `Navigator.pop(context, valor)`.
+
+```dart
+final orden = await showModalBottomSheet<String>(
+  context: context,
+  showDragHandle: true,
+  builder: (context) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      ListTile(title: const Text('Más baratos primero'), onTap: () => Navigator.pop(context, 'precio')),
+      ListTile(title: const Text('Más nuevos primero'), onTap: () => Navigator.pop(context, 'fecha')),
+    ],
+  ),
+);
+```
+
+```flutter ejercicio id="m5l1-confirmar" titulo="Un diálogo de confirmación"
+import 'package:flutter/material.dart';
+
+// Completa confirmarBorrado: muestra un AlertDialog con el título
+// "¿Borrar el producto?" y dos botones, "Cancelar" y "Borrar".
+// Devuelve true solo si el usuario pulsa Borrar. Con Cancelar o
+// tocando fuera del diálogo, devuelve false.
+Future<bool> confirmarBorrado(BuildContext context) async {
+  return false;
+}
+```
+
+```dart prueba para="m5l1-confirmar"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+// Una pantalla de prueba que llama a tu función y muestra lo que devolvió.
+class _Pantalla extends StatefulWidget {
+  const _Pantalla();
+
+  @override
+  State<_Pantalla> createState() => _PantallaState();
+}
+
+class _PantallaState extends State<_Pantalla> {
+  String _resultado = 'sin respuesta';
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Column(
+        children: [
+          TextButton(
+            onPressed: () async {
+              final ok = await confirmarBorrado(context);
+              setState(() => _resultado = 'resultado: $ok');
+            },
+            child: const Text('Quitar del catálogo'),
+          ),
+          Text(_resultado),
+        ],
+      ),
+    );
+  }
+}
+
+Future<void> abrir(WidgetTester tester) async {
+  await tester.pumpWidget(const MaterialApp(home: _Pantalla()));
+  await tester.tap(find.text('Quitar del catálogo'));
+  await tester.pumpAndSettle();
+}
+
+void main() {
+  testWidgets('abre un diálogo con la pregunta', (tester) async {
+    await abrir(tester);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(find.text('¿Borrar el producto?'), findsOneWidget);
+  });
+
+  testWidgets('Borrar devuelve true', (tester) async {
+    await abrir(tester);
+    await tester.tap(find.text('Borrar'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.text('resultado: true'), findsOneWidget);
+  });
+
+  testWidgets('Cancelar devuelve false', (tester) async {
+    await abrir(tester);
+    await tester.tap(find.text('Cancelar'));
+    await tester.pumpAndSettle();
+    expect(find.text('resultado: false'), findsOneWidget);
+  });
+
+  testWidgets('tocar fuera del diálogo devuelve false', (tester) async {
+    await abrir(tester);
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(find.text('resultado: false'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m5l1-confirmar"
+import 'package:flutter/material.dart';
+
+Future<bool> confirmarBorrado(BuildContext context) async {
+  final respuesta = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: const Text('¿Borrar el producto?'),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Cancelar')),
+        FilledButton(onPressed: () => Navigator.pop(context, true), child: const Text('Borrar')),
+      ],
+    ),
+  );
+  return respuesta ?? false;
+}
+```
+
+La prueba toca la esquina de la pantalla con `tapAt` para simular el toque fuera del diálogo. Sin el `?? false`, ese caso devolvería `null` y tu función no podría prometer un `bool`.
+
+## ListTile, Card y ExpansionTile
+
+Estos tres resuelven la mayoría de las filas y tarjetas de una app de gestión:
+
+```dart
+Card(
+  child: Column(
+    children: [
+      ListTile(
+        leading: const Icon(Icons.menu_book),
+        title: const Text('Cien años de soledad'),
+        subtitle: const Text('Disponible: 3 ejemplares'),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () {},
+      ),
+      const ExpansionTile(
+        title: Text('Detalles'),
+        children: [ListTile(title: Text('Estante B-12')), ListTile(title: Text('Edición de bolsillo'))],
+      ),
+    ],
+  ),
+)
+```
+
+- `ListTile` tiene huecos fijos (`leading`, `title`, `subtitle`, `trailing`) con alturas y márgenes de Material: no armes tus filas con `Row` si un `ListTile` sirve. Con `onTap` se vuelve tocable y muestra el efecto de tinta.
+- `Card` es una superficie con esquinas redondeadas. En Material 3 hay tres variantes: `Card` (elevada, con sombra leve), `Card.filled` y `Card.outlined`.
+- `ExpansionTile` es un `ListTile` que se despliega y muestra `children`. Sirve para preguntas frecuentes o detalles opcionales.
+
+`CheckboxListTile`, `SwitchListTile` y `RadioListTile` son `ListTile`s con el control incluido: toda la fila es tocable, no solo el cuadrito, lo que en un teléfono importa mucho.
+
+## Cuándo usar Cupertino
+
+Flutter trae también los componentes de iOS en `package:flutter/cupertino.dart`: `CupertinoButton`, `CupertinoSwitch`, `CupertinoNavigationBar`, `CupertinoAlertDialog`. Hay tres caminos:
+
+1. **Material en todas las plataformas.** Lo más común y lo más barato de mantener. Material 3 se ve bien en iOS, y la mayoría de las apps de negocio lo hacen así.
+2. **Material con piezas adaptativas.** Varios componentes tienen un constructor `.adaptive` que dibuja la versión de iOS en iPhone y la de Material en el resto: `Switch.adaptive`, `Checkbox.adaptive`, `Radio.adaptive`, `Slider.adaptive`, `CircularProgressIndicator.adaptive`, y `showAdaptiveDialog` con `AlertDialog.adaptive`. Es un buen equilibrio para los controles que el usuario de iOS reconoce al instante.
+3. **Una app Cupertino completa** (`CupertinoApp`). Solo si la app es exclusiva de iOS y el diseño lo exige. Duplicar las dos interfaces cuesta el doble.
+
+Para el proyecto de este curso, el camino 1 o el 2.
+
+<Nota tipo="dato">
+En las pruebas de widgets la plataforma es Android por defecto, así que un `.adaptive` dibuja la versión Material. Para probar la de iOS, `debugDefaultTargetPlatformOverride = TargetPlatform.iOS` al principio de la prueba, y vuelve a `null` antes de que termine.
+</Nota>
+
+<Quiz preguntas={[
+  {
+    p: "Una pantalla de pago tiene Pagar, Aplicar cupón y Cancelar. ¿Qué botones usas?",
+    opciones: ["Tres `FilledButton`, porque todas son acciones", "`FilledButton` para Pagar, `OutlinedButton` para Aplicar cupón y `TextButton` para Cancelar", "`ElevatedButton` para Pagar, porque es el botón principal de Material"],
+    correcta: 1,
+    explicacion: "Los botones se eligen por énfasis y solo una acción debería ser de énfasis alto. `ElevatedButton` era el principal en Material 2; en Material 3 lo es `FilledButton`."
+  },
+  {
+    p: "Pones `Switch(value: _activo, onChanged: (v) {})` y el interruptor no se mueve al tocarlo. ¿Por qué?",
+    opciones: ["Falta `enabled: true`", "El Switch es controlado: muestra `_activo`, y nadie actualiza `_activo` con `setState`", "Hay que envolverlo en un `RadioGroup`"],
+    correcta: 1,
+    explicacion: "Los controles de Material no guardan su valor. Te avisan con `onChanged` y tú decides: `onChanged: (v) => setState(() => _activo = v)`."
+  },
+  {
+    p: "`await showDialog<bool>(...)` devuelve `null`. ¿Qué pasó?",
+    opciones: ["El usuario tocó fuera del diálogo o pulsó atrás", "El diálogo lanzó una excepción", "Olvidaste el `async` en el builder"],
+    correcta: 0,
+    explicacion: "Si la ruta del diálogo se cierra sin `Navigator.pop(context, valor)`, el Future termina en `null`. Por eso el tipo es `bool?`."
+  },
+  {
+    p: "Un compañero escribe `Radio(value: 'a', groupValue: _x, onChanged: ...)` en Flutter 3.44. ¿Qué le dices?",
+    opciones: ["Nada, es la forma correcta", "Que no compila", "Que compila pero está obsoleto: el `groupValue` y el `onChanged` van en un `RadioGroup` que envuelve a los radios"],
+    correcta: 2,
+    explicacion: "Esos parámetros están marcados como obsoletos. Funcionan y el analizador avisa con `deprecated_member_use`, pero se eliminarán."
+  },
+  {
+    p: "¿Qué componente usas para cinco secciones principales en un teléfono?",
+    opciones: ["`NavigationRail`", "`NavigationBar`", "`TabBar` dentro del AppBar"],
+    correcta: 1,
+    explicacion: "`NavigationBar` es la navegación principal en pantallas angostas. `NavigationRail` es su versión para pantallas medianas y anchas."
+  }
+]} />
