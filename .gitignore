@@ -20,3 +20,6 @@ Thumbs.db
 .vscode/
 .idea/
 graphify-out/
+
+# Local tool config
+.claude/

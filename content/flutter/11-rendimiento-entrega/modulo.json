@@ -1,0 +1,14 @@
+{
+  "numero": 11,
+  "titulo": "Rendimiento, CI/CD y distribución",
+  "resumen": "DevTools, perfiles de rendimiento, flavors, CI y publicación en cada tienda.",
+  "icono": "gauge",
+  "temas": [
+    "DevTools",
+    "Rebuilds y jank",
+    "Flavors",
+    "CI/CD",
+    "Play Store y App Store",
+    "Web y escritorio"
+  ]
+}

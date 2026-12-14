@@ -1,0 +1,13 @@
+{
+  "numero": 8,
+  "titulo": "Datos y red",
+  "resumen": "dio con interceptores, serialización con freezed, repositorios, almacenamiento local y modo sin conexión.",
+  "icono": "database",
+  "temas": [
+    "dio",
+    "Interceptores",
+    "freezed y json_serializable",
+    "Almacenamiento local",
+    "Caché y offline"
+  ]
+}

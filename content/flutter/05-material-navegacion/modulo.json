@@ -1,0 +1,13 @@
+{
+  "numero": 5,
+  "titulo": "Material 3, temas y navegación",
+  "resumen": "Componentes Material 3, temas claro y oscuro, go_router, formularios e internacionalización.",
+  "icono": "navigation",
+  "temas": [
+    "Material 3",
+    "ThemeData y ColorScheme",
+    "go_router",
+    "Formularios",
+    "i18n"
+  ]
+}

@@ -1,0 +1,152 @@
+---
+titulo: Variables, tipos y null safety
+resumen: var, final y const, los tipos básicos de Dart y por qué el compilador no te deja usar un null sin avisar.
+minutos: 25
+tarjetas:
+  - id: dart-final-vs-const
+    frente: "¿Qué diferencia hay entre `final` y `const`?"
+    reverso: "`final` se asigna una sola vez, en tiempo de ejecución. `const` debe conocerse al compilar y el valor es inmutable en profundidad."
+  - id: dart-nullable
+    frente: "¿Qué significa el `?` en `String? nombre`?"
+    reverso: "Que la variable puede valer `null`. Sin `?`, el compilador garantiza que nunca será null."
+  - id: dart-operador-coalescente
+    frente: "¿Qué devuelve `a ?? b`?"
+    reverso: "`a` si no es null; si es null, `b`."
+  - id: dart-late
+    frente: "¿Para qué sirve `late`?"
+    reverso: "Para declarar una variable no nula que se inicializa después. Si la lees antes de asignarla, lanza un error en ejecución."
+---
+
+Todo lo que harás en Flutter pasa por variables: el texto de un botón, la lista de un `ListView`, el estado de un Cubit. Esta lección cubre cómo se declaran, qué tipos existen y la regla que más errores evita en Dart: **null safety**.
+
+## Declarar: var, final y const
+
+Dart infiere el tipo cuando inicializas la variable, así que casi nunca necesitas escribirlo.
+
+```dart
+var ciudad = 'Caracas';     // String, se puede reasignar
+final creada = DateTime.now(); // se asigna una vez, en ejecución
+const pi = 3.14159;            // se conoce al compilar
+```
+
+<Nota tipo="clave">
+Usa `final` por defecto. Cambia a `var` solo si de verdad vas a reasignar. En Flutter, `const` en un widget le dice al framework que puede reutilizarlo sin reconstruirlo.
+</Nota>
+
+La diferencia entre `final` y `const` importa:
+
+- `final`: el valor se calcula al ejecutar el programa y no se puede reasignar. `DateTime.now()` sirve con `final`, no con `const`.
+- `const`: el valor tiene que existir al compilar. Además es inmutable en profundidad: una lista `const` no acepta `add`.
+
+```dart
+final lista = [1, 2];
+lista.add(3);        // bien: la variable no cambia, la lista sí
+
+const fija = [1, 2];
+fija.add(3);         // error en ejecución: lista inmodificable
+```
+
+## Tipos básicos
+
+| Tipo | Ejemplo | Para qué |
+|---|---|---|
+| `int` | `42` | Enteros |
+| `double` | `3.5` | Decimales |
+| `num` | `42` o `3.5` | Cualquiera de los dos |
+| `String` | `'hola'` | Texto |
+| `bool` | `true` | Verdadero o falso |
+
+Los `String` admiten interpolación con `$variable` o `${expresión}`, y texto de varias líneas con triple comilla.
+
+```dart
+final nombre = 'Ana';
+final edad = 30;
+print('$nombre tiene $edad años y el próximo año tendrá ${edad + 1}');
+```
+
+```dart ejercicio id="m1l1-interpolacion" titulo="Interpolación" esperado="Moisés estudia Flutter 2 horas al día"
+void main() {
+  final nombre = 'Moisés';
+  final tema = 'Flutter';
+  final horas = 2;
+  // Cambia esta línea para que use interpolación con las tres variables
+  print('Hola');
+}
+```
+
+## Null safety
+
+En Dart, una variable de tipo `String` **nunca** puede valer `null`. Si necesitas que pueda faltar, lo dices con `?`:
+
+```dart
+String nombre = 'Ana';
+nombre = null;     // error de compilación
+
+String? apodo;     // empieza en null y está permitido
+```
+
+Así el compilador te obliga a manejar el caso vacío antes de usar el valor. Estos son los operadores que usarás todo el tiempo:
+
+| Operador | Qué hace | Ejemplo |
+|---|---|---|
+| `?.` | Accede solo si no es null | `apodo?.length` |
+| `??` | Valor por defecto si es null | `apodo ?? 'sin apodo'` |
+| `??=` | Asigna solo si es null | `apodo ??= 'Anita'` |
+| `!` | Afirma que no es null | `apodo!.length` |
+
+<Nota tipo="cuidado">
+`!` apaga la protección del compilador. Si te equivocas, la app se cae con *Null check operator used on a null value*, uno de los errores más comunes en Flutter. Prefiere `??` o un `if`.
+</Nota>
+
+Dart también entiende los `if`: después de comprobar que algo no es null, lo trata como no nulo sin que uses `!`.
+
+```dart
+String? correo = leerCorreo();
+if (correo != null) {
+  print(correo.toUpperCase()); // aquí correo ya es String
+}
+```
+
+```dart ejercicio id="m1l1-null" titulo="Un valor que puede faltar" esperado="Invitado\n5"
+String? leerUsuario() => null;
+
+void main() {
+  final usuario = leerUsuario();
+  // 1. Imprime el usuario o la palabra Invitado si es null
+  // 2. Imprime cuántas letras tiene lo que imprimiste
+  print(usuario);
+}
+```
+
+### late
+
+`late` sirve para una variable no nula que vas a asignar después, por ejemplo en `initState` de un widget. Si la lees antes de asignarla, falla en ejecución, así que úsala solo cuando estés seguro del orden.
+
+```dart
+late final String token;
+
+void iniciarSesion() {
+  token = 'abc123';
+}
+```
+
+<Quiz preguntas={[
+  {
+    p: "¿Cuál de estas declaraciones compila?",
+    opciones: ["`const ahora = DateTime.now();`", "`final ahora = DateTime.now();`", "`String nombre = null;`"],
+    correcta: 1,
+    explicacion: "`DateTime.now()` solo se conoce al ejecutar, así que no puede ser `const`. Y un `String` sin `?` no acepta null."
+  },
+  {
+    p: "Si `String? apodo = null;`, ¿qué imprime `print(apodo ?? 'nadie');`?",
+    opciones: ["`null`", "`nadie`", "Un error de compilación"],
+    correcta: 1,
+    explicacion: "`??` devuelve el lado derecho cuando el izquierdo es null."
+  },
+  {
+    p: "¿Qué pasa si usas `apodo!.length` y `apodo` vale null?",
+    opciones: ["Devuelve 0", "No compila", "La app lanza un error en ejecución"],
+    correcta: 2,
+    explicacion: "Compila porque `!` le promete al compilador que no es null. Si la promesa es falsa, falla en ejecución."
+  }
+]} />

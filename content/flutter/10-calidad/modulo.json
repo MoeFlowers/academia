@@ -1,0 +1,14 @@
+{
+  "numero": 10,
+  "titulo": "Calidad y pruebas",
+  "resumen": "Pruebas unitarias, de widget, golden e integración; análisis estático y convenciones.",
+  "icono": "flask",
+  "temas": [
+    "Pruebas unitarias",
+    "bloc_test",
+    "Pruebas de widget",
+    "Golden tests",
+    "Integración",
+    "Análisis estático"
+  ]
+}

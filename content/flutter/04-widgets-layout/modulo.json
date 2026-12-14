@@ -1,0 +1,14 @@
+{
+  "numero": 4,
+  "titulo": "Widgets y layout",
+  "resumen": "El modelo mental de Flutter: árbol de widgets, BuildContext, ciclo de vida y cómo se reparten las medidas.",
+  "icono": "layout",
+  "temas": [
+    "Árbol de widgets",
+    "Stateless y Stateful",
+    "Ciclo de vida",
+    "Row, Column, Stack",
+    "Restricciones",
+    "Listas y slivers"
+  ]
+}

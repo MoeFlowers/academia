@@ -1,0 +1,14 @@
+{
+  "numero": 6,
+  "titulo": "Estado con Cubit",
+  "resumen": "flutter_bloc desde cero: estados inmutables, emit, BlocBuilder, BlocListener y patrones avanzados.",
+  "icono": "layers",
+  "temas": [
+    "setState y sus límites",
+    "Cubit y emit",
+    "Estados sellados",
+    "BlocProvider y BlocBuilder",
+    "BlocListener",
+    "HydratedCubit"
+  ]
+}
