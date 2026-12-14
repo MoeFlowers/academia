@@ -17,13 +17,13 @@ export interface Diagnostic {
   message: string;
 }
 
-async function post<T>(path: string, code: string): Promise<T> {
+async function post<T>(path: string, payload: Record<string, string>): Promise<T> {
   let r: Response;
   try {
     r = await fetch(path, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ code }),
+      body: JSON.stringify(payload),
     });
   } catch {
     throw new Error('el runner no responde en 127.0.0.1:3311.');
@@ -34,9 +34,21 @@ async function post<T>(path: string, code: string): Promise<T> {
   return body as T;
 }
 
-export const runCode = (code: string) => post<RunResult>('/api/run', code);
+export const runCode = (code: string) => post<RunResult>('/api/run', { code });
 export const analyzeCode = (code: string) =>
-  post<{ status: 'ok' | 'timeout'; diagnostics: Diagnostic[] }>('/api/analyze', code);
+  post<{ status: 'ok' | 'timeout'; diagnostics: Diagnostic[] }>('/api/analyze', { code });
+
+export interface FlutterTestResult {
+  /** ok = all tests pass; fallo = a test failed; error = it did not compile. */
+  status: 'ok' | 'fallo' | 'error' | 'timeout';
+  tests: Array<{ name: string; result: 'success' | 'failure' | 'error'; error?: string }>;
+  prints: string[];
+  compileError?: string;
+  durationMs: number;
+}
+
+/** Widget exercises: the runner writes the code and its hidden test into a Flutter project and runs flutter test. */
+export const flutterTest = (code: string, prueba: string) => post<FlutterTestResult>('/api/flutter-test', { code, prueba });
 
 export type RunnerHealth = { state: 'comprobando' } | { state: 'listo'; dart: string } | { state: 'apagado' };
 

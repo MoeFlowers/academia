@@ -1,10 +1,14 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { analyzeDart, dartVersion, resolveDartExe, runDart } from './dart.ts';
 import { isProgress, readProgress, writeProgress } from './progress.ts';
+import { FlutterRunner, resolveFlutterBin } from './flutter.ts';
+import { join } from 'node:path';
 
 export interface RunnerOptions {
   dataDir: string;
   dartExe?: string;
+  /** Reusable Flutter project for widget exercises. Defaults to <dataDir>/flutter-plantilla (local, not in git). */
+  flutterProjectDir?: string;
 }
 
 const MAX_BODY = 100 * 1024;
@@ -79,6 +83,7 @@ const codeFrom = (body: unknown): string => {
 
 export function createRunnerServer(opts: RunnerOptions): Server {
   const dartExe = opts.dartExe ?? resolveDartExe();
+  const flutter = new FlutterRunner(resolveFlutterBin(), opts.flutterProjectDir ?? join(opts.dataDir, 'flutter-plantilla'));
   let version: string | null | undefined;
   let running = 0;
 
@@ -110,6 +115,13 @@ export function createRunnerServer(opts: RunnerOptions): Server {
         case 'POST /api/analyze': {
           const code = codeFrom(await readJson(req));
           return send(res, 200, await guarded(() => analyzeDart(dartExe, code)));
+        }
+        case 'POST /api/flutter-test': {
+          const body = await readJson(req);
+          const code = codeFrom(body);
+          const prueba = (body as { prueba?: unknown }).prueba;
+          if (typeof prueba !== 'string') throw new HttpError(400, 'Expected { code: string, prueba: string }');
+          return send(res, 200, await flutter.test(code, prueba));
         }
         case 'GET /api/progress':
           return send(res, 200, readProgress(opts.dataDir));

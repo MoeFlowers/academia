@@ -70,7 +70,7 @@ function killTree(pid: number | undefined) {
   }
 }
 
-interface Captured {
+export interface Captured {
   stdout: string;
   stderr: string;
   exitCode: number | null;
@@ -79,10 +79,18 @@ interface Captured {
   durationMs: number;
 }
 
-function capture(exe: string, args: string[], cwd: string, timeoutMs: number, maxOutputBytes: number): Promise<Captured> {
+export function capture(
+  exe: string,
+  args: string[],
+  cwd: string,
+  timeoutMs: number,
+  maxOutputBytes: number,
+  shell = false,
+): Promise<Captured> {
   return new Promise((resolve) => {
     const started = Date.now();
-    const child = spawn(exe, args, { cwd, detached: !isWindows, windowsHide: true });
+    // shell: Windows can only start .bat files (flutter.bat) through cmd.
+    const child = spawn(exe, args, { cwd, detached: !isWindows, windowsHide: true, shell });
     let stdout = '';
     let stderr = '';
     let truncated = false;

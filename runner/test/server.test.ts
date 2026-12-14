@@ -50,6 +50,11 @@ describe('security', () => {
     expect(r.status).toBe(413);
   });
 
+  it('rejects a flutter test without prueba', async () => {
+    const r = await post('/api/flutter-test', { code: 'class A {}' });
+    expect(r.status).toBe(400);
+  });
+
   it('rejects missing code', async () => {
     const r = await post('/api/run', { nope: 1 });
     expect(r.status).toBe(400);

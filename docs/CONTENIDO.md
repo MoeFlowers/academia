@@ -64,6 +64,64 @@ Reglas:
 - Solo `dart:core`, `dart:async`, `dart:math`, `dart:convert`, `dart:isolate`, `dart:collection`. Sin paquetes, sin red, sin leer archivos. Cada ejecución tiene 10 segundos.
 - Si usas `Future.delayed`, que sean milisegundos, no segundos.
 
+## Ejercicio de Flutter (widgets)
+
+Desde el módulo 4 el código es de Flutter y no corre con `dart run`. Un ejercicio de widgets tiene tres bloques: el código del alumno (` ```flutter ejercicio `), una prueba de widgets oculta (` ```dart prueba `) y la solución (` ```flutter solucion `). El botón Probar copia el código a `lib/ejercicio.dart` de un proyecto Flutter local y ejecuta la prueba con `flutter test`.
+
+````md
+```flutter ejercicio id="m4l1-saludo" titulo="Tu primer widget"
+import 'package:flutter/material.dart';
+
+// Haz que Saludo muestre el texto "Hola, Flutter".
+class Saludo extends StatelessWidget {
+  const Saludo({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const SizedBox();
+  }
+}
+```
+
+```dart prueba para="m4l1-saludo"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('muestra el saludo', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Saludo()));
+    expect(find.text('Hola, Flutter'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m4l1-saludo"
+import 'package:flutter/material.dart';
+
+class Saludo extends StatelessWidget {
+  const Saludo({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Text('Hola, Flutter');
+  }
+}
+```
+````
+
+Reglas:
+
+- La prueba importa el código con `import 'package:ejercicio/ejercicio.dart';`. El alumno puede verla con "Ver la prueba que se aplica", así que escríbela legible y con nombres de prueba en español que digan qué se espera ("el botón suma uno").
+- La solución debe pasar todas las pruebas. El código inicial debe compilar y **no** pasarlas (si ya pasa, no hay ejercicio). Si el ejercicio es arreglar un error de compilación, agrega `arranque="falla"`.
+- Solo `package:flutter` y `package:flutter_test`. Sin paquetes de pub, sin red, sin imágenes de red.
+- En las pruebas, el texto usa la fuente Ahem: cada letra es un cuadrado del tamaño de la fuente (14 px por defecto). La pantalla de prueba mide 800 × 600. Úsalo para comprobar tamaños con `tester.getSize`.
+- Busca por `Key` (`find.byKey(const Key('total'))`) cuando el texto no basta, y dile al alumno qué `Key` debe poner.
+- Una animación que nunca termina hace fallar `pumpAndSettle`: usa `pump(duración)`.
+- `print` dentro de la prueba aparece en el panel de salida; úsalo poco.
+
+Para comprobar solo una lección: `pnpm check:ejercicios flutter/04-widgets-layout/01`. Cada prueba tarda unos 4 segundos; la primera vez, unos 15 mientras se crea el proyecto.
+
 ## Bloques de código de ejemplo
 
 Con ` ```dart ` normal. Si el bloque muestra un error a propósito, dilo en un comentario (`// error de compilación`). Los ejemplos que sí deberían compilar tienen que compilar con el Dart instalado (3.12): pruébalos.
