@@ -18,11 +18,17 @@ export interface Diagnostic {
 }
 
 async function post<T>(path: string, code: string): Promise<T> {
-  const r = await fetch(path, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ code }),
-  });
+  let r: Response;
+  try {
+    r = await fetch(path, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code }),
+    });
+  } catch {
+    throw new Error('el runner no responde en 127.0.0.1:3311.');
+  }
+  if (r.status === 502 || r.status === 504) throw new Error('el runner no responde en 127.0.0.1:3311.');
   const body = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error((body as { error?: string }).error ?? `El runner respondió ${r.status}`);
   return body as T;
