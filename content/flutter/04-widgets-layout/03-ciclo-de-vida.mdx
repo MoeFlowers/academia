@@ -1,0 +1,643 @@
+---
+titulo: El ciclo de vida de un State
+resumen: En qué orden llama Flutter a los métodos de un State, dónde abrir y dónde cerrar timers, streams y controllers, y cómo evitar el clásico setState() called after dispose().
+minutos: 35
+tarjetas:
+  - id: m4-orden-ciclo-vida
+    frente: "¿En qué orden se llaman los métodos de un State desde que se crea hasta que desaparece?"
+    reverso: "`createState`, `initState`, `didChangeDependencies`, `build`; luego `didUpdateWidget` y `build` cada vez que el padre lo reconstruye; al final `deactivate` y `dispose`."
+  - id: m4-dispose-que-liberar
+    frente: "¿Qué tienes que liberar en `dispose`?"
+    reverso: "Todo lo que abriste en el State: cancelar `Timer`s y `StreamSubscription`s, quitar listeners y llamar a `dispose()` de los controllers (`TextEditingController`, `AnimationController`...)."
+  - id: m4-mounted-tras-await
+    frente: "¿Qué compruebas antes de llamar a `setState` después de un `await`?"
+    reverso: "`if (!mounted) return;`. Mientras esperabas, el widget pudo salir del árbol, y `setState` sobre un State desechado lanza un error."
+  - id: m4-of-en-initstate
+    frente: "¿Por qué no puedes llamar a `Theme.of(context)` en `initState`?"
+    reverso: "Porque te suscribe a un widget heredado y Flutter no lo permite antes de que termine `initState` (lanza un error). Hazlo en `build` o en `didChangeDependencies`."
+  - id: m4-didupdatewidget
+    frente: "¿Para qué sirve `didUpdateWidget(oldWidget)`?"
+    reverso: "Para reaccionar cuando el padre pasa un widget nuevo con otros parámetros: comparas `oldWidget.x` con `widget.x` y reinicias lo que dependa de ese valor (un contador, una suscripción)."
+---
+
+En el módulo 3 aprendiste que un `Timer.periodic` o un `listen` sin cancelar dejan código vivo que nadie necesita. En Flutter el lugar natural para crear esas cosas es un `State`, y el lugar para cerrarlas es su `dispose`. Esta lección recorre los métodos que Flutter llama a lo largo de la vida de un State, en orden, y lo que conviene hacer en cada uno. Es la diferencia entre una pantalla que funciona en la demo y una que sigue funcionando después de abrirla y cerrarla cien veces.
+
+## Los métodos, en orden
+
+```dart
+import 'package:flutter/material.dart';
+
+class Pantalla extends StatefulWidget {
+  const Pantalla({super.key, required this.id});
+
+  final int id;
+
+  @override
+  State<Pantalla> createState() => _PantallaState(); // 1
+}
+
+class _PantallaState extends State<Pantalla> {
+  @override
+  void initState() {
+    super.initState(); // 2: una vez. Crea controllers, timers, suscripciones.
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies(); // 3: tras initState y cuando cambia un heredado que usas.
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Text('${widget.id}'); // 4: muchas veces. Solo describe la interfaz.
+  }
+
+  @override
+  void didUpdateWidget(Pantalla oldWidget) {
+    super.didUpdateWidget(oldWidget); // 5: el padre pasó un widget nuevo.
+  }
+
+  @override
+  void deactivate() {
+    super.deactivate(); // 6: el elemento sale del árbol (quizá vuelva).
+  }
+
+  @override
+  void dispose() {
+    super.dispose(); // 7: sale para siempre. Libera todo.
+  }
+}
+```
+
+Si montas este widget, el padre lo reconstruye con otro `id`, cambia el tamaño de la pantalla y por último lo quitas, el orden real es:
+
+```
+createState, initState, didChangeDependencies, build,
+didUpdateWidget, build,
+didChangeDependencies, build,
+deactivate, dispose
+```
+
+(El tercer renglón ocurre porque el `build` lee `MediaQuery.sizeOf(context)`; sin esa dependencia, cambiar el tamaño no lo provoca.)
+
+| Método | Cuántas veces | Para qué |
+|---|---|---|
+| `createState` | Una por elemento | Crear el objeto State. Nada más. |
+| `initState` | Una | Inicializar: controllers, `Timer`, `listen`, la primera carga de datos. |
+| `didChangeDependencies` | Tras `initState` y cuando cambia un widget heredado que usas | Trabajo que depende de `Theme`, `MediaQuery` o similares y no es solo pintar. |
+| `build` | Muchas | Describir la interfaz. Sin efectos secundarios: puede correr en cada fotograma. |
+| `didUpdateWidget` | Cada vez que el padre lo reconstruye | Comparar `oldWidget` con `widget` y reaccionar si cambió algo importante. |
+| `deactivate` | Al salir del árbol | Raro de usar. El elemento podría reinsertarse en otro lugar en el mismo fotograma. |
+| `dispose` | Una | Liberar todo lo que creaste en `initState`. |
+
+En los métodos que sobrescribes, `super.initState()` va primero y `super.dispose()` va al final: primero se prepara la base y después lo tuyo; al cerrar, primero lo tuyo y después la base.
+
+## No uses of(context) heredados en initState
+
+En `initState` el State ya tiene `context`, pero todavía no puede suscribirse a widgets heredados. Si llamas a `Theme.of(context)` o `MediaQuery.sizeOf(context)` ahí, Flutter lanza un error que empieza así:
+
+```
+dependOnInheritedWidgetOfExactType<_InheritedTheme>() or dependOnInheritedElement()
+was called before _MiState.initState() completed.
+```
+
+La razón: esas llamadas te suscriben a los cambios del tema, y una suscripción hecha en `initState` no se volvería a ejecutar cuando el tema cambie. Las opciones son leer el valor en `build` (lo normal) o, si necesitas hacer algo con él fuera de `build`, en `didChangeDependencies`, que corre justo después de `initState` y otra vez cada vez que esa dependencia cambia.
+
+<Nota tipo="dato">
+`ScaffoldMessenger.of(context)` y `Navigator.of(context)` dentro de un callback (`onPressed`, la respuesta de un `await`) están bien: para entonces `initState` terminó hace rato. La restricción es solo para el cuerpo de `initState`.
+</Nota>
+
+## dispose: cierra lo que abriste
+
+Todo lo que creas en `initState` y sigue vivo por su cuenta tiene que cerrarse en `dispose`:
+
+| Recurso | Cómo se libera |
+|---|---|
+| `Timer` y `Timer.periodic` | `timer.cancel()` |
+| `StreamSubscription` | `suscripcion.cancel()` |
+| Un listener en un `ChangeNotifier` o `ValueNotifier` | `notifier.removeListener(oyente)` |
+| `TextEditingController`, `ScrollController`, `AnimationController`, `FocusNode` | `controller.dispose()` |
+
+Si no lo haces, pasan dos cosas. Primero, una fuga de memoria: el timer o el stream guardan una referencia a tu callback, el callback a tu State y el State a todo lo que contiene, así que nada de eso se libera aunque la pantalla ya no exista. Segundo, el callback sigue corriendo y llama a `setState` sobre un State desechado, lo que en modo debug lanza `setState() called after dispose()`.
+
+La regla práctica: por cada cosa que abres en `initState`, escribe en ese momento la línea que la cierra en `dispose`.
+
+```dart
+import 'package:flutter/material.dart';
+
+class Buscador extends StatefulWidget {
+  const Buscador({super.key});
+
+  @override
+  State<Buscador> createState() => _BuscadorState();
+}
+
+class _BuscadorState extends State<Buscador> {
+  final _texto = TextEditingController();
+
+  @override
+  void dispose() {
+    _texto.dispose(); // el controller tiene listeners internos que liberar
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => TextField(controller: _texto);
+}
+```
+
+En las pruebas de widgets, `await tester.pumpWidget(const SizedBox())` reemplaza todo el árbol por una caja vacía: tu widget sale del árbol y Flutter llama a su `dispose`. Así se comprueba la limpieza.
+
+```flutter ejercicio id="m4l3-stream" titulo="Cancelar la suscripción"
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+// UltimoMensaje escucha un stream en initState y muestra el último mensaje.
+// Nunca cancela la suscripción: guarda la StreamSubscription en un campo
+// y cancélala en dispose.
+class UltimoMensaje extends StatefulWidget {
+  const UltimoMensaje({super.key, required this.mensajes});
+
+  final Stream<String> mensajes;
+
+  @override
+  State<UltimoMensaje> createState() => _UltimoMensajeState();
+}
+
+class _UltimoMensajeState extends State<UltimoMensaje> {
+  String _texto = 'Sin mensajes';
+
+  @override
+  void initState() {
+    super.initState();
+    widget.mensajes.listen((mensaje) {
+      setState(() => _texto = mensaje);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Text(_texto);
+}
+```
+
+```dart prueba para="m4l3-stream"
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('muestra cada mensaje que llega', (tester) async {
+    final controlador = StreamController<String>();
+    await tester.pumpWidget(MaterialApp(home: UltimoMensaje(mensajes: controlador.stream)));
+    expect(find.text('Sin mensajes'), findsOneWidget);
+
+    controlador.add('Hola');
+    await tester.pump();
+    expect(find.text('Hola'), findsOneWidget);
+  });
+
+  testWidgets('cancela la suscripción al salir del árbol', (tester) async {
+    final controlador = StreamController<String>();
+    await tester.pumpWidget(MaterialApp(home: UltimoMensaje(mensajes: controlador.stream)));
+    expect(controlador.hasListener, isTrue);
+
+    await tester.pumpWidget(const SizedBox());
+    expect(controlador.hasListener, isFalse, reason: 'la suscripción sigue viva después de dispose');
+  });
+}
+```
+
+```flutter solucion para="m4l3-stream"
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+class UltimoMensaje extends StatefulWidget {
+  const UltimoMensaje({super.key, required this.mensajes});
+
+  final Stream<String> mensajes;
+
+  @override
+  State<UltimoMensaje> createState() => _UltimoMensajeState();
+}
+
+class _UltimoMensajeState extends State<UltimoMensaje> {
+  String _texto = 'Sin mensajes';
+  late final StreamSubscription<String> _suscripcion;
+
+  @override
+  void initState() {
+    super.initState();
+    _suscripcion = widget.mensajes.listen((mensaje) {
+      setState(() => _texto = mensaje);
+    });
+  }
+
+  @override
+  void dispose() {
+    _suscripcion.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Text(_texto);
+}
+```
+
+`StreamBuilder`, que verás más adelante, hace esta suscripción y esta cancelación por ti. Cuando llamas a `listen` a mano, como aquí, la limpieza es tuya.
+
+### Timers y tiempo falso
+
+En `flutter test` el reloj es falso: un `Timer` de un segundo no espera un segundo real, avanza cuando la prueba hace `await tester.pump(const Duration(seconds: 1))`. Además, si al terminar la prueba queda un timer pendiente, la prueba falla con `A Timer is still pending even after the widget tree was disposed`. Es una red de seguridad que atrapa justo el olvido de esta lección.
+
+```flutter ejercicio id="m4l3-timer" titulo="Un cronómetro que se detiene"
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+// El cronómetro cuenta bien, pero su Timer.periodic sigue corriendo
+// después de que el widget sale del árbol. Guarda el Timer en un campo
+// y cancélalo en dispose.
+class Cronometro extends StatefulWidget {
+  const Cronometro({super.key});
+
+  @override
+  State<Cronometro> createState() => _CronometroState();
+}
+
+class _CronometroState extends State<Cronometro> {
+  int _segundos = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    Timer.periodic(const Duration(seconds: 1), (_) {
+      setState(() => _segundos++);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => Text('Segundos: $_segundos');
+}
+```
+
+```dart prueba para="m4l3-timer"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('suma un segundo por cada tick', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Cronometro()));
+    expect(find.text('Segundos: 0'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 3));
+    expect(find.text('Segundos: 3'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('deja de contar al salir del árbol', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Cronometro()));
+    await tester.pumpWidget(const SizedBox());
+
+    // Si el Timer sigue vivo, su próximo tick llama a setState sobre un State desechado.
+    await tester.pump(const Duration(seconds: 2));
+  });
+}
+```
+
+```flutter solucion para="m4l3-timer"
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+class Cronometro extends StatefulWidget {
+  const Cronometro({super.key});
+
+  @override
+  State<Cronometro> createState() => _CronometroState();
+}
+
+class _CronometroState extends State<Cronometro> {
+  int _segundos = 0;
+  late final Timer _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+      setState(() => _segundos++);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Text('Segundos: $_segundos');
+}
+```
+
+## mounted después de un await
+
+Hay un caso que `dispose` no cubre: una carga asíncrona que empezaste en `initState`. No es un timer que puedas cancelar; es un `await` que va a terminar cuando termine.
+
+```dart
+Future<void> _cargar() async {
+  final datos = await repositorio.obtener(); // 2 segundos de red
+  setState(() => _datos = datos);           // ¿y si el usuario ya cerró la pantalla?
+}
+```
+
+Si el usuario vuelve atrás durante esos dos segundos, el widget sale del árbol y su State se desecha. Cuando la respuesta llega, `setState` corre sobre un State muerto y lanza `setState() called after dispose()`.
+
+Todo State tiene la propiedad `mounted`: es `true` desde que se inserta en el árbol hasta que se llama a `dispose`. Después de cada `await`, antes de tocar el State o el `context`, compruébala:
+
+```dart
+Future<void> _cargar() async {
+  final datos = await repositorio.obtener();
+  if (!mounted) return;
+  setState(() => _datos = datos);
+}
+```
+
+<Nota tipo="cuidado">
+La comprobación va después de **cada** `await`, no una vez al principio de la función. Antes del primer `await` el widget seguro está montado; el riesgo aparece mientras esperas. Para el caso del `context` existe la regla del analizador `use_build_context_synchronously`, que marca su uso después de un `await` sin comprobar `mounted`.
+</Nota>
+
+```flutter ejercicio id="m4l3-mounted" titulo="Comprobar mounted"
+import 'package:flutter/material.dart';
+
+// Perfil carga el nombre al iniciar. Si sale del árbol antes de que
+// la carga termine, el setState falla. Agrega la comprobación de mounted.
+class Perfil extends StatefulWidget {
+  const Perfil({super.key, required this.cargarNombre});
+
+  final Future<String> Function() cargarNombre;
+
+  @override
+  State<Perfil> createState() => _PerfilState();
+}
+
+class _PerfilState extends State<Perfil> {
+  String? _nombre;
+
+  @override
+  void initState() {
+    super.initState();
+    _cargar();
+  }
+
+  Future<void> _cargar() async {
+    final nombre = await widget.cargarNombre();
+    setState(() => _nombre = nombre);
+  }
+
+  @override
+  Widget build(BuildContext context) => Text(_nombre ?? 'Cargando...');
+}
+```
+
+```dart prueba para="m4l3-mounted"
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('muestra el nombre cuando termina la carga', (tester) async {
+    final carga = Completer<String>();
+    await tester.pumpWidget(MaterialApp(home: Perfil(cargarNombre: () => carga.future)));
+    expect(find.text('Cargando...'), findsOneWidget);
+
+    carga.complete('Ana');
+    await tester.pump();
+    expect(find.text('Ana'), findsOneWidget);
+  });
+
+  testWidgets('no falla si sale del árbol antes de que termine la carga', (tester) async {
+    final carga = Completer<String>();
+    await tester.pumpWidget(MaterialApp(home: Perfil(cargarNombre: () => carga.future)));
+
+    await tester.pumpWidget(const SizedBox());
+    carga.complete('Ana');
+    await tester.pump();
+  });
+}
+```
+
+```flutter solucion para="m4l3-mounted"
+import 'package:flutter/material.dart';
+
+class Perfil extends StatefulWidget {
+  const Perfil({super.key, required this.cargarNombre});
+
+  final Future<String> Function() cargarNombre;
+
+  @override
+  State<Perfil> createState() => _PerfilState();
+}
+
+class _PerfilState extends State<Perfil> {
+  String? _nombre;
+
+  @override
+  void initState() {
+    super.initState();
+    _cargar();
+  }
+
+  Future<void> _cargar() async {
+    final nombre = await widget.cargarNombre();
+    if (!mounted) return;
+    setState(() => _nombre = nombre);
+  }
+
+  @override
+  Widget build(BuildContext context) => Text(_nombre ?? 'Cargando...');
+}
+```
+
+La prueba usa un `Completer` (módulo 3) para decidir cuándo termina la carga: primero quita el widget y después completa el Future, que es exactamente la carrera que ocurre en una app real.
+
+## didUpdateWidget: cuando el padre cambia los parámetros
+
+En la lección anterior viste que no debes copiar en el State lo que llega por el constructor. La excepción es un valor inicial que el State modifica después: un contador que empieza en `widget.inicial`, un temporizador que arranca en `widget.segundos`. Ahí la copia es necesaria, y aparece la pregunta: ¿qué pasa si el padre cambia ese valor inicial?
+
+Como el State sobrevive, `initState` no vuelve a correr. El método que Flutter llama en ese momento es `didUpdateWidget`, con el widget anterior como argumento. Compara y reacciona solo si cambió lo que te importa:
+
+```dart
+@override
+void didUpdateWidget(Temporizador oldWidget) {
+  super.didUpdateWidget(oldWidget);
+  if (oldWidget.segundos != widget.segundos) {
+    _restantes = widget.segundos;
+  }
+}
+```
+
+No necesitas `setState` dentro de `didUpdateWidget`: Flutter llama a `build` justo después. Y la comparación importa: el padre puede reconstruirse por motivos que no tienen nada que ver contigo, y reiniciar sin comparar borraría el progreso del usuario cada vez.
+
+El mismo método sirve cuando el widget recibe un `Stream` o un controller por parámetro: si el padre pasa uno distinto, cancelas la suscripción al viejo y te suscribes al nuevo.
+
+```flutter ejercicio id="m4l3-didupdate" titulo="Reiniciar cuando cambia el máximo"
+import 'package:flutter/material.dart';
+
+// Intentos empieza con widget.maximo intentos y cada pulsación resta uno.
+// Si el padre cambia maximo, el contador debe volver a empezar desde el nuevo
+// máximo. Si el padre se reconstruye con el mismo máximo, no debe reiniciarse.
+// Implementa didUpdateWidget.
+class Intentos extends StatefulWidget {
+  const Intentos({super.key, required this.maximo});
+
+  final int maximo;
+
+  @override
+  State<Intentos> createState() => _IntentosState();
+}
+
+class _IntentosState extends State<Intentos> {
+  late int _restantes;
+
+  @override
+  void initState() {
+    super.initState();
+    _restantes = widget.maximo;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Text('Quedan $_restantes'),
+        TextButton(
+          onPressed: _restantes > 0 ? () => setState(() => _restantes--) : null,
+          child: const Text('Intentar'),
+        ),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m4l3-didupdate"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+// Sin const a propósito: así cada pumpWidget entrega un widget nuevo,
+// como cuando un padre se reconstruye.
+Widget pantalla(int maximo) => MaterialApp(home: Scaffold(body: Intentos(maximo: maximo)));
+
+void main() {
+  testWidgets('cada intento resta uno', (tester) async {
+    await tester.pumpWidget(pantalla(3));
+    await tester.tap(find.text('Intentar'));
+    await tester.pump();
+    expect(find.text('Quedan 2'), findsOneWidget);
+  });
+
+  testWidgets('si cambia el máximo, vuelve a empezar', (tester) async {
+    await tester.pumpWidget(pantalla(3));
+    await tester.tap(find.text('Intentar'));
+    await tester.pump();
+
+    await tester.pumpWidget(pantalla(5));
+    expect(find.text('Quedan 5'), findsOneWidget);
+  });
+
+  testWidgets('si el máximo no cambia, conserva el progreso', (tester) async {
+    await tester.pumpWidget(pantalla(3));
+    await tester.tap(find.text('Intentar'));
+    await tester.pump();
+
+    await tester.pumpWidget(pantalla(3));
+    expect(find.text('Quedan 2'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m4l3-didupdate"
+import 'package:flutter/material.dart';
+
+class Intentos extends StatefulWidget {
+  const Intentos({super.key, required this.maximo});
+
+  final int maximo;
+
+  @override
+  State<Intentos> createState() => _IntentosState();
+}
+
+class _IntentosState extends State<Intentos> {
+  late int _restantes;
+
+  @override
+  void initState() {
+    super.initState();
+    _restantes = widget.maximo;
+  }
+
+  @override
+  void didUpdateWidget(Intentos oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.maximo != widget.maximo) {
+      _restantes = widget.maximo;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Text('Quedan $_restantes'),
+        TextButton(
+          onPressed: _restantes > 0 ? () => setState(() => _restantes--) : null,
+          child: const Text('Intentar'),
+        ),
+      ],
+    );
+  }
+}
+```
+
+<Quiz preguntas={[
+  {
+    p: "Quieres guardar el ancho de la pantalla en un campo del State para calcular algo pesado una sola vez. ¿Dónde llamas a `MediaQuery.sizeOf(context)`?",
+    opciones: ["En `initState`", "En `didChangeDependencies`", "En el constructor del State"],
+    correcta: 1,
+    explicacion: "En `initState` Flutter lanza un error porque todavía no puedes suscribirte a widgets heredados. `didChangeDependencies` corre después y otra vez cuando el tamaño cambia."
+  },
+  {
+    p: "Un State crea un `Timer.periodic` en `initState` y no lo cancela. El usuario cierra la pantalla. ¿Qué pasa?",
+    opciones: ["Flutter cancela el timer al desechar el State", "El timer sigue corriendo, retiene el State en memoria y su `setState` falla", "El timer se pausa hasta que la pantalla vuelva"],
+    correcta: 1,
+    explicacion: "Flutter no sabe nada de tus timers. Hasta que llames a `cancel`, el callback sigue vivo y con él todo lo que referencia."
+  },
+  {
+    p: "En un método `async` del State haces `await guardar();` y luego `setState(...)`. ¿Qué te falta?",
+    opciones: ["Nada, `setState` comprueba solo si el widget existe", "`if (!mounted) return;` entre el `await` y el `setState`", "Mover el `await` dentro de la función de `setState`"],
+    correcta: 1,
+    explicacion: "Durante el `await` el widget pudo salir del árbol. `setState` sobre un State desechado lanza un error, y la función de `setState` no puede ser `async`."
+  },
+  {
+    p: "En `didUpdateWidget` reinicias `_restantes = widget.maximo` sin comparar con `oldWidget`. ¿Qué problema tiene?",
+    opciones: ["Ninguno, `didUpdateWidget` solo se llama si los parámetros cambiaron", "Cualquier reconstrucción del padre borra el progreso, aunque el máximo sea el mismo", "No compila sin la comparación"],
+    correcta: 1,
+    explicacion: "Flutter llama a `didUpdateWidget` cada vez que el padre entrega un widget nuevo, haya cambiado algo o no. Comparar es tu trabajo."
+  },
+  {
+    p: "¿En qué orden van las llamadas a `super` en `initState` y `dispose`?",
+    opciones: ["`super.initState()` al final y `super.dispose()` al principio", "`super.initState()` al principio y `super.dispose()` al final", "Da igual el orden"],
+    correcta: 1,
+    explicacion: "Al iniciar, primero se prepara la base y después tu código; al cerrar, primero liberas lo tuyo y la base termina."
+  }
+]} />

@@ -4,6 +4,7 @@ import { Check, Copy } from 'lucide-react';
 import { rutas } from '@/content';
 import { toggleCheck, useProgress } from '@/progress/store';
 import { NoEncontrada } from './NoEncontrada';
+import { LessonBody } from '@/mdx/LessonBody';
 import { cn } from '@/lib/cn';
 
 export function LabPage() {
@@ -53,7 +54,7 @@ export function LabPage() {
       </section>
 
       <div className="prose-leccion mt-8">
-        <Body />
+        <LessonBody Body={Body} />
       </div>
 
       <section className="mt-12 border-t border-line pt-6" aria-labelledby="criterios">

@@ -22,12 +22,12 @@
 
 ## Calidad
 
-- [x] Verificador de ejercicios (`pnpm check:ejercicios`): 56 ejercicios pasan
+- [x] Verificador de ejercicios (`pnpm check:ejercicios`): 79 ejercicios pasan (23 de Flutter)
 - [x] Validación de contenido en Vitest
 
 ## Fase 3 en adelante: un módulo por rama
 
-- [ ] Módulo 4: widgets y layout
+- [x] Módulo 4: widgets y layout (ejercicios con flutter test)
 - [ ] Módulo 5: Material 3, temas, go_router, formularios, i18n
 - [ ] Módulo 6: estado con Cubit
 - [ ] Módulo 7: DI y arquitectura en capas

@@ -1,0 +1,367 @@
+---
+titulo: El árbol de widgets
+resumen: Cómo piensa Flutter una pantalla, qué es de verdad un BuildContext y por qué a veces X.of(context) no encuentra lo que tienes justo encima.
+minutos: 30
+tarjetas:
+  - id: m4-tres-arboles
+    frente: "¿Qué papel cumplen el árbol de widgets, el de elementos y el de render?"
+    reverso: "Widgets: la descripción, inmutable y barata de crear. Elementos: las instancias montadas, que duran entre reconstrucciones y unen a los otros dos. RenderObjects: miden, posicionan y pintan."
+  - id: m4-buildcontext-es-element
+    frente: "¿Qué es en realidad un `BuildContext`?"
+    reverso: "El `Element` del widget, es decir, su posición en el árbol. Por eso `Theme.of(context)` busca hacia arriba desde ese punto."
+  - id: m4-context-por-encima
+    frente: "¿Por qué falla `Scaffold.of(context)` dentro del mismo `build` que crea el `Scaffold`?"
+    reverso: "Porque ese context pertenece al widget que contiene al Scaffold: está por encima de él y la búsqueda sube, nunca baja. Se arregla con un `Builder` (o un widget aparte) debajo del Scaffold."
+  - id: m4-const-subarbol
+    frente: "¿Qué ganas al escribir `const` delante de un widget?"
+    reverso: "La instancia se crea una sola vez, en compilación. Cuando el padre se reconstruye, Flutter recibe el mismo objeto y se salta ese subárbol."
+  - id: m4-composicion-no-herencia
+    frente: "Necesitas una etiqueta con ícono y relleno. ¿Heredas de `Text` o compones?"
+    reverso: "Compones: un widget nuevo cuyo `build` combina `Padding`, `Row`, `Icon` y `Text`. En Flutter casi nunca se hereda de un widget concreto."
+---
+
+Hasta ahora escribiste Dart puro. Desde aquí cada ejercicio es una pantalla de Flutter, y para entenderla necesitas el modelo mental que usa el framework: un árbol de widgets que describe la interfaz, un árbol de elementos que la mantiene viva y un árbol de render que la dibuja. Esta lección explica esas tres capas a alto nivel, qué es un `BuildContext` y el error más común al usarlo. Todo lo que verás en los próximos módulos (navegación, temas, Cubit) se apoya en esto.
+
+## Tres árboles
+
+Cuando escribes un widget, no estás creando un botón en pantalla. Estás escribiendo una **descripción**: "aquí va un texto con este estilo, dentro de un relleno de 8". Flutter toma esa descripción y mantiene tres estructuras en paralelo:
+
+| Árbol | Qué contiene | Cuánto vive |
+|---|---|---|
+| Widgets | Objetos de configuración inmutables (`Text`, `Padding`, tu `Etiqueta`) | Se crean de nuevo en cada `build` |
+| Elementos | Una instancia por cada widget montado; guarda su posición, su padre y sus hijos | Sobrevive a las reconstrucciones mientras el widget sea del mismo tipo |
+| Render | `RenderObject`s que calculan tamaños, posiciones y pintan | Lo crean y actualizan los elementos |
+
+Cuando una parte de la pantalla se reconstruye, `build` devuelve widgets nuevos. El elemento compara cada widget nuevo con el anterior que ocupaba ese lugar: si tienen el mismo tipo (y la misma `Key`, si la hay), el elemento se queda y solo actualiza su render con la configuración nueva. Si el tipo cambió, desmonta ese subárbol y crea uno nuevo.
+
+Por eso crear widgets en cada `build` no es caro: son objetos pequeños, parecidos a un DTO. Lo costoso (medir, pintar, guardar estado) vive en los elementos y en los render, y esos se reutilizan.
+
+<Nota tipo="clave">
+Un widget es una receta, no el plato. Puedes crear mil `Text` por segundo; lo que Flutter conserva entre fotogramas son los elementos.
+</Nota>
+
+## Todo es un widget, y se compone
+
+En Flutter el relleno es un widget (`Padding`), el centrado es un widget (`Center`), la separación es un widget (`SizedBox`). No hay una propiedad `padding` en cada componente: envuelves lo que quieras en un `Padding`. Así cada widget hace una sola cosa y las combinas como piezas.
+
+La consecuencia práctica es que casi nunca heredas de un widget concreto. Si necesitas una etiqueta con ícono, no haces `class Etiqueta extends Text`; creas un widget nuevo cuyo `build` arma la combinación:
+
+```dart
+import 'package:flutter/material.dart';
+
+class Precio extends StatelessWidget {
+  const Precio({super.key, required this.monto});
+
+  final double monto;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+      child: Text('\$${monto.toStringAsFixed(2)}'),
+    );
+  }
+}
+```
+
+Es la idea de preferir composición a herencia llevada al extremo: tu app entera es un widget que contiene widgets.
+
+```flutter ejercicio id="m4l1-composicion" titulo="Componer una etiqueta"
+import 'package:flutter/material.dart';
+
+// Etiqueta debe mostrar un Icon(Icons.local_offer) seguido del texto,
+// en una Row de tamaño mínimo, todo dentro de un Padding de 8 por cada lado.
+class Etiqueta extends StatelessWidget {
+  const Etiqueta({super.key, required this.texto});
+
+  final String texto;
+
+  @override
+  Widget build(BuildContext context) {
+    return Text(texto);
+  }
+}
+```
+
+```dart prueba para="m4l1-composicion"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('muestra el ícono y el texto', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Etiqueta(texto: 'Oferta'))));
+    expect(find.text('Oferta'), findsOneWidget);
+    expect(find.byIcon(Icons.local_offer), findsOneWidget);
+  });
+
+  testWidgets('tiene un relleno de 8 por cada lado', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Etiqueta(texto: 'Oferta'))));
+    final relleno = find.descendant(of: find.byType(Etiqueta), matching: find.byType(Padding));
+    expect(relleno, findsOneWidget);
+    expect(tester.widget<Padding>(relleno).padding, const EdgeInsets.all(8));
+  });
+}
+```
+
+```flutter solucion para="m4l1-composicion"
+import 'package:flutter/material.dart';
+
+class Etiqueta extends StatelessWidget {
+  const Etiqueta({super.key, required this.texto});
+
+  final String texto;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.all(8),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Icons.local_offer),
+          Text(texto),
+        ],
+      ),
+    );
+  }
+}
+```
+
+## Widgets inmutables y const
+
+Todos los campos de un widget son `final`. Si algo tiene que cambiar, no modificas el widget: el padre crea uno nuevo con otros valores y el elemento se actualiza (en la próxima lección verás dónde vive lo que sí cambia, el `State`).
+
+Como un widget es inmutable, puede tener un constructor `const`, y entonces vale la pena usarlo:
+
+```dart
+// Se crea un objeto nuevo en cada build del padre:
+Padding(padding: EdgeInsets.all(8), child: Text('Total'))
+
+// Se crea una sola vez, en compilación:
+const Padding(padding: EdgeInsets.all(8), child: Text('Total'))
+```
+
+Con `const`, cada vez que el padre se reconstruye entrega exactamente el mismo objeto. El elemento detecta que el widget es idéntico al anterior y no reconstruye ese subárbol. En pantallas grandes la diferencia se nota, y el analizador de Flutter te sugiere `const` donde se puede (la regla `prefer_const_constructors`).
+
+Un `const` solo es posible si todo lo de adentro también es constante. `Text(texto)` con un parámetro no lo es; `const Icon(Icons.local_offer)` sí, y por eso en la solución anterior el `const` va en el ícono y no en la `Row`.
+
+## BuildContext: tu lugar en el árbol
+
+Todo `build` recibe un `BuildContext`. Ese objeto es el **elemento** del widget: el mismo `Element` del que hablamos arriba, visto a través de una interfaz más pequeña. Representa una posición concreta en el árbol, y sirve para preguntar cosas a los ancestros.
+
+Las APIs de la forma `X.of(context)` funcionan así: suben desde tu posición hasta encontrar el ancestro más cercano de cierto tipo y te devuelven sus datos.
+
+```dart
+import 'package:flutter/material.dart';
+
+class Encabezado extends StatelessWidget {
+  const Encabezado({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final tema = Theme.of(context);           // el Theme más cercano hacia arriba
+    final ancho = MediaQuery.sizeOf(context).width;  // tamaño de la pantalla
+    return Text(
+      ancho > 600 ? 'Panel de ventas' : 'Ventas',
+      style: tema.textTheme.titleLarge,
+    );
+  }
+}
+```
+
+`MaterialApp` pone en el árbol un `Theme` y un `MediaQuery`, así que cualquier widget debajo de él puede leerlos. Además, quedas suscrito: si el tema o el tamaño de la pantalla cambian (el usuario gira el teléfono), Flutter vuelve a llamar a tu `build`.
+
+`MediaQuery.of(context).size` también funciona, pero te suscribe a todo el `MediaQuery` (teclado, padding, orientación...). `MediaQuery.sizeOf(context)` solo te reconstruye cuando cambia el tamaño, y es la forma recomendada.
+
+```flutter ejercicio id="m4l1-mediaquery" titulo="Preguntar al árbol"
+import 'package:flutter/material.dart';
+
+// Haz que Medidas muestre el tamaño de la pantalla con el formato
+// "800 x 600" (ancho x alto, sin decimales), leyendo MediaQuery.sizeOf(context).
+class Medidas extends StatelessWidget {
+  const Medidas({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Text('0 x 0');
+  }
+}
+```
+
+```dart prueba para="m4l1-mediaquery"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('muestra el tamaño de la pantalla de prueba', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Medidas()));
+    expect(find.text('800 x 600'), findsOneWidget);
+  });
+
+  testWidgets('se actualiza si cambia la pantalla', (tester) async {
+    tester.view.physicalSize = const Size(1200, 2400);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const MaterialApp(home: Medidas()));
+    expect(find.text('400 x 800'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m4l1-mediaquery"
+import 'package:flutter/material.dart';
+
+class Medidas extends StatelessWidget {
+  const Medidas({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final tamano = MediaQuery.sizeOf(context);
+    return Text('${tamano.width.toInt()} x ${tamano.height.toInt()}');
+  }
+}
+```
+
+## El error del context que está por encima
+
+La búsqueda de `X.of(context)` sube desde la posición del context, nunca baja. El problema aparece cuando creas algo en tu `build` y en el mismo `build` intentas encontrarlo:
+
+```dart
+import 'package:flutter/material.dart';
+
+class Inicio extends StatelessWidget {
+  const Inicio({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      drawer: const Drawer(child: Text('Menú')),
+      body: TextButton(
+        // Falla al pulsar: este context es el de Inicio, que está POR ENCIMA
+        // del Scaffold. Al subir desde aquí no hay ningún Scaffold.
+        onPressed: () => Scaffold.of(context).openDrawer(),
+        child: const Text('Abrir menú'),
+      ),
+    );
+  }
+}
+```
+
+El `context` que recibe `build` es el elemento de `Inicio`. El `Scaffold` es hijo de `Inicio`, así que buscarlo hacia arriba desde `Inicio` no lo encuentra, y Flutter lanza `Scaffold.of() called with a context that does not contain a Scaffold`.
+
+Con `Theme` es peor, porque no hay error: si envuelves algo en un `Theme` nuevo y en el mismo `build` lees `Theme.of(context)`, obtienes el tema de afuera, no el que acabas de crear. La pantalla sale con los colores equivocados y nada te avisa.
+
+La solución es conseguir un context que esté **debajo** de lo que buscas. Hay dos formas:
+
+- Extraer esa parte a un widget aparte. Su `build` recibirá su propio context, que ya está dentro del `Scaffold`.
+- Usar `Builder`, un widget cuyo único trabajo es darte un context nuevo en el punto donde lo pones:
+
+```dart
+body: Builder(
+  builder: (contextoInterno) => TextButton(
+    onPressed: () => Scaffold.of(contextoInterno).openDrawer(),
+    child: const Text('Abrir menú'),
+  ),
+),
+```
+
+<Nota tipo="cuidado">
+Dentro del `builder`, usa el context nuevo. Si por costumbre escribes `context` (el de afuera), el `Builder` no sirve de nada. Darle otro nombre, como `contextoInterno`, evita la confusión.
+</Nota>
+
+```flutter ejercicio id="m4l1-builder" titulo="Un context debajo del Scaffold"
+import 'package:flutter/material.dart';
+
+// Al pulsar "Abrir menú" la app falla: Scaffold.of no encuentra el Scaffold.
+// Arréglalo con un Builder para que el botón abra el menú lateral.
+class Inicio extends StatelessWidget {
+  const Inicio({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      drawer: const Drawer(child: Text('Menú')),
+      body: Center(
+        child: TextButton(
+          onPressed: () => Scaffold.of(context).openDrawer(),
+          child: const Text('Abrir menú'),
+        ),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m4l1-builder"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('el botón abre el menú lateral', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Inicio()));
+    expect(find.text('Menú'), findsNothing);
+
+    await tester.tap(find.text('Abrir menú'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Menú'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m4l1-builder"
+import 'package:flutter/material.dart';
+
+class Inicio extends StatelessWidget {
+  const Inicio({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      drawer: const Drawer(child: Text('Menú')),
+      body: Center(
+        child: Builder(
+          builder: (contextoInterno) => TextButton(
+            onPressed: () => Scaffold.of(contextoInterno).openDrawer(),
+            child: const Text('Abrir menú'),
+          ),
+        ),
+      ),
+    );
+  }
+}
+```
+
+## Key, en una frase
+
+Una `Key` le dice a Flutter qué widget es cuál cuando hay varios del mismo tipo que pueden cambiar de lugar (los elementos de una lista que se reordena), para que cada uno conserve su estado; también la usarás en las pruebas con `find.byKey`. La verás a fondo con las listas, más adelante en este módulo.
+
+<Quiz preguntas={[
+  {
+    p: "Un widget padre se reconstruye y su `build` crea un `Text` nuevo en el mismo lugar que el anterior. ¿Qué pasa con el elemento de ese texto?",
+    opciones: ["Se destruye y se crea uno nuevo, porque el widget es otro objeto", "Se conserva y solo actualiza su configuración, porque el tipo es el mismo", "Se conserva solo si el texto no cambió"],
+    correcta: 1,
+    explicacion: "El elemento compara tipo y `Key`. Si coinciden, se queda y recibe el widget nuevo; los widgets se reemplazan siempre, los elementos no."
+  },
+  {
+    p: "¿Qué es el `BuildContext` que recibe `build`?",
+    opciones: ["Un objeto global con el estado de toda la app", "El `Element` del widget, su posición en el árbol", "Una copia del widget padre"],
+    correcta: 1,
+    explicacion: "`BuildContext` es la interfaz que implementa `Element`. Por eso las búsquedas con `of(context)` empiezan en ese punto del árbol y suben."
+  },
+  {
+    p: "En un `build` creas `Theme(data: temaRojo, child: Text('Hola', style: TextStyle(color: Theme.of(context).primaryColor)))`. ¿Qué color usa el texto?",
+    opciones: ["El `primaryColor` de `temaRojo`", "El `primaryColor` del tema de afuera", "Lanza un error porque hay dos temas"],
+    correcta: 1,
+    explicacion: "Ese `context` está por encima del `Theme` nuevo, así que la búsqueda lo salta. Hace falta un `Builder` debajo del `Theme`."
+  },
+  {
+    p: "¿Por qué `const Text('Total')` puede ahorrar trabajo frente a `Text('Total')`?",
+    opciones: ["Porque un `Text` constante se pinta más rápido", "Porque el padre entrega el mismo objeto en cada `build` y Flutter se salta ese subárbol", "Porque `const` evita que el texto use el tema"],
+    correcta: 1,
+    explicacion: "Si el widget nuevo es idéntico al anterior, el elemento no tiene nada que actualizar y no reconstruye lo que hay debajo."
+  }
+]} />

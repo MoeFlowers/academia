@@ -1,0 +1,158 @@
+---
+titulo: La Ruta en Flutter
+resumen: La primera pantalla de esta academia rehecha en Flutter. Los 13 módulos con su progreso, una cabecera con slivers, un diseño que cambia de lista a lista con panel según el ancho y un detalle con estado propio. Lo pruebas con pruebas de widgets a varios anchos.
+comando: flutter create --empty --platforms=web,windows labs/ruta_flutter
+criterios:
+  - "`flutter run -d windows` (o `-d chrome`) muestra los 13 módulos, del 0 al 12, cada uno con su número, su título y el texto \"x de y lecciones\"."
+  - "Los datos viven en `lib/datos.dart` como una lista `const` de `Modulo`, una clase inmutable con `numero`, `titulo`, `completadas`, `total` y un getter `progreso`. No hay red, paquetes de pub ni estado global."
+  - "Cada módulo muestra un `LinearProgressIndicator` cuyo `value` es `completadas / total`. Una prueba comprueba el valor de un módulo concreto (por ejemplo, 3 de 6 da 0.5)."
+  - "Un `LayoutBuilder` decide el diseño: con menos de 720 px de ancho, una lista de una columna donde tocar un módulo abre su detalle con `Navigator.push`; con 720 px o más, la lista a la izquierda y el detalle del módulo elegido a la derecha, sin navegar."
+  - "La pantalla principal es un `CustomScrollView` con un `SliverAppBar` fijo (`pinned: true`), el total de lecciones completadas en un `SliverToBoxAdapter` y los módulos en un sliver perezoso (`SliverList.builder`), cada fila con `ValueKey(modulo.numero)`."
+  - "El detalle es un StatefulWidget con un campo de notas: crea su `TextEditingController` en el State y lo libera en `dispose`."
+  - "En el diseño ancho, el detalle lleva `ValueKey(modulo.numero)`: al elegir otro módulo, el campo de notas aparece vacío porque se creó un State nuevo. Una prueba lo comprueba."
+  - "`flutter test` pasa con al menos 5 pruebas de widgets: el diseño a 390 px (sin panel, tocar abre el detalle), el diseño a 1440 px (con panel), el progreso de un módulo, la cabecera fija tras desplazarse y las notas que se vacían al cambiar de módulo."
+  - "No hay desbordes (franjas amarillas y negras) a 390 ni a 1440 px de ancho: las pruebas de esos dos anchos terminan sin excepciones de layout."
+---
+
+El proyecto final del curso es rehacer esta academia como app de Flutter. Aquí empiezas por su primera pantalla: la ruta con los 13 módulos y cuánto llevas de cada uno. Practicas todo el módulo: widgets Stateless y Stateful, el ciclo de vida con `dispose`, `Row` y `Column`, restricciones, `LayoutBuilder`, listas perezosas, slivers y Keys. Todavía sin estado global (módulo 6) ni navegación con go_router (módulo 5): el estado vive en un State y la navegación es un `Navigator.push`.
+
+## Punto de partida
+
+```bash
+flutter create --empty --platforms=web,windows labs/ruta_flutter
+cd labs/ruta_flutter
+flutter run -d windows
+```
+
+`--empty` crea un `main.dart` mínimo y no trae la carpeta `test/`: créala tú. El `pubspec.yaml` ya incluye `flutter_test`. Una organización posible:
+
+```
+lib/
+  main.dart          RutaApp y el MaterialApp
+  datos.dart         Modulo y la lista de los 13 módulos
+  ruta.dart          la pantalla principal con el LayoutBuilder
+  fila_modulo.dart   una fila de la lista
+  detalle.dart       DetalleModulo, el widget con estado
+test/
+  ruta_test.dart
+```
+
+## Pasos sugeridos
+
+### 1. Los datos
+
+Una clase inmutable con constructor `const`, y la lista como constante de nivel superior. El progreso es un getter: se calcula, no se guarda.
+
+```dart
+class Modulo {
+  const Modulo({
+    required this.numero,
+    required this.titulo,
+    required this.completadas,
+    required this.total,
+  });
+
+  final int numero;
+  final String titulo;
+  final int completadas;
+  final int total;
+
+  double get progreso => total == 0 ? 0 : completadas / total;
+}
+
+const modulos = [
+  Modulo(numero: 0, titulo: 'Entorno y herramientas', completadas: 5, total: 5),
+  Modulo(numero: 1, titulo: 'Dart esencial', completadas: 5, total: 5),
+  Modulo(numero: 2, titulo: 'Dart orientado a objetos y avanzado', completadas: 7, total: 7),
+  Modulo(numero: 3, titulo: 'Asincronía', completadas: 6, total: 6),
+  Modulo(numero: 4, titulo: 'Widgets y layout', completadas: 3, total: 6),
+  // Completa del 5 al 12 con los títulos de la academia y el progreso que quieras.
+];
+```
+
+El total de la cabecera (con estos datos, "26 de 73 lecciones") se calcula con un `fold` sobre la lista, no se escribe a mano.
+
+### 2. La fila del módulo
+
+Cada fila muestra el número, el título, el texto "3 de 6 lecciones" y un `LinearProgressIndicator(value: modulo.progreso)`. Un `ListTile` con `leading`, `title` y un `subtitle` que sea una `Column` con el texto y la barra resuelve casi todo.
+
+Para que las pruebas encuentren la barra de un módulo concreto, dale una Key con su número: `LinearProgressIndicator(key: ValueKey('progreso-${modulo.numero}'), value: modulo.progreso)`.
+
+### 3. La cabecera con slivers
+
+La pantalla principal es un `CustomScrollView`:
+
+- `SliverAppBar(pinned: true, expandedHeight: ...)` con un `FlexibleSpaceBar` que diga "La Ruta".
+- `SliverToBoxAdapter` con el total de lecciones completadas.
+- `SliverList.builder` con una fila por módulo y `key: ValueKey(modulo.numero)` en cada una.
+
+### 4. El diseño adaptable
+
+`LayoutBuilder` te da las restricciones que recibe el widget, no el tamaño de la pantalla. Así la decisión sigue siendo correcta si mañana esta pantalla vive dentro de otra.
+
+```dart
+LayoutBuilder(
+  builder: (context, restricciones) {
+    if (restricciones.maxWidth < 720) return const RutaEstrecha();
+    return const RutaAncha();
+  },
+)
+```
+
+- **Estrecha**: la lista sola. Al tocar una fila, `Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => DetalleModulo(modulo: modulo)))`.
+- **Ancha**: un `Row` con la lista en un ancho fijo (por ejemplo, un `SizedBox` de 360 px) y el detalle en un `Expanded`. `RutaAncha` es Stateful y guarda el módulo elegido; tocar una fila llama a `setState`. Envuelve el panel en un widget con `key: const Key('panel-detalle')` para que las pruebas sepan si existe.
+
+Las dos variantes reciben la misma función `onElegir` para las filas, así la fila no sabe en qué diseño está.
+
+### 5. El detalle con estado
+
+`DetalleModulo` muestra el título, el progreso y un `TextField` de notas. El `TextEditingController` es un recurso: créalo como campo `final` del State y libéralo en `dispose`.
+
+En el diseño ancho, el mismo `DetalleModulo` se reutiliza al cambiar de módulo: es el mismo tipo en la misma posición, así que Flutter conserva el State y las notas del módulo anterior se quedan escritas. Es el mismo problema de la lección de listas, en un panel en vez de una fila. Ponle `key: ValueKey(modulo.numero)` y cada módulo tendrá su propio State: el anterior pasa por `dispose` y el nuevo empieza vacío.
+
+### 6. Pruebas
+
+En `test/ruta_test.dart`. Para probar un ancho concreto, cambia el tamaño de la vista de prueba y restáuralo al terminar:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ruta_flutter/main.dart';
+
+void ponerAncho(WidgetTester tester, double ancho) {
+  tester.view.physicalSize = Size(ancho, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+}
+
+void main() {
+  testWidgets('a 390 px no hay panel y tocar un módulo abre su detalle', (tester) async {
+    ponerAncho(tester, 390);
+    await tester.pumpWidget(const RutaApp());
+
+    expect(find.byKey(const Key('panel-detalle')), findsNothing);
+    await tester.tap(find.text('Asincronía'));
+    await tester.pumpAndSettle();
+    expect(find.byType(TextField), findsOneWidget);
+  });
+
+  testWidgets('el módulo 4 muestra la mitad de progreso', (tester) async {
+    await tester.pumpWidget(const RutaApp());
+
+    final barra = tester.widget<LinearProgressIndicator>(
+      find.byKey(const ValueKey('progreso-4')),
+    );
+    expect(barra.value, 0.5);
+  });
+}
+```
+
+Para la cabecera fija, desplaza con `tester.drag(find.byType(CustomScrollView), const Offset(0, -2000))`, luego `pumpAndSettle`, y comprueba que `find.text('La Ruta').hitTestable()` sigue encontrando un widget. Para las notas, escribe con `tester.enterText(find.byType(TextField), 'repasar slivers')`, elige otro módulo y comprueba que `find.text('repasar slivers')` ya no encuentra nada.
+
+## Pistas
+
+- En las pruebas el texto usa la fuente Ahem: cada letra es un cuadrado de 14 px. "Inyección de dependencias y arquitectura" mide 560 px y no cabe en 390. Si el título va en un `Row`, envuélvelo en `Expanded` o deja que el `ListTile` lo parta en varias líneas. Si una prueba a 390 px falla con "A RenderFlex overflowed", es un desborde real que en un teléfono también verías.
+- Un módulo con 0 de 0 lecciones daría `0 / 0`, que en Dart es `NaN`. El getter `progreso` lo evita.
+- Si `find.text('Asincronía')` encuentra dos widgets en el diseño ancho (la fila y el título del detalle), busca dentro de la lista: `find.descendant(of: find.byKey(const ValueKey(3)), matching: find.text('Asincronía'))`.
+- La lista dentro del `Row` ancho necesita un ancho acotado: un `CustomScrollView` dentro de un `Row` sin `SizedBox` o `Expanded` recibe ancho infinito y falla.
+- Sin conexión, añade `--offline` al `flutter create`: funciona si los paquetes de la plantilla ya están en la caché de pub.

@@ -38,8 +38,14 @@ export function parseMeta(meta: string): Record<string, string> {
   return attrs;
 }
 
-const isFence = (node: Node, kind: 'ejercicio' | 'solucion') =>
-  node.type === 'code' && node.lang === 'dart' && Boolean(node.meta?.trim().startsWith(kind));
+/**
+ * `dart` exercises run with `dart run`; `flutter` exercises are widget code checked by a
+ * hidden `dart prueba` test file through `flutter test`.
+ */
+const isFence = (node: Node, kind: 'ejercicio' | 'solucion' | 'prueba') =>
+  node.type === 'code' &&
+  (node.lang === 'dart' || (node.lang === 'flutter' && kind !== 'prueba')) &&
+  Boolean(node.meta?.trim().startsWith(kind));
 
 export function remarkEjercicio() {
   return (tree: Node) => {
@@ -59,16 +65,18 @@ export function remarkEjercicio() {
             attributes: [
               ...Object.entries(attrs).map(([name, value]): Attr => ({ type: 'mdxJsxAttribute', name, value })),
               { type: 'mdxJsxAttribute', name: 'codigo', value: child.value ?? '' },
+              { type: 'mdxJsxAttribute', name: 'tipo', value: child.lang === 'flutter' ? 'flutter' : 'dart' },
             ],
             children: [],
           };
           exercises.set(attrs.id, el);
           out.push(el);
-        } else if (isFence(child, 'solucion')) {
+        } else if (isFence(child, 'solucion') || isFence(child, 'prueba')) {
+          const kind = child.meta!.trim().startsWith('prueba') ? 'prueba' : 'solucion';
           const { para } = parseMeta(child.meta!);
           const target = para ? exercises.get(para) : undefined;
-          if (!target) throw new Error(`Solución para un ejercicio que no existe antes: ${para ?? '(sin para)'}`);
-          target.attributes!.push({ type: 'mdxJsxAttribute', name: 'solucion', value: child.value ?? '' });
+          if (!target) throw new Error(`Bloque ${kind} para un ejercicio que no existe antes: ${para ?? '(sin para)'}`);
+          target.attributes!.push({ type: 'mdxJsxAttribute', name: kind, value: child.value ?? '' });
         } else {
           visit(child);
           out.push(child);

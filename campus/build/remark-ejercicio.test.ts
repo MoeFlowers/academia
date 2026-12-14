@@ -39,6 +39,23 @@ describe('remarkEjercicio', () => {
     });
   });
 
+  it('turns a flutter exercise with its prueba into one element with tipo flutter', () => {
+    const tree = {
+      type: 'root',
+      children: [
+        { type: 'code', lang: 'flutter', meta: 'ejercicio id="w"', value: 'class A {}' },
+        { type: 'code', lang: 'dart', meta: 'prueba para="w"', value: 'void main() {}' },
+        { type: 'code', lang: 'flutter', meta: 'solucion para="w"', value: 'class A { }' },
+      ],
+    };
+    remarkEjercicio()(tree);
+    expect(tree.children).toHaveLength(1);
+    const attrs = (tree.children[0] as unknown as { attributes: Array<{ name: string; value: string }> }).attributes;
+    expect(attrs.find((a) => a.name === 'tipo')?.value).toBe('flutter');
+    expect(attrs.find((a) => a.name === 'prueba')?.value).toBe('void main() {}');
+    expect(attrs.find((a) => a.name === 'solucion')?.value).toBe('class A { }');
+  });
+
   it('fails when a solucion points to an unknown exercise', () => {
     const tree = { type: 'root', children: [{ type: 'code', lang: 'dart', meta: 'solucion para="nope"', value: '' }] };
     expect(() => remarkEjercicio()(tree)).toThrow(/nope/);

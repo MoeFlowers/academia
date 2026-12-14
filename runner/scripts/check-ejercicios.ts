@@ -3,6 +3,9 @@
  *  - the starter code must compile and run (unless the fence says arranque="falla"),
  *  - every exercise with `esperado` must have a solution,
  *  - each solution must print exactly `esperado`.
+ * Flutter exercises (```flutter ejercicio) run their hidden ```dart prueba with flutter test:
+ *  - they need a prueba and a solucion; the solution must pass every test,
+ *  - the starter must compile (unless arranque="falla") and must NOT already pass.
  * Also checks that flashcard ids are unique across the whole content tree.
  *
  * Usage: pnpm --filter runner check:ejercicios [filtro-de-ruta]
@@ -11,10 +14,18 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { resolveDartExe, runDart } from '../src/dart.ts';
+import { FlutterRunner, resolveFlutterBin, type FlutterTestResult } from '../src/flutter.ts';
 
 const contentDir = fileURLToPath(new URL('../../content', import.meta.url));
 const filter = process.argv[2] ?? '';
 const dart = resolveDartExe();
+// Its own project under data/ (gitignored), so it never clashes with the dev server's.
+// One per filter: checks of different lessons can run at the same time.
+const slug = filter.replace(/[^\w-]+/g, '-').replace(/^-|-$/g, '');
+const flutter = new FlutterRunner(
+  resolveFlutterBin(),
+  fileURLToPath(new URL(`../../data/flutter-check${slug ? '-' + slug : ''}`, import.meta.url)),
+);
 
 function walk(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
@@ -33,7 +44,9 @@ interface Exercise {
   id: string;
   meta: Record<string, string>;
   code: string;
+  tipo: 'dart' | 'flutter';
   solution?: string;
+  test?: string;
 }
 
 const files = walk(contentDir).filter((f) => relative(contentDir, f).replaceAll('\\', '/').includes(filter));
@@ -52,22 +65,42 @@ for (const file of files) {
   }
 
   const byId = new Map<string, Exercise>();
-  for (const m of text.matchAll(/^```dart (ejercicio|solucion)([^\n]*)\n([\s\S]*?)^```\s*$/gm)) {
-    const meta = parseMeta(m[2]);
-    if (m[1] === 'ejercicio') {
-      const ex = { file: rel, id: meta.id, meta, code: m[3] };
+  for (const m of text.matchAll(/^```(dart|flutter) (ejercicio|solucion|prueba)([^\n]*)\n([\s\S]*?)^```\s*$/gm)) {
+    const [, lang, kind, rawMeta, body] = m;
+    const meta = parseMeta(rawMeta);
+    if (kind === 'ejercicio') {
+      const ex: Exercise = { file: rel, id: meta.id, meta, code: body, tipo: lang === 'flutter' ? 'flutter' : 'dart' };
       byId.set(meta.id, ex);
       exercises.push(ex);
     } else {
       const ex = byId.get(meta.para);
-      if (!ex) problems.push(`${rel}: solución para "${meta.para}" sin ejercicio antes`);
-      else ex.solution = m[3];
+      if (!ex) problems.push(`${rel}: ${kind} para "${meta.para}" sin ejercicio antes`);
+      else if (kind === 'prueba') ex.test = body;
+      else ex.solution = body;
     }
+  }
+}
+
+const describe = (r: FlutterTestResult) =>
+  r.compileError ?? r.tests.filter((t) => t.result !== 'success').map((t) => `${t.name}: ${t.error ?? t.result}`).join('\n');
+
+async function checkFlutter(ex: Exercise, tag: string) {
+  if (!ex.test || !ex.solution) {
+    problems.push(`${tag}: un ejercicio flutter necesita prueba y solucion`);
+    return;
+  }
+  const sol = await flutter.test(ex.solution, ex.test);
+  if (sol.status !== 'ok') problems.push(`${tag}: la solución no pasa la prueba (${sol.status})\n${describe(sol)}`);
+  const start = await flutter.test(ex.code, ex.test);
+  if (start.status === 'ok') problems.push(`${tag}: el código inicial ya pasa la prueba; no hay nada que hacer`);
+  else if (ex.meta.arranque !== 'falla' && start.status !== 'fallo') {
+    problems.push(`${tag}: el código inicial no compila (${start.status})\n${describe(start)}`);
   }
 }
 
 async function check(ex: Exercise) {
   const tag = `${ex.file} › ${ex.id}`;
+  if (ex.tipo === 'flutter') return checkFlutter(ex, tag);
   if (ex.meta.arranque !== 'falla') {
     const r = await runDart(dart, ex.code);
     if (r.status !== 'ok') problems.push(`${tag}: el código inicial no corre (${r.status})\n${r.stderr || r.stdout}`);
