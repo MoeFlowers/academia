@@ -1,0 +1,341 @@
+---
+titulo: Colecciones
+resumen: List, Set y Map, cómo se escriben, cómo se recorren y cómo armarlas con spread, if y for dentro del literal, igual que harás con los hijos de un widget.
+minutos: 30
+tarjetas:
+  - id: m1-llaves-vacias
+    frente: "¿Qué tipo tiene `var x = {};`?"
+    reverso: "`Map<dynamic, dynamic>`. Unas llaves vacías son un Map. Para un Set vacío escribe `<String>{}`."
+  - id: m1-spread-nulo
+    frente: "¿Qué hace `...?extras` dentro de un literal de lista?"
+    reverso: "Inserta los elementos de `extras` si no es null. Si es null, no inserta nada (con `...` a secas, fallaría)."
+  - id: m1-collection-if
+    frente: "¿Qué produce `['a', if (admin) 'b', 'c']` cuando `admin` es false?"
+    reverso: "`['a', 'c']`. El elemento del `if` solo se agrega si la condición es verdadera."
+  - id: m1-list-filled-trampa
+    frente: "¿Por qué `List.filled(3, <int>[])` suele ser un error?"
+    reverso: "Porque las tres posiciones apuntan a la misma lista. Para listas independientes usa `List.generate(3, (_) => <int>[])`."
+  - id: m1-list-unmodifiable
+    frente: "¿Qué pasa al llamar `add` sobre una lista `const` o creada con `List.unmodifiable`?"
+    reverso: "Compila, pero lanza `UnsupportedError` en ejecución."
+  - id: m1-map-indice-nullable
+    frente: "¿Qué tipo devuelve `precios['pan']` si `precios` es `Map<String, double>`?"
+    reverso: "`double?`, porque la clave puede no existir. Si no existe, devuelve null."
+---
+
+Una pantalla de Flutter es, en buena parte, colecciones: la lista de productos de un `ListView`, los hijos de una `Column`, el mapa JSON que llega de una API. Esta lección cubre los tres tipos de colección de Dart, cómo se escriben, las operaciones del día a día y la sintaxis para armarlas con condiciones, que es justo la que usarás para decidir qué widgets se muestran.
+
+## List, Set y Map
+
+```dart
+final nombres = ['Ana', 'Luis', 'Ana'];          // List<String>: ordenada, admite repetidos
+final etiquetas = {'nuevo', 'oferta', 'nuevo'};  // Set<String>: sin repetidos
+final precios = {'café': 3.5, 'pan': 1.2};       // Map<String, double>: clave y valor
+
+print(nombres);    // [Ana, Luis, Ana]
+print(etiquetas);  // {nuevo, oferta}
+```
+
+Dart infiere el tipo de los elementos. Si la colección empieza vacía, escríbelo tú, porque si no queda como `dynamic`:
+
+```dart
+final carrito = <String>[];
+final vistos = <int>{};
+final stock = <String, int>{};
+
+List<double> notas = [];   // también vale: el tipo de la variable da el contexto
+```
+
+<Nota tipo="cuidado">
+`var x = {};` no es un Set vacío, es un `Map<dynamic, dynamic>`. Las llaves vacías siempre son un Map. Si quieres un Set, escribe `<String>{}`.
+</Nota>
+
+## Operaciones comunes
+
+### List
+
+```dart
+final numeros = [5, 3, 8];
+
+numeros.add(1);              // [5, 3, 8, 1]
+numeros.addAll([9, 2]);      // [5, 3, 8, 1, 9, 2]
+numeros.insert(0, 7);        // [7, 5, 3, 8, 1, 9, 2]
+numeros.remove(8);           // quita la primera aparición del valor 8
+numeros.removeAt(0);         // quita por índice
+numeros.removeWhere((n) => n > 4);
+
+print(numeros);              // [3, 1, 2]
+print(numeros.length);       // 3
+print(numeros.first);        // 3
+print(numeros.last);         // 2
+print(numeros.contains(1));  // true
+print(numeros.indexOf(2));   // 2
+print(numeros.isEmpty);      // false
+print(numeros.sublist(1));   // [1, 2]
+print(['a', 'b'].join(', ')); // a, b
+```
+
+`first` y `last` lanzan un error si la lista está vacía. Lo mismo pasa con `numeros[10]` fuera de rango: Dart no devuelve null, lanza `RangeError`.
+
+### Set
+
+Un Set guarda cada valor una sola vez y responde rápido a `contains`. Sirve para "ya visto", filtros activos o quitar duplicados.
+
+```dart
+final a = {1, 2, 3};
+final b = {2, 3, 4};
+
+print(a.union(b));         // {1, 2, 3, 4}
+print(a.intersection(b));  // {2, 3}
+print(a.difference(b));    // {1}
+print(a.add(2));           // false: ya estaba
+print([3, 1, 3, 2].toSet()); // {3, 1, 2}
+```
+
+### Map
+
+```dart
+final stock = {'café': 10, 'pan': 0};
+
+stock['leche'] = 4;                        // agrega o reemplaza
+print(stock['té']);                        // null: la clave no existe
+print(stock.containsKey('pan'));           // true
+stock.update('café', (actual) => actual - 1);
+stock.putIfAbsent('azúcar', () => 20);
+stock.remove('pan');
+print(stock);  // {café: 9, leche: 4, azúcar: 20}
+```
+
+El índice `stock['té']` devuelve `int?`, no `int`, porque la clave puede faltar. Por eso al leer de un Map vas a combinarlo con `??`: `stock['té'] ?? 0`.
+
+## Constructores de List
+
+| Constructor | Resultado | Para qué |
+|---|---|---|
+| `List.of(otra)` | Copia con el mismo tipo | Copiar sin tocar la original |
+| `List<num>.from(otra)` | Copia, permite cambiar el tipo | Convertir entre tipos compatibles |
+| `List.filled(3, 0)` | `[0, 0, 0]` | Lista de tamaño fijo con un valor |
+| `List.generate(4, (i) => i * i)` | `[0, 1, 4, 9]` | Calcular cada posición por su índice |
+
+```dart
+final filas = List.filled(2, <int>[]);
+filas[0].add(1);
+print(filas);  // [[1], [1]]: es la misma lista dos veces
+
+final bien = List.generate(2, (_) => <int>[]);
+bien[0].add(1);
+print(bien);   // [[1], []]
+```
+
+`List.filled` crea además una lista de longitud fija: `add` lanza un error. Pasa `growable: true` si necesitas que crezca.
+
+## Spread, collection-if y collection-for
+
+Dentro de un literal puedes insertar otra colección con `...`, agregar un elemento solo si se cumple una condición y generar elementos con un `for`.
+
+```dart
+final basicos = ['Inicio', 'Productos'];
+List<String>? extras;            // puede venir null
+final esAdmin = true;
+
+final menu = [
+  ...basicos,                    // inserta todos los elementos
+  ...?extras,                    // si es null, no inserta nada
+  if (esAdmin) 'Panel',          // solo si esAdmin
+  for (final n in [1, 2]) 'Atajo $n',
+];
+
+print(menu);  // [Inicio, Productos, Panel, Atajo 1, Atajo 2]
+```
+
+`if` admite `else`, y funciona igual en Set y en Map:
+
+```dart
+final conectado = false;
+final config = {
+  'tema': 'oscuro',
+  if (conectado) 'usuario': 'ana' else 'usuario': 'invitado',
+};
+print(config);  // {tema: oscuro, usuario: invitado}
+```
+
+<Nota tipo="dato">
+Esto es lo que vas a escribir en Flutter para decidir qué widgets mostrar: `Column(children: [Titulo(), if (cargando) Spinner(), for (final p in productos) FilaProducto(p)])`. Sin `if` y `for` dentro del literal tendrías que armar la lista a mano antes de construir el widget.
+</Nota>
+
+```dart ejercicio id="m1l4-collection-if" titulo="Armar un menú" esperado="[Inicio, Pedidos, Reportes, Usuarios, Ayuda]\n[Inicio, Pedidos, Ayuda]"
+List<String> armarMenu({required bool esAdmin, List<String>? modulosExtra}) {
+  // Devuelve un literal de lista que tenga:
+  // 'Inicio' y 'Pedidos' siempre,
+  // los modulosExtra si no son null (usa ...?),
+  // 'Usuarios' solo si esAdmin (usa collection-if),
+  // y 'Ayuda' al final.
+  return [];
+}
+
+void main() {
+  print(armarMenu(esAdmin: true, modulosExtra: ['Reportes']));
+  print(armarMenu(esAdmin: false));
+}
+```
+
+```dart solucion para="m1l4-collection-if"
+List<String> armarMenu({required bool esAdmin, List<String>? modulosExtra}) {
+  return [
+    'Inicio',
+    'Pedidos',
+    ...?modulosExtra,
+    if (esAdmin) 'Usuarios',
+    'Ayuda',
+  ];
+}
+
+void main() {
+  print(armarMenu(esAdmin: true, modulosExtra: ['Reportes']));
+  print(armarMenu(esAdmin: false));
+}
+```
+
+## Inmutabilidad
+
+`final` impide reasignar la variable, no modificar la colección. Para una colección que nadie pueda cambiar tienes dos caminos:
+
+```dart
+final lista = [1, 2];
+lista.add(3);                         // bien
+
+const fija = [1, 2];                  // conocida al compilar
+final copia = List.unmodifiable(lista); // vista inmodificable creada en ejecución
+
+// fija.add(3);   // compila, pero lanza UnsupportedError en ejecución
+// copia.add(4);  // compila, pero lanza UnsupportedError en ejecución
+```
+
+`const` sirve cuando conoces los valores al escribir el código. `List.unmodifiable` (y `Set.unmodifiable`, `Map.unmodifiable`) cuando la lista se calcula en ejecución pero quieres entregarla sin que nadie la altere, por ejemplo el estado de una pantalla.
+
+## Recorrer un Map
+
+Un Map no se recorre con `for-in` directamente, sino por sus `keys`, sus `values` o sus `entries`:
+
+```dart
+final stock = {'café': 10, 'pan': 0, 'leche': 4};
+
+for (final nombre in stock.keys) {
+  print(nombre);
+}
+
+for (final cantidad in stock.values) {
+  print(cantidad);
+}
+
+for (final entrada in stock.entries) {
+  print('${entrada.key}: ${entrada.value}');
+}
+
+for (final MapEntry(:key, :value) in stock.entries) {  // desestructurando
+  print('$key: $value');
+}
+```
+
+Los Map literales conservan el orden en que insertaste las claves, así que el recorrido sale en ese orden.
+
+```dart ejercicio id="m1l4-recorrer-mapa" titulo="Reporte de stock" esperado="café: 10\npan: AGOTADO\nleche: 4\nTotal de unidades: 14"
+void main() {
+  final stock = {'café': 10, 'pan': 0, 'leche': 4};
+  // Recorre stock.entries e imprime '<nombre>: <cantidad>'
+  // o '<nombre>: AGOTADO' si la cantidad es 0.
+  // Al final imprime la suma de todas las cantidades.
+  print(stock);
+}
+```
+
+```dart solucion para="m1l4-recorrer-mapa"
+void main() {
+  final stock = {'café': 10, 'pan': 0, 'leche': 4};
+  var total = 0;
+  for (final MapEntry(:key, :value) in stock.entries) {
+    print(value == 0 ? '$key: AGOTADO' : '$key: $value');
+    total += value;
+  }
+  print('Total de unidades: $total');
+}
+```
+
+## Records para devolver varios valores
+
+En la lección anterior viste los records. Su uso más práctico con colecciones es devolver varios resultados de una función sin crear una clase:
+
+```dart
+({int aprobados, int reprobados}) contar(List<int> notas) {
+  var aprobados = 0;
+  for (final nota in notas) {
+    if (nota >= 10) aprobados++;
+  }
+  return (aprobados: aprobados, reprobados: notas.length - aprobados);
+}
+
+void main() {
+  final (:aprobados, :reprobados) = contar([15, 8, 12, 20, 9]);
+  print('$aprobados aprobados, $reprobados reprobados');  // 3 aprobados, 2 reprobados
+}
+```
+
+Con campos con nombre el que llama no tiene que acordarse de cuál va primero. Si el resultado empieza a viajar por toda la app, conviértelo en una clase (lo verás en el módulo 2).
+
+```dart ejercicio id="m1l4-record-retorno" titulo="Mínimo y máximo" esperado="Más barato: 1.2\nMás caro: 8.0"
+// Cambia el tipo de retorno a un record ({double minimo, double maximo})
+// y devuelve el menor y el mayor precio en una sola pasada.
+void extremos(List<double> precios) {}
+
+void main() {
+  final precios = [3.5, 1.2, 8.0, 4.75];
+  // Desestructura el resultado y muestra los dos valores
+  extremos(precios);
+}
+```
+
+```dart solucion para="m1l4-record-retorno"
+({double minimo, double maximo}) extremos(List<double> precios) {
+  var minimo = precios.first;
+  var maximo = precios.first;
+  for (final p in precios) {
+    if (p < minimo) minimo = p;
+    if (p > maximo) maximo = p;
+  }
+  return (minimo: minimo, maximo: maximo);
+}
+
+void main() {
+  final precios = [3.5, 1.2, 8.0, 4.75];
+  final (:minimo, :maximo) = extremos(precios);
+  print('Más barato: $minimo');
+  print('Más caro: $maximo');
+}
+```
+
+<Quiz preguntas={[
+  {
+    p: "¿Qué imprime `print({'a', 'b', 'a'}.length);`?",
+    opciones: ["`3`", "`2`", "No compila por el valor repetido"],
+    correcta: 1,
+    explicacion: "Es un Set: los valores repetidos se guardan una sola vez."
+  },
+  {
+    p: "Con `List<int>? extra = null;`, ¿qué produce `[1, ...?extra, 2]`?",
+    opciones: ["`[1, null, 2]`", "`[1, 2]`", "Un error en ejecución"],
+    correcta: 1,
+    explicacion: "`...?` no inserta nada si la colección es null. Con `...extra` a secas sería un error de compilación."
+  },
+  {
+    p: "Tienes `final lista = [1, 2];`. ¿Qué pasa con `lista.add(3);`?",
+    opciones: ["No compila porque es `final`", "Lanza `UnsupportedError`", "Funciona: la lista queda `[1, 2, 3]`"],
+    correcta: 2,
+    explicacion: "`final` impide reasignar la variable, no modificar el objeto. Para impedir cambios usa `const` o `List.unmodifiable`."
+  },
+  {
+    p: "¿Cuál es la forma correcta de recorrer clave y valor de un Map `m`?",
+    opciones: ["`for (final e in m) print(e.key);`", "`for (final e in m.entries) print(e.key);`", "`for (final (k, v) in m) print(k);`"],
+    correcta: 1,
+    explicacion: "Un Map no es Iterable. `entries` devuelve un Iterable de `MapEntry`, con `key` y `value`."
+  }
+]} />

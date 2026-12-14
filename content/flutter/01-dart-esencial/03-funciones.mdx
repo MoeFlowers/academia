@@ -1,0 +1,361 @@
+---
+titulo: Funciones y closures
+resumen: Parámetros posicionales, opcionales y con nombre, funciones como valores y closures, la base de los callbacks que Flutter usa en cada botón.
+minutos: 30
+tarjetas:
+  - id: m1-parametros-nombrados
+    frente: "¿Cómo se declaran y se llaman los parámetros con nombre?"
+    reverso: "Entre llaves en la declaración, `void f({int? a})`, y por nombre al llamar, `f(a: 1)`. Son opcionales salvo que lleven `required`."
+  - id: m1-required
+    frente: "¿Qué hace `required` delante de un parámetro con nombre?"
+    reverso: "Obliga a pasarlo al llamar a la función. Si falta, no compila. Así un parámetro con nombre puede ser no nulo y sin valor por defecto."
+  - id: m1-opcional-posicional
+    frente: "¿Qué significa `[ ]` en `void f(int a, [int b = 0])`?"
+    reverso: "Que `b` es posicional opcional: puedes llamar `f(1)` o `f(1, 2)`. Si no tiene valor por defecto, su tipo debe ser nullable."
+  - id: m1-funcion-flecha
+    frente: "¿Qué equivale a `int doble(int n) => n * 2;`?"
+    reverso: "A `int doble(int n) { return n * 2; }`. La flecha solo admite una expresión."
+  - id: m1-closure
+    frente: "¿Qué es un closure?"
+    reverso: "Una función que recuerda las variables del ámbito donde se creó y puede leerlas y modificarlas aunque ese ámbito ya terminó."
+  - id: m1-callback-sin-parentesis
+    frente: "¿Qué diferencia hay entre pasar `guardar` y pasar `guardar()` como callback?"
+    reverso: "`guardar` pasa la función para que otro la llame después. `guardar()` la ejecuta en ese momento y pasa lo que devuelve."
+---
+
+En Flutter casi todo recibe funciones: `onPressed` de un botón, `onChanged` de un campo de texto, `itemBuilder` de una lista. Para leer ese código con soltura necesitas dominar cómo Dart declara parámetros y cómo trata a las funciones como valores. Esta lección cubre las dos cosas, más los closures, que son la razón por la que un callback puede "acordarse" de datos.
+
+## Declarar funciones
+
+El tipo de retorno va delante del nombre. Si la función no devuelve nada, es `void`.
+
+```dart
+double calcularIva(double monto) {
+  return monto * 0.16;
+}
+
+void imprimirTotal(double total) {
+  print('Total: $total');
+}
+```
+
+Si omites los tipos de los parámetros o del retorno en una función con nombre, Dart no los infiere: quedan como `dynamic` y pierdes la comprobación del compilador. Escríbelos siempre; además son la documentación que lee quien llama a la función.
+
+### Funciones flecha
+
+Si el cuerpo es una sola expresión, usa `=>`:
+
+```dart
+double calcularIva(double monto) => monto * 0.16;
+bool esPar(int n) => n % 2 == 0;
+```
+
+La flecha devuelve el valor de la expresión. No admite varias sentencias ni un `if` como sentencia (sí el ternario o un `switch` expresión).
+
+## Parámetros
+
+Dart tiene tres clases de parámetros, y Flutter usa las tres.
+
+### Posicionales obligatorios
+
+Los de siempre: se pasan en orden y todos son obligatorios.
+
+```dart
+int sumar(int a, int b) => a + b;
+
+sumar(2, 3); // 5
+```
+
+### Posicionales opcionales
+
+Van entre corchetes al final. Si no tienen valor por defecto, su tipo tiene que admitir null.
+
+```dart
+String saludar(String nombre, [String? saludo]) {
+  return '${saludo ?? 'Hola'}, $nombre';
+}
+
+saludar('Ana');            // Hola, Ana
+saludar('Ana', 'Buenas');  // Buenas, Ana
+```
+
+### Con nombre
+
+Van entre llaves y se pasan por nombre, en cualquier orden. Son opcionales por defecto, así que necesitan un valor por defecto, un tipo nullable o la palabra `required`.
+
+```dart
+double precioFinal({
+  required double precio,
+  double descuento = 0,
+  int cantidad = 1,
+}) {
+  return precio * cantidad * (1 - descuento);
+}
+
+precioFinal(precio: 10);                         // 10.0
+precioFinal(cantidad: 3, precio: 10);            // 30.0
+precioFinal(precio: 10, descuento: 0.5);         // 5.0
+// precioFinal(descuento: 0.5);  // error de compilación: falta precio
+```
+
+Puedes mezclar posicionales y con nombre: los posicionales van primero. Lo que no puedes es tener opcionales posicionales `[ ]` y con nombre `{ }` en la misma función.
+
+<Nota tipo="dato">
+Los constructores de widgets son casi todos con nombre: `Text('Hola', style: ..., maxLines: 2)` o `Padding(padding: ..., child: ...)`. Por eso vas a escribir `required` en cada widget que crees: deja claro qué es obligatorio y permite pasar los argumentos en el orden que se lea mejor.
+</Nota>
+
+```dart ejercicio id="m1l3-nombrados" titulo="Parámetros con nombre" esperado="Café x 2: 7.00\nPan x 1: 1.35\nTorta x 3: 18.00"
+// Cambia la firma para que reciba:
+//   nombre y precio con nombre y obligatorios,
+//   cantidad con nombre y valor por defecto 1,
+//   descuento con nombre y valor por defecto 0 (0.1 es 10 %).
+// Debe devolver '<nombre> x <cantidad>: <total con 2 decimales>'.
+// Pista: total.toStringAsFixed(2)
+String linea() {
+  return '';
+}
+
+void main() {
+  // Descomenta estas llamadas cuando cambies la firma
+  // print(linea(nombre: 'Café', precio: 3.5, cantidad: 2));
+  // print(linea(nombre: 'Pan', precio: 1.5, descuento: 0.1));
+  // print(linea(precio: 8, cantidad: 3, nombre: 'Torta', descuento: 0.25));
+  print(linea());
+}
+```
+
+```dart solucion para="m1l3-nombrados"
+String linea({
+  required String nombre,
+  required double precio,
+  int cantidad = 1,
+  double descuento = 0,
+}) {
+  final total = precio * cantidad * (1 - descuento);
+  return '$nombre x $cantidad: ${total.toStringAsFixed(2)}';
+}
+
+void main() {
+  print(linea(nombre: 'Café', precio: 3.5, cantidad: 2));
+  print(linea(nombre: 'Pan', precio: 1.5, descuento: 0.1));
+  print(linea(precio: 8, cantidad: 3, nombre: 'Torta', descuento: 0.25));
+}
+```
+
+## Funciones como valores
+
+En Dart una función es un objeto: la guardas en una variable, la pasas como argumento o la devuelves. Su tipo se escribe así: `int Function(int)` es "una función que recibe un int y devuelve un int".
+
+```dart
+int doble(int n) => n * 2;
+
+void main() {
+  int Function(int) operacion = doble;  // sin paréntesis: no la llama
+  print(operacion(5));                  // 10
+}
+```
+
+### Funciones anónimas
+
+No hace falta declararla con nombre. Una función anónima se escribe con los parámetros y el cuerpo, o con flecha:
+
+```dart
+final triple = (int n) => n * 3;
+
+final saludar = (String nombre) {
+  final texto = 'Hola, $nombre';
+  print(texto);
+};
+```
+
+Su uso típico es pasarla directamente como argumento:
+
+```dart
+List<int> aplicar(List<int> numeros, int Function(int) f) {
+  final resultado = <int>[];
+  for (final n in numeros) {
+    resultado.add(f(n));
+  }
+  return resultado;
+}
+
+print(aplicar([1, 2, 3], (n) => n * 10));  // [10, 20, 30]
+```
+
+Fíjate en que `(n) => n * 10` no declara el tipo de `n`: Dart lo infiere del tipo del parámetro `f`.
+
+### typedef
+
+Cuando un tipo de función se repite o es largo, ponle nombre con `typedef`:
+
+```dart
+typedef Validador = String? Function(String valor);
+
+String? noVacio(String valor) => valor.isEmpty ? 'Campo obligatorio' : null;
+
+void main() {
+  Validador regla = noVacio;
+  print(regla(''));     // Campo obligatorio
+  print(regla('Ana'));  // null
+}
+```
+
+Flutter define varios. El más común es `VoidCallback`, que es `void Function()`: el tipo de `onPressed`.
+
+```dart ejercicio id="m1l3-funcion-valor" titulo="Pasar una función" esperado="[2, 4, 6]\n[1, 4, 9]\n[ok, ok, ok]"
+typedef Transformacion = Object Function(int n);
+
+// 1. Completa transformar: debe devolver una lista nueva
+//    con f aplicada a cada número.
+List<Object> transformar(List<int> numeros, Transformacion f) {
+  return [];
+}
+
+void main() {
+  final numeros = [1, 2, 3];
+  // 2. Llama a transformar tres veces con funciones anónimas:
+  //    el doble, el cuadrado y el texto 'ok' para cada uno.
+  print(transformar(numeros, (n) => n));
+}
+```
+
+```dart solucion para="m1l3-funcion-valor"
+typedef Transformacion = Object Function(int n);
+
+List<Object> transformar(List<int> numeros, Transformacion f) {
+  final resultado = <Object>[];
+  for (final n in numeros) {
+    resultado.add(f(n));
+  }
+  return resultado;
+}
+
+void main() {
+  final numeros = [1, 2, 3];
+  print(transformar(numeros, (n) => n * 2));
+  print(transformar(numeros, (n) => n * n));
+  print(transformar(numeros, (n) => 'ok'));
+}
+```
+
+## Closures
+
+Una función creada dentro de otra puede usar las variables de afuera, y las conserva aunque la función de afuera ya haya terminado. Eso es un closure.
+
+```dart
+int Function() crearContador() {
+  var cuenta = 0;
+  return () {
+    cuenta++;
+    return cuenta;
+  };
+}
+
+void main() {
+  final a = crearContador();
+  final b = crearContador();
+  print(a()); // 1
+  print(a()); // 2
+  print(b()); // 1: b tiene su propia variable cuenta
+}
+```
+
+Cada llamada a `crearContador` crea una variable `cuenta` nueva, y la función que devuelve se queda con esa variable, no con una copia del valor. Por eso `a` y `b` no se pisan.
+
+```dart ejercicio id="m1l3-closure" titulo="Fábrica de contadores" esperado="5\n10\n15\n3\n20"
+// Completa crearSumador: recibe un paso y devuelve una función
+// sin parámetros que, cada vez que se llama, suma el paso
+// a un total interno y devuelve el total.
+int Function() crearSumador(int paso) {
+  return () => 0;
+}
+
+void main() {
+  final deCinco = crearSumador(5);
+  final deTres = crearSumador(3);
+  print(deCinco());
+  print(deCinco());
+  print(deCinco());
+  print(deTres());
+  print(deCinco());
+}
+```
+
+```dart solucion para="m1l3-closure"
+int Function() crearSumador(int paso) {
+  var total = 0;
+  return () {
+    total += paso;
+    return total;
+  };
+}
+
+void main() {
+  final deCinco = crearSumador(5);
+  final deTres = crearSumador(3);
+  print(deCinco());
+  print(deCinco());
+  print(deCinco());
+  print(deTres());
+  print(deCinco());
+}
+```
+
+## Por qué Flutter usa callbacks en todas partes
+
+Un botón no sabe qué hacer cuando lo tocan: eso lo decide la pantalla que lo usa. Así que el botón recibe una función y la llama cuando corresponde. Sin entrar todavía en widgets, el patrón es este:
+
+```dart
+class Boton {
+  final String texto;
+  final void Function() alPresionar;
+
+  Boton({required this.texto, required this.alPresionar});
+
+  void tocar() => alPresionar();
+}
+
+void main() {
+  var contador = 0;
+  final boton = Boton(
+    texto: 'Sumar',
+    alPresionar: () => contador++,  // closure sobre contador
+  );
+  boton.tocar();
+  boton.tocar();
+  print(contador); // 2
+}
+```
+
+En Flutter verás exactamente lo mismo: `ElevatedButton(onPressed: () { ... }, child: ...)`. La función anónima es un closure que modifica el estado de la pantalla donde se escribió.
+
+<Nota tipo="cuidado">
+`onPressed: guardar` pasa la función. `onPressed: guardar()` la ejecuta al construir el widget y pasa lo que devuelve (normalmente nada, `void`), así que no compila o el botón no hace lo que esperas. Si necesitas pasar argumentos, envuélvela: `onPressed: () => guardar(producto)`.
+</Nota>
+
+<Quiz preguntas={[
+  {
+    p: "Con `void f(int a, {int b = 2})`, ¿qué llamada es válida?",
+    opciones: ["`f(1, 3)`", "`f(1, b: 3)`", "`f(a: 1, b: 3)`"],
+    correcta: 1,
+    explicacion: "`a` es posicional y `b` es con nombre. `f(1, 3)` pasa `b` como posicional, y `a` no se puede pasar por nombre."
+  },
+  {
+    p: "¿Por qué no compila `void f({int cantidad})`?",
+    opciones: ["Los parámetros con nombre no pueden ser `int`", "Es opcional, no nullable y no tiene valor por defecto", "Falta `return`"],
+    correcta: 1,
+    explicacion: "Si no se pasa, `cantidad` valdría null, y `int` no lo admite. Arréglalo con `required`, un valor por defecto o `int?`."
+  },
+  {
+    p: "Después de `final c = crearContador(); c(); c(); final d = crearContador();`, ¿qué devuelve `d()`?",
+    opciones: ["`1`", "`3`", "`0`"],
+    correcta: 0,
+    explicacion: "Cada llamada a `crearContador` crea su propia variable `cuenta`. `d` empieza de cero y su primera llamada devuelve 1."
+  },
+  {
+    p: "¿Qué tipo tiene `(String s) => s.length`?",
+    opciones: ["`String Function(int)`", "`int Function(String)`", "`int`"],
+    correcta: 1,
+    explicacion: "Recibe un `String` y devuelve un `int`. Primero se escribe el tipo de retorno, luego `Function` y los parámetros."
+  }
+]} />

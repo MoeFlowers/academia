@@ -1,0 +1,316 @@
+---
+titulo: Colecciones funcionales
+resumen: map, where, fold y compañía para transformar listas en una cadena legible, y por qué un Iterable no hace nada hasta que lo recorres.
+minutos: 35
+tarjetas:
+  - id: m1-iterable-perezoso
+    frente: "¿Cuándo se ejecuta la función que le pasas a `map` o `where`?"
+    reverso: "Cuando alguien recorre el resultado (`for-in`, `toList()`, `first`...). `map` y `where` devuelven un Iterable perezoso, no una lista."
+  - id: m1-fold-vs-reduce
+    frente: "¿Por qué preferir `fold` a `reduce` para sumar?"
+    reverso: "`reduce` lanza `StateError` (*No element*) si la colección está vacía y debe devolver el mismo tipo que los elementos. `fold` parte de un valor inicial, así que con una lista vacía devuelve ese valor."
+  - id: m1-where-firstornull
+    frente: "¿Cómo buscas el primer elemento que cumple algo, sin que falle si no hay ninguno?"
+    reverso: "`lista.where((x) => condicion).firstOrNull`, que devuelve null si no hay coincidencias. `firstWhere` sin `orElse` lanza un error."
+  - id: m1-sort-en-sitio
+    frente: "¿Qué devuelve `lista.sort()`?"
+    reverso: "Nada (`void`). Ordena la lista en el mismo objeto. Para una copia ordenada: `[...lista]..sort()`."
+  - id: m1-expand
+    frente: "¿Qué hace `expand`?"
+    reverso: "Convierte cada elemento en varios (un Iterable) y aplana el resultado. `[1, 2].expand((n) => [n, n])` da `(1, 1, 2, 2)`."
+  - id: m1-any-every
+    frente: "¿Qué devuelven `any` y `every` sobre una lista vacía?"
+    reverso: "`any` devuelve false (no hay ninguno que cumpla) y `every` devuelve true (ninguno incumple)."
+---
+
+En la lección anterior recorriste colecciones con `for`. Funciona, pero en Flutter la mayoría de las transformaciones se escriben como una cadena de métodos: filtrar los productos visibles, convertirlos en filas, sumar el total del carrito. Esta lección cubre esos métodos, cuándo se ejecutan de verdad y las trampas que hacen fallar una app en producción (`reduce` sobre una lista vacía, `firstWhere` sin respaldo).
+
+## Iterable y pereza
+
+`List` y `Set` son `Iterable`. Los métodos `map`, `where`, `expand`, `take` y `skip` no crean una lista nueva: devuelven un `Iterable` que describe la transformación y la ejecuta solo cuando alguien lo recorre.
+
+```dart
+final numeros = [1, 2, 3];
+
+final dobles = numeros.map((n) {
+  print('procesando $n');
+  return n * 2;
+});
+
+print('antes');
+print(dobles.first);  // procesando 1, luego 2
+```
+
+Este código imprime `antes`, luego `procesando 1` y luego `2`. Nunca procesa el 2 ni el 3, porque `first` solo necesitó uno.
+
+Dos consecuencias prácticas:
+
+- Si recorres el mismo Iterable dos veces, la función corre dos veces. Si el cálculo es caro o tiene efectos, conviértelo con `toList()` una vez.
+- Un `Iterable` se imprime entre paréntesis, `(2, 4, 6)`, y no tiene índice (`dobles[0]` no compila). Usa `toList()` o `toSet()` cuando necesites una colección real.
+
+<Nota tipo="clave">
+Los widgets de Flutter piden `List<Widget>`, no `Iterable`. Por eso vas a ver tanto `productos.map((p) => FilaProducto(p)).toList()`. Si olvidas el `toList()`, el compilador te avisa del tipo.
+</Nota>
+
+## map y where
+
+`map` transforma cada elemento; `where` se queda con los que cumplen una condición.
+
+```dart
+final precios = [12.0, 3.5, 40.0, 8.25];
+
+final conIva = precios.map((p) => p * 1.16);
+final caros = precios.where((p) => p > 10);
+
+print(caros.toList());  // [12.0, 40.0]
+```
+
+Se encadenan porque cada uno devuelve un Iterable:
+
+```dart
+final nombres = ['ana', 'luis', 'bea', 'carlos'];
+
+final cortos = nombres
+    .where((n) => n.length <= 3)
+    .map((n) => n.toUpperCase())
+    .toList();
+
+print(cortos);  // [ANA, BEA]
+```
+
+```dart ejercicio id="m1l5-edades" titulo="Adultos en meses" esperado="[300, 480, 216]\n3 adultos"
+void main() {
+  final edades = [12, 25, 17, 40, 18, 9];
+  // 1. Quédate con las edades de 18 o más (where)
+  // 2. Conviértelas a meses (map)
+  // 3. Pásalas a lista e imprímela
+  // 4. Imprime '<cantidad> adultos'
+  print(edades);
+}
+```
+
+```dart solucion para="m1l5-edades"
+void main() {
+  final edades = [12, 25, 17, 40, 18, 9];
+  final meses = edades.where((e) => e >= 18).map((e) => e * 12).toList();
+  print(meses);
+  print('${meses.length} adultos');
+}
+```
+
+## expand
+
+`expand` convierte cada elemento en cero, uno o varios, y aplana el resultado en un solo Iterable.
+
+```dart
+final pedidos = [
+  ['café', 'pan'],
+  ['leche'],
+  [],
+];
+
+print(pedidos.expand((p) => p).toList());  // [café, pan, leche]
+print([1, 2].expand((n) => [n, n * 10]));  // (1, 10, 2, 20)
+```
+
+## fold y reduce
+
+Los dos reducen una colección a un solo valor.
+
+```dart
+final cantidades = [3, 5, 2];
+
+final total = cantidades.fold(0, (suma, n) => suma + n);       // 10
+final mayor = cantidades.reduce((a, b) => a > b ? a : b);     // 5
+```
+
+`fold` recibe un valor inicial y una función `(acumulado, elemento) => nuevoAcumulado`. El acumulado puede ser de otro tipo que los elementos: por ejemplo, sumar el precio de una lista de productos, o construir un Map.
+
+`reduce` usa el primer elemento como valor inicial. Eso tiene dos costos: el resultado tiene que ser del mismo tipo que los elementos, y si la colección está vacía no hay primer elemento.
+
+```dart
+final vacia = <int>[];
+final suma = vacia.fold(0, (a, b) => a + b);  // 0
+vacia.reduce((a, b) => a + b);                // error en ejecución: Bad state: No element
+```
+
+Un detalle de inferencia: Dart deduce el tipo del acumulado a partir del contexto. Si escribes `print(vacia.fold(0, (a, b) => a + b))`, el contexto de `print` es `Object?`, el acumulado queda como `Object?` y `a + b` no compila. Asigna el resultado a una variable o indica el tipo: `vacia.fold<int>(0, (a, b) => a + b)`.
+
+<Nota tipo="cuidado">
+Un carrito vacío, un filtro sin resultados o una API que devuelve `[]` son casos normales. Si usas `reduce` para sumar, la pantalla se cae justo ahí. Para totales usa siempre `fold` con un valor inicial.
+</Nota>
+
+## Buscar: any, every, firstWhere
+
+```dart
+final stock = [4, 0, 12, 7];
+
+print(stock.any((s) => s == 0));     // true: hay al menos un agotado
+print(stock.every((s) => s >= 0));   // true: ninguno es negativo
+print(stock.firstWhere((s) => s > 10));                    // 12
+print(stock.firstWhere((s) => s > 100, orElse: () => -1)); // -1
+```
+
+`firstWhere` sin `orElse` lanza `StateError` si nada coincide. `orElse` tiene que devolver un valor del mismo tipo que los elementos, así que no puedes devolver null en una `List<int>`.
+
+Para obtener null cuando no hay coincidencias, combina `where` con `firstOrNull`, que existe en `Iterable` desde Dart 3.0 (no necesitas ningún paquete):
+
+```dart
+final encontrado = stock.where((s) => s > 100).firstOrNull;  // int?
+print(encontrado ?? 'ninguno');  // ninguno
+```
+
+Si buscas `firstWhereOrNull` en ejemplos de internet, viene del paquete `collection`, no de `dart:core`.
+
+## take, skip y conversión
+
+```dart
+final ranking = ['Ana', 'Luis', 'Bea', 'Carlos', 'Dani'];
+
+print(ranking.take(3).toList());  // [Ana, Luis, Bea]
+print(ranking.skip(3).toList());  // [Carlos, Dani]
+print([3, 1, 3].toSet());         // {3, 1}
+```
+
+`take` y `skip` son la base de una paginación: `skip(pagina * tamano).take(tamano)`.
+
+## sort
+
+`sort` ordena la lista en el mismo objeto y devuelve `void`. Recibe una función de comparación que devuelve un número negativo si `a` va antes, positivo si va después y 0 si da igual. `compareTo` ya hace eso.
+
+```dart
+final precios = [12.0, 3.5, 40.0];
+
+precios.sort();                              // ascendente: [3.5, 12.0, 40.0]
+precios.sort((a, b) => b.compareTo(a));      // descendente: [40.0, 12.0, 3.5]
+
+final nombres = ['carlos', 'Ana', 'Luisa'];
+final ordenados = [...nombres]..sort((a, b) => a.length.compareTo(b.length));
+print(ordenados);  // [Ana, Luisa, carlos]
+print(nombres);    // la original no cambia
+```
+
+`final x = lista.sort();` compila, pero `x` queda de tipo `void` y cualquier uso (`print(x)`, `x.first`) es un error de compilación. El operador `..` (cascada) llama a `sort` y devuelve la lista, por eso `[...lista]..sort()` da una copia ordenada.
+
+## Un caso real: inventario
+
+Con records puedes modelar datos sencillos sin clases todavía:
+
+```dart
+final inventario = [
+  (nombre: 'Café', precio: 3.5, stock: 10),
+  (nombre: 'Pan', precio: 1.2, stock: 0),
+  (nombre: 'Leche', precio: 2.0, stock: 4),
+];
+
+final valorTotal = inventario.fold(0.0, (suma, p) => suma + p.precio * p.stock);
+final agotados = inventario.where((p) => p.stock == 0).map((p) => p.nombre);
+
+print(valorTotal.toStringAsFixed(2));  // 43.00
+print(agotados.join(', '));            // Pan
+```
+
+```dart ejercicio id="m1l5-inventario" titulo="Valor del inventario" esperado="Valor total: 187.50\nAgotados: Azúcar, Arroz\nHay agotados: true"
+void main() {
+  final inventario = [
+    (nombre: 'Café', precio: 4.5, stock: 20),
+    (nombre: 'Azúcar', precio: 1.8, stock: 0),
+    (nombre: 'Harina', precio: 2.25, stock: 30),
+    (nombre: 'Arroz', precio: 1.6, stock: 0),
+    (nombre: 'Aceite', precio: 5.0, stock: 6),
+  ];
+  // 1. Calcula el valor total (precio * stock) con fold
+  //    e imprímelo con 2 decimales
+  // 2. Imprime los nombres de los productos agotados separados por coma
+  // 3. Imprime si hay algún agotado usando any
+  print(inventario.length);
+}
+```
+
+```dart solucion para="m1l5-inventario"
+void main() {
+  final inventario = [
+    (nombre: 'Café', precio: 4.5, stock: 20),
+    (nombre: 'Azúcar', precio: 1.8, stock: 0),
+    (nombre: 'Harina', precio: 2.25, stock: 30),
+    (nombre: 'Arroz', precio: 1.6, stock: 0),
+    (nombre: 'Aceite', precio: 5.0, stock: 6),
+  ];
+  final total = inventario.fold(0.0, (suma, p) => suma + p.precio * p.stock);
+  final agotados = inventario.where((p) => p.stock == 0).map((p) => p.nombre);
+  print('Valor total: ${total.toStringAsFixed(2)}');
+  print('Agotados: ${agotados.join(', ')}');
+  print('Hay agotados: ${inventario.any((p) => p.stock == 0)}');
+}
+```
+
+```dart ejercicio id="m1l5-ranking" titulo="Los más caros con stock" esperado="Aceite: 5.0\nCafé: 4.5\nSin stock barato: Arroz\nMás de 50 unidades: ninguno"
+void main() {
+  final inventario = [
+    (nombre: 'Café', precio: 4.5, stock: 20),
+    (nombre: 'Azúcar', precio: 1.8, stock: 0),
+    (nombre: 'Harina', precio: 2.25, stock: 30),
+    (nombre: 'Arroz', precio: 1.6, stock: 0),
+    (nombre: 'Aceite', precio: 5.0, stock: 6),
+  ];
+  // 1. Con los productos que tienen stock, ordénalos por precio
+  //    de mayor a menor e imprime los 2 primeros como '<nombre>: <precio>'.
+  //    No modifiques la lista original.
+  // 2. Busca el agotado más barato e imprime 'Sin stock barato: <nombre>'.
+  // 3. Busca el primero con más de 50 unidades con where + firstOrNull;
+  //    si no hay, imprime 'ninguno'.
+  print(inventario.first.nombre);
+}
+```
+
+```dart solucion para="m1l5-ranking"
+void main() {
+  final inventario = [
+    (nombre: 'Café', precio: 4.5, stock: 20),
+    (nombre: 'Azúcar', precio: 1.8, stock: 0),
+    (nombre: 'Harina', precio: 2.25, stock: 30),
+    (nombre: 'Arroz', precio: 1.6, stock: 0),
+    (nombre: 'Aceite', precio: 5.0, stock: 6),
+  ];
+
+  final conStock = inventario.where((p) => p.stock > 0).toList()
+    ..sort((a, b) => b.precio.compareTo(a.precio));
+  for (final p in conStock.take(2)) {
+    print('${p.nombre}: ${p.precio}');
+  }
+
+  final agotados = inventario.where((p) => p.stock == 0).toList()
+    ..sort((a, b) => a.precio.compareTo(b.precio));
+  print('Sin stock barato: ${agotados.first.nombre}');
+
+  final grande = inventario.where((p) => p.stock > 50).firstOrNull;
+  print('Más de 50 unidades: ${grande?.nombre ?? 'ninguno'}');
+}
+```
+
+<Quiz preguntas={[
+  {
+    p: "¿Qué imprime `print([1, 2, 3].map((n) => n * 2));`?",
+    opciones: ["`[2, 4, 6]`", "`(2, 4, 6)`", "`Instance of 'MappedListIterable'`"],
+    correcta: 1,
+    explicacion: "`map` devuelve un Iterable, que se imprime entre paréntesis. Con `.toList()` saldría `[2, 4, 6]`."
+  },
+  {
+    p: "¿Qué pasa con `<double>[].reduce((a, b) => a + b)`?",
+    opciones: ["Devuelve `0.0`", "Devuelve null", "Lanza `StateError`"],
+    correcta: 2,
+    explicacion: "`reduce` necesita al menos un elemento para empezar. Con una lista vacía lanza *Bad state: No element*. `fold(0.0, ...)` devolvería 0.0."
+  },
+  {
+    p: "Quieres el primer producto con precio mayor a 100 o null si no hay. ¿Cuál usas?",
+    opciones: ["`productos.firstWhere((p) => p.precio > 100)`", "`productos.where((p) => p.precio > 100).firstOrNull`", "`productos.firstWhere((p) => p.precio > 100, orElse: () => null)`"],
+    correcta: 1,
+    explicacion: "`firstWhere` sin `orElse` lanza un error, y `orElse` no puede devolver null en una lista de no nulos. `where(...).firstOrNull` devuelve null si no hay coincidencias."
+  },
+  {
+    p: "Después de `final copia = lista.sort();`, ¿qué pasa con `print(copia.first);`?",
+    opciones: ["Imprime el menor elemento", "Imprime null", "No compila"],
+    correcta: 2,
+    explicacion: "`sort` devuelve `void`, así que `copia` es `void` y Dart no deja usarla. Para una copia ordenada: `[...lista]..sort()`."
+  }
+]} />

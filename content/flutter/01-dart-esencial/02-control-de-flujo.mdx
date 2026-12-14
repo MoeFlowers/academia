@@ -1,0 +1,328 @@
+---
+titulo: Control de flujo y patrones
+resumen: if, bucles, switch con patrones de Dart 3 y records, para decidir qué mostrar en pantalla sin cadenas de if anidados.
+minutos: 30
+tarjetas:
+  - id: m1-switch-expresion
+    frente: "¿Qué diferencia hay entre un `switch` sentencia y un `switch` expresión?"
+    reverso: "La expresión devuelve un valor (`final x = switch (v) { ... };`), usa `=>` en cada caso y debe cubrir todos los valores posibles. La sentencia ejecuta código y no devuelve nada."
+  - id: m1-guarda-when
+    frente: "¿Para qué sirve `when` en un caso de `switch`?"
+    reverso: "Es una guarda: el caso solo coincide si el patrón encaja y además la condición después de `when` es verdadera."
+  - id: m1-exhaustividad
+    frente: "Si haces `switch` expresión sobre un `enum` y olvidas un valor, ¿qué pasa?"
+    reverso: "No compila. El compilador comprueba que los casos cubren todos los valores del enum (lo mismo con `bool`)."
+  - id: m1-record-desestructurar
+    frente: "¿Qué hace `var (a, b) = (1, 'x');`?"
+    reverso: "Desestructura el record: `a` queda en `1` (int) y `b` en `'x'` (String)."
+  - id: m1-switch-sin-break
+    frente: "¿Hace falta `break` al final de cada caso de un `switch` sentencia en Dart 3?"
+    reverso: "No. Un caso con código no cae al siguiente. Solo los casos vacíos comparten el cuerpo del caso de abajo."
+---
+
+En Flutter decides todo el tiempo qué pintar: un spinner si está cargando, un error si falló, la lista si hay datos. Esta lección cubre las herramientas para esas decisiones: `if`, los bucles y, sobre todo, el `switch` de Dart 3 con patrones, que reemplaza cadenas largas de `if/else` y avisa al compilar si olvidaste un caso.
+
+## if y else
+
+Funciona como en C, Java o JavaScript. La condición tiene que ser `bool`: Dart no convierte `0`, `''` ni `null` en falso.
+
+```dart
+final stock = 3;
+
+if (stock == 0) {
+  print('Agotado');
+} else if (stock < 5) {
+  print('Quedan pocos');
+} else {
+  print('Disponible');
+}
+
+// if (stock) { ... }  // error de compilación: int no es bool
+```
+
+Para elegir entre dos valores en una sola línea está el operador ternario: `final texto = stock > 0 ? 'Hay' : 'No hay';`.
+
+## Bucles
+
+```dart
+final precios = [10, 25, 40];
+
+for (var i = 0; i < precios.length; i++) {
+  print('$i: ${precios[i]}');
+}
+
+for (final precio in precios) {   // for-in: recorre cualquier Iterable
+  print(precio);
+}
+
+var intentos = 0;
+while (intentos < 3) {
+  intentos++;
+}
+
+do {
+  intentos--;
+} while (intentos > 0);           // el cuerpo corre al menos una vez
+```
+
+Usa `for-in` cuando no necesitas el índice. Con `final` en la variable del bucle dejas claro que no la reasignas dentro.
+
+`break` sale del bucle y `continue` salta a la siguiente vuelta:
+
+```dart
+for (final n in [4, -1, 7, 0, 9]) {
+  if (n < 0) continue;  // ignora negativos
+  if (n == 0) break;    // el 0 marca el final
+  print(n);             // imprime 4 y 7
+}
+```
+
+```dart ejercicio id="m1l2-break-continue" titulo="Sumar hasta el cero" esperado="Suma: 18"
+void main() {
+  final lecturas = [5, -2, 8, -7, 5, 0, 100];
+  var suma = 0;
+  // Recorre lecturas con for-in:
+  // - ignora los negativos con continue
+  // - detente al encontrar el 0 con break
+  // - suma el resto
+  print('Suma: $suma');
+}
+```
+
+```dart solucion para="m1l2-break-continue"
+void main() {
+  final lecturas = [5, -2, 8, -7, 5, 0, 100];
+  var suma = 0;
+  for (final n in lecturas) {
+    if (n < 0) continue;
+    if (n == 0) break;
+    suma += n;
+  }
+  print('Suma: $suma');
+}
+```
+
+## switch sentencia
+
+En Dart 3 un caso con código no cae al siguiente, así que no necesitas `break`. Si quieres que varios valores compartan el mismo código, deja los casos de arriba vacíos o únelos con `||`.
+
+```dart
+final dia = 6;
+
+switch (dia) {
+  case 6 || 7:
+    print('Fin de semana');
+  case 1:
+    print('Lunes otra vez');
+  default:
+    print('Día laboral');
+}
+```
+
+## switch expresión
+
+Cuando el `switch` sirve para calcular un valor, escríbelo como expresión: cada caso es `patrón => valor`, se separan con comas y el resultado se asigna o se devuelve.
+
+```dart
+String etiquetaStock(int stock) => switch (stock) {
+  0 => 'Agotado',
+  < 5 => 'Quedan pocos',
+  _ => 'Disponible',
+};
+```
+
+Los patrones que más vas a usar:
+
+| Patrón | Ejemplo | Coincide si |
+|---|---|---|
+| Constante | `0`, `'admin'` | El valor es igual |
+| Relacional | `>= 18`, `< 5` | La comparación es verdadera |
+| Lógico `\|\|` | `6 \|\| 7` | Coincide cualquiera de los dos |
+| Lógico `&&` | `>= 0 && < 18` | Coinciden los dos |
+| Comodín | `_` | Siempre (el caso por defecto) |
+
+Y la guarda `when` añade una condición extra al caso:
+
+```dart
+String tarifa(int edad, bool estudiante) => switch (edad) {
+  < 12 => 'Infantil',
+  < 25 when estudiante => 'Estudiante',
+  >= 65 => 'Tercera edad',
+  _ => 'General',
+};
+```
+
+Los casos se evalúan en orden y gana el primero que coincide. Por eso el comodín `_` va al final.
+
+```dart ejercicio id="m1l2-switch-edad" titulo="Clasificar edades" esperado="menor\nadulto\nadulto mayor\ninválida"
+String clasificar(int edad) {
+  // Reemplaza este return por un switch expresión:
+  //   negativa       -> 'inválida'
+  //   de 0 a 17      -> 'menor'
+  //   de 18 a 64     -> 'adulto'
+  //   65 o más       -> 'adulto mayor'
+  return '';
+}
+
+void main() {
+  print(clasificar(15));
+  print(clasificar(18));
+  print(clasificar(70));
+  print(clasificar(-3));
+}
+```
+
+```dart solucion para="m1l2-switch-edad"
+String clasificar(int edad) => switch (edad) {
+  < 0 => 'inválida',
+  < 18 => 'menor',
+  < 65 => 'adulto',
+  _ => 'adulto mayor',
+};
+
+void main() {
+  print(clasificar(15));
+  print(clasificar(18));
+  print(clasificar(70));
+  print(clasificar(-3));
+}
+```
+
+## Exhaustividad
+
+Un `switch` expresión tiene que cubrir todos los valores posibles. Con `int` eso obliga a poner `_`. Con un `enum` o un `bool`, el compilador conoce todos los valores y te deja omitir el comodín: si falta alguno, no compila.
+
+```dart
+enum EstadoPedido { pendiente, enviado, entregado }
+
+String texto(EstadoPedido estado) => switch (estado) {
+  EstadoPedido.pendiente => 'Preparando',
+  EstadoPedido.enviado => 'En camino',
+  EstadoPedido.entregado => 'Entregado',
+};
+
+String sino(bool valor) => switch (valor) {
+  true => 'Sí',
+  false => 'No',
+};
+```
+
+<Nota tipo="clave">
+Evita `_` cuando el tipo es un enum. Si mañana agregas `EstadoPedido.cancelado`, el compilador marcará cada `switch` que no lo maneja. Con `_` el caso nuevo cae en silencio en el valor por defecto. En Flutter esto es lo que te avisa de que una pantalla no contempla un estado nuevo.
+</Nota>
+
+## Records
+
+Un record agrupa varios valores sin crear una clase. El tipo `(int, String)` es un par con un entero y un texto. También admite campos con nombre.
+
+```dart
+(int, String) leerProducto() => (3, 'Café');
+
+({double minimo, double maximo}) rango() => (minimo: 1.5, maximo: 9.0);
+
+void main() {
+  final producto = leerProducto();
+  print(producto.$1);      // 3, los campos posicionales son $1, $2...
+  print(rango().maximo);   // 9.0
+
+  var (cantidad, nombre) = leerProducto();  // desestructurar
+  print('$cantidad x $nombre');             // 3 x Café
+
+  final (:minimo, :maximo) = rango();       // campos con nombre
+  print(maximo - minimo);                   // 7.5
+}
+```
+
+Los records también son patrones dentro de un `switch`. Así decides con dos valores a la vez:
+
+```dart
+String acceso((bool, bool) estado) => switch (estado) {
+  (true, true) => 'Administrador',
+  (true, false) => 'Usuario',
+  (false, _) => 'Sin sesión',
+};
+```
+
+Dentro de un caso puedes capturar partes con `var` y filtrarlas con `when`:
+
+```dart
+final punto = (3, 3);
+
+switch (punto) {
+  case (0, 0):
+    print('Origen');
+  case (var x, var y) when x == y:
+    print('Diagonal en $x');
+  case (var x, var y):
+    print('Punto $x, $y');
+}
+```
+
+<Nota tipo="cuidado">
+`_` en un patrón no captura nada: solo dice "aquí cualquier valor". Si necesitas usar el valor, captúralo con `var nombre`.
+</Nota>
+
+```dart ejercicio id="m1l2-record-switch" titulo="Estado de una carga" esperado="Cargando\nError: sin conexión\n12 productos\nSin productos"
+// Cada estado es un record: (cargando, error, cantidad)
+String describir((bool, String?, int) estado) {
+  // Reemplaza este return por un switch expresión sobre estado:
+  //   si cargando es true           -> 'Cargando'
+  //   si hay error (no es null)     -> 'Error: <error>'
+  //   si cantidad es 0              -> 'Sin productos'
+  //   en otro caso                  -> '<cantidad> productos'
+  // Pista: (false, var error?, _) captura error solo si no es null.
+  return '';
+}
+
+void main() {
+  print(describir((true, null, 0)));
+  print(describir((false, 'sin conexión', 0)));
+  print(describir((false, null, 12)));
+  print(describir((false, null, 0)));
+}
+```
+
+```dart solucion para="m1l2-record-switch"
+String describir((bool, String?, int) estado) => switch (estado) {
+  (true, _, _) => 'Cargando',
+  (false, var error?, _) => 'Error: $error',
+  (false, null, 0) => 'Sin productos',
+  (false, null, var cantidad) => '$cantidad productos',
+};
+
+void main() {
+  print(describir((true, null, 0)));
+  print(describir((false, 'sin conexión', 0)));
+  print(describir((false, null, 12)));
+  print(describir((false, null, 0)));
+}
+```
+
+Este patrón (cargando, error o datos) es exactamente el que vas a resolver en cada pantalla que lea de una API. Más adelante lo harás con clases selladas, pero la idea del `switch` es la misma.
+
+<Quiz preguntas={[
+  {
+    p: "¿Qué imprime `print(switch (7) { < 5 => 'a', < 10 => 'b', _ => 'c' });`?",
+    opciones: ["`a`", "`b`", "`c`"],
+    correcta: 1,
+    explicacion: "Los casos se evalúan en orden. `7 < 5` es falso, `7 < 10` es verdadero, así que gana `'b'`."
+  },
+  {
+    p: "Tienes `enum Rol { admin, editor, lector }` y un `switch` expresión con casos solo para `admin` y `editor`. ¿Qué pasa?",
+    opciones: ["Devuelve null para `lector`", "Lanza un error en ejecución con `lector`", "No compila"],
+    correcta: 2,
+    explicacion: "El `switch` expresión debe ser exhaustivo. Con un enum el compilador sabe que falta `lector` y lo marca como error."
+  },
+  {
+    p: "¿Qué valores quedan en `a` y `b` después de `var (a, b) = (10, 'kg');`?",
+    opciones: ["`a = (10, 'kg')` y `b = null`", "`a = 10` y `b = 'kg'`", "No compila: los records no se desestructuran"],
+    correcta: 1,
+    explicacion: "El patrón `(a, b)` tiene la misma forma que el record, así que cada variable recibe su posición."
+  },
+  {
+    p: "En un `switch` sentencia de Dart 3, `case 1: print('uno');` seguido de `case 2: print('dos');`. Si el valor es 1, ¿qué se imprime?",
+    opciones: ["`uno`", "`uno` y `dos`", "No compila sin `break`"],
+    correcta: 0,
+    explicacion: "En Dart 3 un caso con código termina solo. No hay caída al siguiente caso y `break` es opcional."
+  }
+]} />
