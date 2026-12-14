@@ -22,6 +22,28 @@ describe('remarkEjercicio', () => {
     expect(second.type).toBe('code');
   });
 
+  it('attaches a following solucion fence to its exercise and removes it from the page', () => {
+    const tree = {
+      type: 'root',
+      children: [
+        { type: 'code', lang: 'dart', meta: 'ejercicio id="x"', value: 'a' },
+        { type: 'code', lang: 'dart', meta: 'solucion para="x"', value: 'b' },
+      ],
+    };
+    remarkEjercicio()(tree);
+    expect(tree.children).toHaveLength(1);
+    expect((tree.children[0] as Record<string, unknown>).attributes).toContainEqual({
+      type: 'mdxJsxAttribute',
+      name: 'solucion',
+      value: 'b',
+    });
+  });
+
+  it('fails when a solucion points to an unknown exercise', () => {
+    const tree = { type: 'root', children: [{ type: 'code', lang: 'dart', meta: 'solucion para="nope"', value: '' }] };
+    expect(() => remarkEjercicio()(tree)).toThrow(/nope/);
+  });
+
   it('fails loudly when an exercise has no id', () => {
     const tree = { type: 'root', children: [{ type: 'code', lang: 'dart', meta: 'ejercicio', value: '' }] };
     expect(() => remarkEjercicio()(tree)).toThrow(/sin id/);

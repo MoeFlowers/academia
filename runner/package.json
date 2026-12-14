@@ -6,7 +6,8 @@
     "dev": "node --watch src/main.ts",
     "start": "node src/main.ts",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "check:ejercicios": "node scripts/check-ejercicios.ts"
   },
   "devDependencies": {
     "@types/node": "^22.15.0",

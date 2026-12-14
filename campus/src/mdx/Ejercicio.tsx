@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react';
-import { Check, Loader2, Play, RotateCcw, ScanSearch, TimerOff, TriangleAlert } from 'lucide-react';
+import { Check, Eye, Loader2, Play, RotateCcw, ScanSearch, TimerOff, TriangleAlert } from 'lucide-react';
 import { DartEditor } from './DartEditor';
 import { analyzeCode, runCode, type Diagnostic, type RunResult } from '@/lib/runner';
 import { cn } from '@/lib/cn';
@@ -18,10 +18,23 @@ const draftKey = (id: string) => `academia.ejercicio.${id}`;
  * An editable, runnable Dart snippet. Drafts stay in this browser so you can
  * leave a lesson and come back to your own code.
  */
-export function Ejercicio({ id, codigo, esperado, titulo }: { id: string; codigo: string; esperado?: string; titulo?: string }) {
+export function Ejercicio({
+  id,
+  codigo,
+  esperado,
+  titulo,
+  solucion,
+}: {
+  id: string;
+  codigo: string;
+  esperado?: string;
+  titulo?: string;
+  solucion?: string;
+}) {
   const original = codigo.replace(/\n$/, '');
   const [code, setCode] = useState(() => localStorage.getItem(draftKey(id)) ?? original);
   const [panel, setPanel] = useState<Panel>({ kind: 'vacio' });
+  const [showSolution, setShowSolution] = useState(false);
 
   const change = (v: string) => {
     setCode(v);
@@ -88,6 +101,34 @@ export function Ejercicio({ id, codigo, esperado, titulo }: { id: string; codigo
       <div className="border-t border-line bg-paper px-4 py-3 text-sm" aria-live="polite">
         <PanelView panel={panel} esperado={esperado} matches={matches} />
       </div>
+
+      {solucion && (
+        <div className="border-t border-line bg-paper px-4 py-2 text-sm">
+          <button
+            type="button"
+            onClick={() => setShowSolution((s) => !s)}
+            aria-expanded={showSolution}
+            className="inline-flex h-9 items-center gap-1.5 text-soft hover:text-ink"
+          >
+            <Eye className="size-4" aria-hidden /> {showSolution ? 'Ocultar la solución' : 'Ver una solución'}
+          </button>
+          {showSolution && (
+            <div className="pb-2">
+              <p className="mt-1 text-soft">Intenta primero. Hay varias formas válidas; esta es una.</p>
+              <pre className="mt-2 overflow-x-auto rounded-sm border border-line bg-raised p-3 font-mono text-[13px] leading-relaxed text-ink">
+                {solucion.replace(/\n$/, '')}
+              </pre>
+              <button
+                type="button"
+                onClick={() => change(solucion.replace(/\n$/, ''))}
+                className="mt-2 inline-flex h-9 items-center rounded-sm border border-line px-2.5 text-ink hover:bg-raised"
+              >
+                Copiar al editor
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </section>
   );
 }

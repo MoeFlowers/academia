@@ -10,7 +10,8 @@
     "dev": "concurrently -n runner,campus -c yellow,cyan \"pnpm --filter runner dev\" \"pnpm --filter campus dev\"",
     "test": "pnpm -r test",
     "build": "pnpm --filter campus build",
-    "typecheck": "pnpm -r typecheck"
+    "typecheck": "pnpm -r typecheck",
+    "check:ejercicios": "pnpm --filter runner check:ejercicios"
   },
   "devDependencies": {
     "concurrently": "^9.2.1"

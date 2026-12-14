@@ -74,6 +74,15 @@ void main() {
 }
 ```
 
+```dart solucion para="m1l1-interpolacion"
+void main() {
+  final nombre = 'Moisés';
+  final tema = 'Flutter';
+  final horas = 2;
+  print('$nombre estudia $tema $horas horas al día');
+}
+```
+
 ## Null safety
 
 En Dart, una variable de tipo `String` **nunca** puede valer `null`. Si necesitas que pueda faltar, lo dices con `?`:
@@ -107,7 +116,7 @@ if (correo != null) {
 }
 ```
 
-```dart ejercicio id="m1l1-null" titulo="Un valor que puede faltar" esperado="Invitado\n5"
+```dart ejercicio id="m1l1-null" titulo="Un valor que puede faltar" esperado="Invitado\n8"
 String? leerUsuario() => null;
 
 void main() {
@@ -115,6 +124,17 @@ void main() {
   // 1. Imprime el usuario o la palabra Invitado si es null
   // 2. Imprime cuántas letras tiene lo que imprimiste
   print(usuario);
+}
+```
+
+```dart solucion para="m1l1-null"
+String? leerUsuario() => null;
+
+void main() {
+  final usuario = leerUsuario();
+  final mostrado = usuario ?? 'Invitado';
+  print(mostrado);
+  print(mostrado.length);
 }
 ```
 
