@@ -1,0 +1,34 @@
+# Plan
+
+## Fase 1: base (rama `feat/campus-base`)
+
+- [x] Repo, spec, `.gitignore` de lo personal
+- [ ] Repo público en GitHub
+- [ ] Runner: `/api/run`, `/api/analyze`, `/api/progress`, `/api/health`, con pruebas
+- [ ] Campus: Vite, React, Tailwind, Motion, router, MDX
+- [ ] `DESIGN.md` y tokens claro/oscuro
+- [ ] Shell: barra lateral plegable, drawer móvil
+- [ ] Pantallas: Inicio, Ruta, Lección, Repaso, Laboratorios, Ajustes
+- [ ] Componentes MDX: `Ejercicio`, `Quiz`, `Nota`
+- [ ] Repaso SM-2 y racha, con pruebas
+- [ ] Verificación 1440/390, claro/oscuro
+
+## Fase 2: contenido base
+
+- [ ] Módulo 0: entorno y herramientas
+- [ ] Módulo 1: Dart esencial
+- [ ] Módulo 2: Dart orientado a objetos y avanzado
+- [ ] Módulo 3: asincronía
+
+## Fase 3 en adelante: un módulo por rama
+
+- [ ] Módulo 4: widgets y layout
+- [ ] Módulo 5: Material 3, temas, go_router, formularios, i18n
+- [ ] Módulo 6: estado con Cubit
+- [ ] Módulo 7: DI y arquitectura en capas
+- [ ] Módulo 8: datos y red
+- [ ] Módulo 9: multiplataforma y animaciones
+- [ ] Módulo 10: calidad y pruebas
+- [ ] Módulo 11: rendimiento, CI/CD y distribución
+- [ ] Módulo 12: proyecto final en Flutter
+- [ ] Rutas futuras: inglés, tecnología

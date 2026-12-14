@@ -1,0 +1,22 @@
+# Dependencies and builds
+node_modules/
+dist/
+.vite/
+coverage/
+*.log
+
+# Personal work: stays on this machine, never in the public repo
+data/
+labs/*
+!labs/README.md
+notas/
+
+# Local env and tooling
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+graphify-out/
