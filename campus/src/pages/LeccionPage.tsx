@@ -4,6 +4,7 @@ import { rutas } from '@/content';
 import { findLesson } from '@/content/curriculum';
 import { completeLesson, useProgress } from '@/progress/store';
 import { NoEncontrada } from './NoEncontrada';
+import { LessonBody } from '@/mdx/LessonBody';
 
 export function LeccionPage() {
   const { pathname } = useLocation();
@@ -36,7 +37,7 @@ export function LeccionPage() {
       </header>
 
       <div className="prose-leccion mt-8">
-        <Body />
+        <LessonBody Body={Body} />
       </div>
 
       <footer className="mt-14 border-t border-line pt-6">
