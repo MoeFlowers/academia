@@ -1,0 +1,343 @@
+---
+titulo: Enums y clases sealed
+resumen: Enums con campos y métodos, jerarquías cerradas con sealed y switch exhaustivos para modelar los estados de una pantalla sin booleanos sueltos.
+minutos: 35
+tarjetas:
+  - id: m2-enum-campos
+    frente: "¿Qué necesita un enum para tener campos?"
+    reverso: "Campos `final`, un constructor `const` y los valores declarados con sus argumentos: `bebidas('Bebidas', 0.16)`."
+  - id: m2-enum-byname
+    frente: "¿Qué hace `Categoria.values.byName('viveres')` si no existe ese nombre?"
+    reverso: "Lanza un `ArgumentError`. Si prefieres null, usa `Categoria.values.asNameMap()['viveres']`."
+  - id: m2-sealed
+    frente: "¿Qué garantiza una clase `sealed`?"
+    reverso: "Que todos sus subtipos directos están en la misma librería. Así el compilador conoce la lista completa y puede exigir un switch exhaustivo. Además, no se puede instanciar."
+  - id: m2-patron-objeto
+    frente: "¿Qué hace el patrón `ProductosExito(:final productos)`?"
+    reverso: "Comprueba que el valor es un `ProductosExito` y extrae su campo `productos` en una variable con el mismo nombre."
+  - id: m2-estados-vs-booleanos
+    frente: "¿Por qué modelar el estado con una clase sealed y no con `isLoading` y `error`?"
+    reverso: "Porque los booleanos permiten combinaciones imposibles (cargando y con error a la vez) y el compilador no te avisa si olvidas un caso."
+---
+
+Una pantalla que carga datos tiene pocos estados posibles: todavía no empezó, está cargando, terminó bien o falló. Esta lección muestra dos herramientas de Dart para modelar conjuntos cerrados como ese: los **enums mejorados** y las **clases sealed**, junto con el `switch` exhaustivo que hace que el compilador te avise cuando olvidas un caso. Es la base de los estados de Cubit del módulo 6.
+
+## Enums con campos y métodos
+
+Un enum simple es una lista de nombres. En Dart, además, puede tener campos, un constructor `const`, getters y métodos.
+
+```dart
+enum Categoria {
+  bebidas('Bebidas', 0.16),
+  viveres('Víveres', 0.08),
+  limpieza('Limpieza', 0.16);
+
+  const Categoria(this.etiqueta, this.iva);
+
+  final String etiqueta;
+  final double iva;
+
+  double conIva(double precio) => precio * (1 + iva);
+  bool get exento => iva == 0;
+}
+
+void main() {
+  print(Categoria.viveres.etiqueta);      // Víveres
+  print(Categoria.bebidas.conIva(10));    // 11.6
+}
+```
+
+Fíjate en el punto y coma después del último valor: es obligatorio cuando el enum tiene miembros. Los campos tienen que ser `final` y el constructor `const`, porque cada valor es una constante.
+
+Cada enum trae de serie:
+
+| Miembro | Ejemplo | Resultado |
+|---|---|---|
+| `values` | `Categoria.values` | Lista con todos los valores, en orden |
+| `name` | `Categoria.viveres.name` | `'viveres'` |
+| `index` | `Categoria.viveres.index` | `1` |
+| `byName` | `Categoria.values.byName('limpieza')` | `Categoria.limpieza` |
+
+```dart ejercicio id="m2l4-enum" titulo="Un enum con campos" esperado="Bebidas: 11.60\nVíveres: 10.80\nLimpieza: 11.60"
+enum Categoria {
+  bebidas,
+  viveres,
+  limpieza;
+  // Agrega los campos etiqueta (String) e iva (double),
+  // con un constructor const, y el método conIva(double precio).
+  // IVA: bebidas 0.16, víveres 0.08, limpieza 0.16.
+}
+
+void main() {
+  // Recorre Categoria.values e imprime
+  // "<etiqueta>: <precio 10 con IVA, 2 decimales>"
+  for (final c in Categoria.values) {
+    print(c.name);
+  }
+}
+```
+
+```dart solucion para="m2l4-enum"
+enum Categoria {
+  bebidas('Bebidas', 0.16),
+  viveres('Víveres', 0.08),
+  limpieza('Limpieza', 0.16);
+
+  const Categoria(this.etiqueta, this.iva);
+
+  final String etiqueta;
+  final double iva;
+
+  double conIva(double precio) => precio * (1 + iva);
+}
+
+void main() {
+  for (final c in Categoria.values) {
+    print('${c.etiqueta}: ${c.conIva(10).toStringAsFixed(2)}');
+  }
+}
+```
+
+### De texto a enum
+
+Cuando una API te manda `"viveres"`, conviertes el texto con `byName`. Si el nombre no existe, lanza un `ArgumentError`. Si prefieres manejar el caso sin excepciones, `asNameMap()` devuelve un `Map` y la búsqueda da `null`.
+
+```dart
+final c = Categoria.values.byName('viveres');           // Categoria.viveres
+final x = Categoria.values.asNameMap()['juguetes'];     // null
+```
+
+```dart ejercicio id="m2l4-byname" titulo="Leer un enum de un texto" esperado="Prioridad.alta\nPrioridad.media\nsin prioridad"
+enum Prioridad { baja, media, alta }
+
+void main() {
+  final textos = ['alta', 'media', 'urgente'];
+  // Para cada texto, imprime el valor de Prioridad que le corresponde,
+  // o "sin prioridad" si no existe. Sin try/catch.
+  print(textos);
+}
+```
+
+```dart solucion para="m2l4-byname"
+enum Prioridad { baja, media, alta }
+
+void main() {
+  final textos = ['alta', 'media', 'urgente'];
+  final porNombre = Prioridad.values.asNameMap();
+  for (final t in textos) {
+    print(porNombre[t] ?? 'sin prioridad');
+  }
+}
+```
+
+### switch sobre un enum
+
+Un `switch` sobre un enum tiene que cubrir todos los valores, o el compilador da error. No pongas `default` si no hace falta: si mañana agregas un valor, quieres que el compilador te lleve a cada `switch` que debe atenderlo.
+
+```dart
+String icono(Categoria c) => switch (c) {
+  Categoria.bebidas => 'vaso',
+  Categoria.viveres => 'cesta',
+  Categoria.limpieza => 'escoba',
+};
+```
+
+## Clases sealed
+
+Un enum sirve cuando cada caso es un valor fijo. Si cada caso necesita **datos distintos** (la lista de productos en el éxito, el mensaje en el error), usas una clase `sealed`.
+
+Una clase `sealed` es abstracta y todos sus subtipos directos tienen que estar en la misma librería. Como el compilador conoce la lista completa, puede comprobar que un `switch` la cubre entera.
+
+```dart
+sealed class EstadoProductos {
+  const EstadoProductos();
+}
+
+class ProductosInicial extends EstadoProductos {
+  const ProductosInicial();
+}
+
+class ProductosCargando extends EstadoProductos {
+  const ProductosCargando();
+}
+
+class ProductosExito extends EstadoProductos {
+  final List<String> productos;
+  const ProductosExito(this.productos);
+}
+
+class ProductosError extends EstadoProductos {
+  final String mensaje;
+  const ProductosError(this.mensaje);
+}
+```
+
+Los nombres llevan el prefijo `Productos` por dos razones: es la convención que verás con Cubit (un estado por pantalla, varios archivos abiertos a la vez) y evita chocar con `Error`, que ya existe en `dart:core`.
+
+## switch exhaustivo con patrones
+
+Con un `switch` de expresión y **patrones de objeto** compruebas el tipo y extraes los campos en el mismo paso.
+
+```dart
+String mensaje(EstadoProductos estado) => switch (estado) {
+  ProductosInicial() => 'Toca para cargar',
+  ProductosCargando() => 'Cargando...',
+  ProductosExito(:final productos) => '${productos.length} productos',
+  ProductosError(:final mensaje) => 'Error: $mensaje',
+};
+```
+
+- `ProductosInicial()` compara el tipo, sin extraer nada.
+- `ProductosExito(:final productos)` extrae el campo `productos` en una variable con el mismo nombre. Es la forma corta de `ProductosExito(productos: final productos)`, y con la forma larga puedes darle otro nombre.
+- Si borras una línea, no compila: el compilador dice qué patrón falta.
+
+También puedes añadir una condición con `when`. Un caso con `when` no cuenta para la exhaustividad, así que sigue haciendo falta un caso sin condición para ese tipo.
+
+```dart
+String resumen(EstadoProductos estado) => switch (estado) {
+  ProductosExito(:final productos) when productos.isEmpty => 'Sin productos',
+  ProductosExito(:final productos) => productos.join(', '),
+  ProductosInicial() || ProductosCargando() => '...',
+  ProductosError() => 'Algo falló',
+};
+```
+
+```dart ejercicio id="m2l4-estados" titulo="Estados de una pantalla" esperado="Toca para cargar\nCargando...\nNo hay productos\n2 productos: Café, Té\nError: sin conexión"
+sealed class EstadoProductos {
+  const EstadoProductos();
+}
+
+class ProductosInicial extends EstadoProductos {
+  const ProductosInicial();
+}
+
+class ProductosCargando extends EstadoProductos {
+  const ProductosCargando();
+}
+
+class ProductosExito extends EstadoProductos {
+  final List<String> productos;
+  const ProductosExito(this.productos);
+}
+
+class ProductosError extends EstadoProductos {
+  final String mensaje;
+  const ProductosError(this.mensaje);
+}
+
+// Reescribe texto con un switch de expresión exhaustivo (sin default)
+// para obtener el resultado esperado. Usa when para la lista vacía.
+String texto(EstadoProductos estado) => estado.toString();
+
+void main() {
+  const estados = <EstadoProductos>[
+    ProductosInicial(),
+    ProductosCargando(),
+    ProductosExito([]),
+    ProductosExito(['Café', 'Té']),
+    ProductosError('sin conexión'),
+  ];
+  for (final e in estados) {
+    print(texto(e));
+  }
+}
+```
+
+```dart solucion para="m2l4-estados"
+sealed class EstadoProductos {
+  const EstadoProductos();
+}
+
+class ProductosInicial extends EstadoProductos {
+  const ProductosInicial();
+}
+
+class ProductosCargando extends EstadoProductos {
+  const ProductosCargando();
+}
+
+class ProductosExito extends EstadoProductos {
+  final List<String> productos;
+  const ProductosExito(this.productos);
+}
+
+class ProductosError extends EstadoProductos {
+  final String mensaje;
+  const ProductosError(this.mensaje);
+}
+
+String texto(EstadoProductos estado) => switch (estado) {
+  ProductosInicial() => 'Toca para cargar',
+  ProductosCargando() => 'Cargando...',
+  ProductosExito(:final productos) when productos.isEmpty => 'No hay productos',
+  ProductosExito(:final productos) =>
+    '${productos.length} productos: ${productos.join(', ')}',
+  ProductosError(:final mensaje) => 'Error: $mensaje',
+};
+
+void main() {
+  const estados = <EstadoProductos>[
+    ProductosInicial(),
+    ProductosCargando(),
+    ProductosExito([]),
+    ProductosExito(['Café', 'Té']),
+    ProductosError('sin conexión'),
+  ];
+  for (final e in estados) {
+    print(texto(e));
+  }
+}
+```
+
+## Por qué no usar booleanos
+
+La alternativa habitual es una sola clase con banderas:
+
+```dart
+class EstadoPantalla {
+  final bool isLoading;
+  final String? error;
+  final List<String> productos;
+
+  const EstadoPantalla({this.isLoading = false, this.error, this.productos = const []});
+}
+```
+
+Funciona hasta que aparecen estas preguntas: ¿qué muestras si `isLoading` es `true` y `error` no es null? ¿Y si hay error pero también productos de la carga anterior? El tipo permite combinaciones que no deberían existir, y nada te obliga a manejarlas.
+
+Con la clase sealed, cada estado lleva solo los datos que tienen sentido en él (`mensaje` no existe fuera de `ProductosError`), y el `switch` exhaustivo hace que olvidar un caso sea un error de compilación, no un bug en producción.
+
+<Nota tipo="clave">
+En el módulo 6, el `build` de la pantalla hará exactamente este `switch` sobre el estado del Cubit: un widget por caso. Si luego agregas un estado `ProductosSinConexion`, el compilador te marca cada pantalla que tiene que mostrarlo.
+</Nota>
+
+<Nota tipo="cuidado">
+El `switch` exhaustivo solo funciona si no pones un caso comodín (`_` o `default`). Un comodín "por si acaso" desactiva justamente el aviso que buscas.
+</Nota>
+
+<Quiz preguntas={[
+  {
+    p: "¿Qué falta para que compile `enum Moneda { usd('USD'); final String simbolo; Moneda(this.simbolo); }`?",
+    opciones: ["Que `simbolo` sea `late`", "Que el constructor sea `const`", "Un `default` en el enum"],
+    correcta: 1,
+    explicacion: "Los valores de un enum son constantes, así que el constructor tiene que ser `const` (y los campos `final`)."
+  },
+  {
+    p: "Agregas `ProductosSinConexion` a la clase sealed. ¿Qué pasa con un `switch` de expresión que no tiene comodín?",
+    opciones: ["Nada, devuelve null para el caso nuevo", "Deja de compilar hasta que agregues el caso", "Lanza una excepción al llegar a ese estado"],
+    correcta: 1,
+    explicacion: "El compilador conoce todos los subtipos de una clase sealed y exige que el switch los cubra."
+  },
+  {
+    p: "En `ProductosExito(:final productos) when productos.isEmpty => ...`, ¿qué pasa si es el único caso para `ProductosExito`?",
+    opciones: ["Compila, porque `when` cubre todos los casos", "No compila: un caso con `when` no cuenta para la exhaustividad", "Compila con un aviso"],
+    correcta: 1,
+    explicacion: "El compilador no puede saber si la condición siempre es cierta, así que exige otro caso sin condición para ese tipo."
+  },
+  {
+    p: "¿Dónde pueden declararse las subclases directas de `sealed class EstadoProductos`?",
+    opciones: ["En cualquier archivo que la importe", "Solo en la misma librería que `EstadoProductos`", "Solo dentro del cuerpo de la clase"],
+    correcta: 1,
+    explicacion: "Esa restricción es lo que permite al compilador conocer la lista completa de subtipos."
+  }
+]} />

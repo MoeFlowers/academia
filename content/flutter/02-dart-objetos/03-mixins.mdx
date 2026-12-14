@@ -1,0 +1,314 @@
+---
+titulo: Mixins
+resumen: Cómo reutilizar comportamiento entre clases que no comparten padre con mixin, with y on, y en qué orden se resuelven los métodos.
+minutos: 25
+tarjetas:
+  - id: m2-mixin-que-es
+    frente: "¿Qué es un `mixin` y cómo se aplica?"
+    reverso: "Un bloque de campos y métodos que se añade a una clase con `with`, sin ser su padre. Una clase puede usar varios."
+  - id: m2-mixin-on
+    frente: "¿Qué hace `mixin Descontable on Producto`?"
+    reverso: "Limita el mixin a clases que sean `Producto` (o subtipos), y a cambio le deja usar los miembros de `Producto` y llamar a `super`."
+  - id: m2-mixin-orden
+    frente: "En `class C extends B with M1, M2`, si `M1` y `M2` definen el mismo método, ¿cuál gana?"
+    reverso: "`M2`, el último. Si llama a `super`, pasa a `M1` y luego a `B`."
+  - id: m2-mixin-constructor
+    frente: "¿Puede un `mixin` declarar un constructor?"
+    reverso: "No. Puede tener campos, getters y métodos, pero no constructores."
+  - id: m2-mixin-class
+    frente: "¿Qué permite `mixin class ChangeNotifier`?"
+    reverso: "Usarla de las dos formas: `extends ChangeNotifier` o `with ChangeNotifier`."
+---
+
+La herencia simple tiene un límite: una pantalla de Flutter ya extiende `State`, así que no puede extender además una clase que le dé animaciones o le avise cuando la app pasa a segundo plano. Para eso Dart tiene **mixins**: bloques de código que se añaden a una clase sin ser su padre. Esta lección cubre cómo se declaran, cómo se restringen y en qué orden se resuelven.
+
+## mixin y with
+
+Un mixin se declara con `mixin` y se aplica con `with`. Puede tener campos, getters y métodos (también abstractos), pero no constructores.
+
+```dart
+mixin ConHistorial {
+  final historial = <String>[];
+
+  void registrar(String evento) => historial.add(evento);
+}
+
+class Carrito with ConHistorial {
+  final productos = <String>[];
+
+  void agregar(String producto) {
+    productos.add(producto);
+    registrar('agregado $producto');
+  }
+}
+```
+
+Una clase puede usar varios mixins (`with A, B, C`) y combinarlos con `extends` e `implements`, en ese orden: `class X extends Padre with A, B implements Contrato`. Un objeto de `Carrito` también es `ConHistorial`: `carrito is ConHistorial` da `true`.
+
+```dart ejercicio id="m2l3-with" titulo="Añadir un mixin" esperado="Pedido 7: creado\nPedido 7: pagado\n2 eventos"
+mixin ConHistorial {
+  final historial = <String>[];
+
+  void registrar(String evento) => historial.add(evento);
+}
+
+class Pedido {
+  final int numero;
+  Pedido(this.numero);
+
+  // Cuando uses el mixin, registra 'creado' y 'pagado'
+  // desde estos dos métodos.
+  void crear() {}
+  void pagar() {}
+}
+
+void main() {
+  // 1. Aplica ConHistorial a Pedido con with.
+  // 2. Recorre el historial e imprime "Pedido <n>: <evento>".
+  // 3. Imprime "<cantidad> eventos".
+  final pedido = Pedido(7)
+    ..crear()
+    ..pagar();
+  print(pedido.numero);
+}
+```
+
+```dart solucion para="m2l3-with"
+mixin ConHistorial {
+  final historial = <String>[];
+
+  void registrar(String evento) => historial.add(evento);
+}
+
+class Pedido with ConHistorial {
+  final int numero;
+  Pedido(this.numero);
+
+  void crear() => registrar('creado');
+  void pagar() => registrar('pagado');
+}
+
+void main() {
+  final pedido = Pedido(7)
+    ..crear()
+    ..pagar();
+  for (final evento in pedido.historial) {
+    print('Pedido ${pedido.numero}: $evento');
+  }
+  print('${pedido.historial.length} eventos');
+}
+```
+
+## Restringir con on
+
+Un mixin normal no sabe nada de la clase que lo usa. Con `on` declaras que solo se puede aplicar a subtipos de cierta clase, y a cambio puedes usar sus miembros y llamar a `super`.
+
+```dart
+class Producto {
+  final String nombre;
+  final double precio;
+  Producto(this.nombre, this.precio);
+
+  double precioFinal() => precio;
+}
+
+mixin Descontable on Producto {
+  double get descuento;
+
+  @override
+  double precioFinal() => super.precioFinal() * (1 - descuento);
+}
+
+class Camisa extends Producto with Descontable {
+  Camisa() : super('Camisa', 20);
+
+  @override
+  double get descuento => 0.25;
+}
+```
+
+Intentar `class Cliente with Descontable` da error de compilación, porque `Cliente` no es un `Producto`.
+
+```dart ejercicio id="m2l3-on" titulo="Un mixin con on" esperado="Mesa: 120.0\nMesa: 180.0"
+class Mueble {
+  final String nombre;
+  final double precio;
+  Mueble(this.nombre, this.precio);
+
+  double total() => precio;
+}
+
+// Crea un mixin ConEnvio que solo se pueda usar en Mueble,
+// y que sobrescriba total() para sumar 60 al total del padre.
+
+class Mesa extends Mueble {
+  Mesa() : super('Mesa', 120);
+}
+
+void main() {
+  final mesa = Mesa();
+  print('${mesa.nombre}: ${mesa.total()}');
+  // Crea una clase MesaConEnvio que extienda Mesa con ConEnvio
+  // e imprime su total con el mismo formato.
+}
+```
+
+```dart solucion para="m2l3-on"
+class Mueble {
+  final String nombre;
+  final double precio;
+  Mueble(this.nombre, this.precio);
+
+  double total() => precio;
+}
+
+mixin ConEnvio on Mueble {
+  @override
+  double total() => super.total() + 60;
+}
+
+class Mesa extends Mueble {
+  Mesa() : super('Mesa', 120);
+}
+
+class MesaConEnvio extends Mesa with ConEnvio {}
+
+void main() {
+  final mesa = Mesa();
+  print('${mesa.nombre}: ${mesa.total()}');
+  final conEnvio = MesaConEnvio();
+  print('${conEnvio.nombre}: ${conEnvio.total()}');
+}
+```
+
+## Orden de resolución: gana el último
+
+Dart aplica los mixins de izquierda a derecha, cada uno encima del anterior. `class C extends B with M1, M2` crea una cadena `C`, `M2`, `M1`, `B`. Cuando llamas a un método, se busca en ese orden, y cada `super` baja un escalón.
+
+```dart
+class Base {
+  String saludar() => 'Base';
+}
+
+mixin A on Base {
+  @override
+  String saludar() => 'A > ${super.saludar()}';
+}
+
+mixin B on Base {
+  @override
+  String saludar() => 'B > ${super.saludar()}';
+}
+
+class C extends Base with A, B {}
+
+void main() {
+  print(C().saludar()); // B > A > Base
+}
+```
+
+<Nota tipo="cuidado">
+Si dos mixins definen el mismo método y ninguno llama a `super`, el último de la lista reemplaza al anterior sin aviso. El compilador no lo marca como conflicto. Cuando el orden importa, déjalo claro en el nombre o en un comentario.
+</Nota>
+
+```dart ejercicio id="m2l3-orden" titulo="El orden de with" esperado="Café con azúcar con leche"
+class Bebida {
+  String describir() => 'Café';
+}
+
+mixin ConLeche on Bebida {
+  @override
+  String describir() => '${super.describir()} con leche';
+}
+
+mixin ConAzucar on Bebida {
+  @override
+  String describir() => '${super.describir()} con azúcar';
+}
+
+// Cambia solo el orden de los mixins para obtener "Café con azúcar con leche"
+class Pedido extends Bebida with ConLeche, ConAzucar {}
+
+void main() {
+  print(Pedido().describir());
+}
+```
+
+```dart solucion para="m2l3-orden"
+class Bebida {
+  String describir() => 'Café';
+}
+
+mixin ConLeche on Bebida {
+  @override
+  String describir() => '${super.describir()} con leche';
+}
+
+mixin ConAzucar on Bebida {
+  @override
+  String describir() => '${super.describir()} con azúcar';
+}
+
+class Pedido extends Bebida with ConAzucar, ConLeche {}
+
+void main() {
+  print(Pedido().describir());
+}
+```
+
+## Cuándo un mixin y cuándo herencia
+
+Usa un mixin cuando:
+
+- La capacidad es transversal: registrar eventos, validar, serializar. Clases sin relación entre sí la necesitan.
+- La clase ya extiende otra (un `State`, un widget) y no puedes cambiarle el padre.
+- El comportamiento no necesita parámetros de constructor.
+
+Usa herencia cuando la relación es "es un" de verdad y la subclase necesita el constructor del padre. Y si solo quieres cambiar una pieza del comportamiento, la composición de la lección anterior suele ser más clara que ambos.
+
+## Mixins en Flutter
+
+No tienes que escribirlos todavía, pero los vas a ver con estos nombres:
+
+- **`ChangeNotifier`** está declarada como `mixin class`, así que admite `extends ChangeNotifier` y `with ChangeNotifier`. La segunda forma sirve cuando tu clase ya extiende otra.
+- **`SingleTickerProviderStateMixin`** es un `mixin` con `on State`. Solo se puede aplicar a la clase `State` de un widget, y le da lo que necesita un `AnimationController` (`vsync: this`). Lo verás en el módulo de animaciones.
+- **`WidgetsBindingObserver`** es una `abstract mixin class`. Con `with WidgetsBindingObserver` en un `State` puedes enterarte de cuándo la app pasa a segundo plano o vuelve.
+
+```dart
+// Así se ve en Flutter (no corre en Dart puro)
+class _PantallaState extends State<Pantalla>
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  // ...
+}
+```
+
+<Nota tipo="clave">
+Si ves `with` en una clase `State`, piensa "esta pantalla añade una capacidad". El `on State` del mixin es lo que impide que lo apliques donde no tiene sentido.
+</Nota>
+
+<Quiz preguntas={[
+  {
+    p: "¿Cuál de estas declaraciones es válida?",
+    opciones: ["`mixin Registro { Registro(this.nivel); final int nivel; }`", "`mixin Registro { final niveles = <int>[]; }`", "`mixin Registro extends Object {}`"],
+    correcta: 1,
+    explicacion: "Un mixin puede tener campos y métodos, pero no constructores ni `extends`."
+  },
+  {
+    p: "`class C extends Base with A, B {}` y los tres definen `nombre()` llamando a `super`. ¿En qué orden se ejecutan?",
+    opciones: ["`Base`, `A`, `B`", "`A`, `B`, `Base`", "`B`, `A`, `Base`"],
+    correcta: 2,
+    explicacion: "La cadena es `C`, `B`, `A`, `Base`: el último mixin queda más cerca de la clase y cada `super` baja un nivel."
+  },
+  {
+    p: "¿Por qué `mixin Descontable on Producto` puede llamar a `super.precioFinal()`?",
+    opciones: ["Porque todos los mixins pueden llamar a cualquier método con `super`", "Porque `on Producto` garantiza que debajo siempre hay un `Producto`", "Porque `Descontable` extiende `Producto`"],
+    correcta: 1,
+    explicacion: "Sin `on`, el mixin solo sabe que debajo hay un `Object`. La restricción le da acceso a los miembros de `Producto`."
+  },
+  {
+    p: "Tu clase ya extiende `Repositorio` y necesita notificar cambios. ¿Qué escribes?",
+    opciones: ["`class Repo extends Repositorio, ChangeNotifier`", "`class Repo extends Repositorio with ChangeNotifier`", "No se puede, hay que elegir un padre"],
+    correcta: 1,
+    explicacion: "`ChangeNotifier` es una `mixin class`, así que se puede aplicar con `with` además de extender otra clase."
+  }
+]} />

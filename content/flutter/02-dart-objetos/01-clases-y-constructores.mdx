@@ -1,0 +1,469 @@
+---
+titulo: Clases y constructores
+resumen: Cómo se declara una clase en Dart, los cinco tipos de constructor que verás en Flutter y el patrón copyWith para estado inmutable.
+minutos: 35
+tarjetas:
+  - id: m2-this-corto
+    frente: "¿Qué hace `Producto(this.nombre, this.precio);`?"
+    reverso: "Declara un constructor que asigna cada argumento directamente al campo del mismo nombre, sin cuerpo."
+  - id: m2-const-constructor
+    frente: "¿Qué exige un constructor `const` y qué ganas con él?"
+    reverso: "Todos los campos deben ser `final`. Dos instancias `const` con los mismos valores son el mismo objeto, creado al compilar."
+  - id: m2-factory
+    frente: "¿En qué se diferencia un constructor `factory` de uno normal?"
+    reverso: "No crea la instancia por sí mismo: tiene un cuerpo que decide qué devolver (una nueva, una de caché o un subtipo) y no tiene acceso a `this`."
+  - id: m2-privado-libreria
+    frente: "¿Desde dónde se puede usar un miembro `_saldo`?"
+    reverso: "Desde cualquier código de la misma librería (el mismo archivo y sus `part`), no solo desde la clase."
+  - id: m2-igualdad-hashcode
+    frente: "Si sobrescribes `==`, ¿qué más tienes que sobrescribir?"
+    reverso: "`hashCode`, con los mismos campos. Si dos objetos son iguales, su hashCode tiene que coincidir o fallarán en `Set` y `Map`."
+  - id: m2-copywith
+    frente: "¿Qué hace un método `copyWith`?"
+    reverso: "Devuelve una copia nueva del objeto inmutable cambiando solo los campos que le pasas."
+---
+
+En Flutter casi todo es una instancia de una clase: cada widget, cada tema, cada estado de un Cubit. Esta lección cubre cómo se declaran las clases en Dart, los distintos constructores que vas a leer en el código de Flutter y el patrón `copyWith`, que usarás para manejar estado inmutable en el módulo 6.
+
+## Una clase mínima
+
+Los campos se declaran con su tipo. Si no son nulos, tienen que recibir un valor antes de que el objeto exista. La forma corta `this.campo` en los parámetros asigna el argumento directamente.
+
+```dart
+class Producto {
+  final String nombre;
+  final double precio;
+  int stock;
+
+  Producto(this.nombre, this.precio, this.stock);
+
+  double valorInventario() => precio * stock;
+}
+
+void main() {
+  final cafe = Producto('Café', 4.5, 10); // no hace falta `new`
+  print(cafe.valorInventario()); // 45.0
+}
+```
+
+### Parámetros con nombre
+
+Los widgets de Flutter usan parámetros con nombre casi siempre (`Text('Hola', style: ...)`). Van entre llaves, pueden tener valor por defecto y, si no son nulos ni tienen valor por defecto, llevan `required`.
+
+```dart
+class Producto {
+  final String nombre;
+  final double precio;
+  final int stock;
+
+  Producto({required this.nombre, required this.precio, this.stock = 0});
+}
+
+final te = Producto(nombre: 'Té', precio: 3);
+```
+
+## Constructores con nombre
+
+Una clase solo puede tener un constructor sin nombre, pero tantos constructores con nombre como quieras. Sirven para dar intención a cada forma de crear el objeto.
+
+```dart
+class Punto {
+  final double x;
+  final double y;
+
+  Punto(this.x, this.y);
+  Punto.origen() : x = 0, y = 0;
+}
+```
+
+### Lista de inicialización
+
+Lo que va después de `:` y antes del cuerpo es la lista de inicialización. Se ejecuta antes que el cuerpo y es el único sitio donde puedes calcular un campo `final` a partir de los argumentos. También admite `assert`.
+
+```dart
+class Rango {
+  final int minimo;
+  final int maximo;
+  final int ancho;
+
+  Rango(this.minimo, this.maximo)
+      : assert(minimo <= maximo),
+        ancho = maximo - minimo;
+}
+```
+
+`dart run` ignora los `assert` salvo que pases `--enable-asserts`. Flutter los activa en modo debug y los quita en release, así que sirven para atrapar errores de programación mientras desarrollas, no para validar datos del usuario.
+
+### Constructores que redirigen
+
+Un constructor puede delegar en otro de la misma clase con `: this(...)`. No tiene cuerpo, solo la redirección.
+
+```dart
+class Producto {
+  final String nombre;
+  final double precio;
+  final int stock;
+
+  Producto({required this.nombre, required this.precio, this.stock = 0});
+  Producto.gratis(String nombre) : this(nombre: nombre, precio: 0);
+}
+```
+
+```dart ejercicio id="m2l1-redirigir" titulo="Constructor con nombre" esperado="Pan: 0 unidades\nLeche: 12 unidades"
+class Producto {
+  final String nombre;
+  final int stock;
+
+  Producto(this.nombre, this.stock);
+
+  // Agrega un constructor con nombre Producto.agotado(String nombre)
+  // que redirija al constructor principal con stock 0.
+
+  String describir() => '$nombre: $stock unidades';
+}
+
+void main() {
+  // Usa Producto.agotado('Pan') en lugar de este constructor
+  final pan = Producto('Pan', 5);
+  final leche = Producto('Leche', 12);
+  print(pan.describir());
+  print(leche.describir());
+}
+```
+
+```dart solucion para="m2l1-redirigir"
+class Producto {
+  final String nombre;
+  final int stock;
+
+  Producto(this.nombre, this.stock);
+  Producto.agotado(String nombre) : this(nombre, 0);
+
+  String describir() => '$nombre: $stock unidades';
+}
+
+void main() {
+  final pan = Producto.agotado('Pan');
+  final leche = Producto('Leche', 12);
+  print(pan.describir());
+  print(leche.describir());
+}
+```
+
+## Constructores const
+
+Si todos los campos son `final`, puedes marcar el constructor como `const`. Entonces la instancia se puede crear al compilar, y dos instancias `const` con los mismos valores son literalmente el mismo objeto.
+
+```dart
+class Color {
+  final int valor;
+  const Color(this.valor);
+}
+
+void main() {
+  const a = Color(0xFF0000);
+  const b = Color(0xFF0000);
+  print(identical(a, b)); // true: un solo objeto en memoria
+}
+```
+
+Por eso los widgets de Flutter declaran constructores `const`. Cuando escribes `const Text('Hola')`, ese widget se crea una vez y, al reconstruir la pantalla, Flutter ve que es la misma instancia y se salta ese subárbol. El analizador de Flutter te sugiere añadir `const` cada vez que puede.
+
+## Constructores factory
+
+Un constructor normal siempre crea una instancia nueva de su clase. Un `factory` tiene un cuerpo que decide qué devolver: una instancia nueva, una guardada en caché o incluso un subtipo. No tiene acceso a `this`.
+
+El uso más común es construir un objeto a partir de un `Map`, como el que obtendrás al decodificar JSON:
+
+```dart
+class Producto {
+  final String nombre;
+  final double precio;
+
+  Producto({required this.nombre, required this.precio});
+
+  factory Producto.desdeMapa(Map<String, dynamic> mapa) {
+    return Producto(
+      nombre: mapa['nombre'] as String,
+      precio: (mapa['precio'] as num).toDouble(),
+    );
+  }
+}
+```
+
+Y el otro, devolver siempre la misma instancia para la misma clave:
+
+```dart
+class Moneda {
+  final String codigo;
+  static final _cache = <String, Moneda>{};
+
+  Moneda._(this.codigo);
+
+  factory Moneda(String codigo) =>
+      _cache.putIfAbsent(codigo, () => Moneda._(codigo));
+}
+
+void main() {
+  print(identical(Moneda('USD'), Moneda('USD'))); // true
+}
+```
+
+`Moneda._` es un constructor con nombre privado: desde fuera de la librería solo se puede crear una `Moneda` pasando por el `factory`.
+
+```dart ejercicio id="m2l1-desde-mapa" titulo="factory desde un Map" esperado="Arroz cuesta 2.5 (8 en stock)\nHarina cuesta 3.0 (0 en stock)"
+class Producto {
+  final String nombre;
+  final double precio;
+  final int stock;
+
+  Producto({required this.nombre, required this.precio, required this.stock});
+
+  // Agrega factory Producto.desdeMapa(Map<String, dynamic> mapa).
+  // Si el mapa no trae 'stock', usa 0. El precio puede venir como int.
+}
+
+void main() {
+  final datos = [
+    {'nombre': 'Arroz', 'precio': 2.5, 'stock': 8},
+    {'nombre': 'Harina', 'precio': 3},
+  ];
+  // Convierte cada mapa con Producto.desdeMapa e imprime:
+  // <nombre> cuesta <precio> (<stock> en stock)
+  print(datos.length);
+}
+```
+
+```dart solucion para="m2l1-desde-mapa"
+class Producto {
+  final String nombre;
+  final double precio;
+  final int stock;
+
+  Producto({required this.nombre, required this.precio, required this.stock});
+
+  factory Producto.desdeMapa(Map<String, dynamic> mapa) {
+    return Producto(
+      nombre: mapa['nombre'] as String,
+      precio: (mapa['precio'] as num).toDouble(),
+      stock: mapa['stock'] as int? ?? 0,
+    );
+  }
+}
+
+void main() {
+  final datos = [
+    {'nombre': 'Arroz', 'precio': 2.5, 'stock': 8},
+    {'nombre': 'Harina', 'precio': 3},
+  ];
+  for (final mapa in datos) {
+    final p = Producto.desdeMapa(mapa);
+    print('${p.nombre} cuesta ${p.precio} (${p.stock} en stock)');
+  }
+}
+```
+
+## Getters, setters y miembros privados
+
+Un getter se lee como un campo pero calcula su valor. Un setter se asigna como un campo pero puede validar. Cualquier identificador que empiece con `_` es privado.
+
+```dart
+class Cuenta {
+  double _saldo = 0;
+
+  double get saldo => _saldo;
+  bool get vacia => _saldo == 0;
+
+  set saldo(double valor) {
+    if (valor < 0) throw ArgumentError('El saldo no puede ser negativo');
+    _saldo = valor;
+  }
+}
+
+void main() {
+  final cuenta = Cuenta();
+  cuenta.saldo = 50;   // llama al setter
+  print(cuenta.saldo); // llama al getter: 50.0
+}
+```
+
+<Nota tipo="cuidado">
+En Dart la privacidad es por **librería** (el archivo y sus `part`), no por clase. Otra clase del mismo archivo puede leer `_saldo` sin problema. Por eso en los ejercicios, que son un solo archivo, nunca verás un error de acceso. En un proyecto real, cada archivo de `lib/` es una librería y ahí sí se nota.
+</Nota>
+
+## toString, == y hashCode
+
+Por defecto, `print(objeto)` muestra `Instance of 'Producto'` y `==` compara identidad: dos objetos con los mismos datos no son iguales. Para un modelo de datos casi siempre quieres lo contrario.
+
+```dart
+class Producto {
+  final String nombre;
+  final double precio;
+
+  const Producto(this.nombre, this.precio);
+
+  @override
+  String toString() => 'Producto($nombre, $precio)';
+
+  @override
+  bool operator ==(Object other) =>
+      other is Producto && other.nombre == nombre && other.precio == precio;
+
+  @override
+  int get hashCode => Object.hash(nombre, precio);
+}
+```
+
+Si dos objetos son `==`, su `hashCode` tiene que coincidir. `Set` y `Map` usan el hash para encontrar elementos, así que si sobrescribes uno sin el otro, los duplicados no se detectan. Esto será importante con Cubit: emite un estado nuevo solo si no es `==` al anterior. Paquetes como `equatable` escriben estos dos métodos por ti.
+
+```dart ejercicio id="m2l1-igualdad" titulo="Igualdad por valor" esperado="true\n1"
+class Producto {
+  final String nombre;
+  final double precio;
+
+  const Producto(this.nombre, this.precio);
+
+  // Sobrescribe == y hashCode para que dos productos
+  // con el mismo nombre y precio sean iguales.
+}
+
+void main() {
+  final a = Producto('Café', 4.5);
+  final b = Producto('Café', 4.5);
+  print(a == b);
+  print({a, b}.length);
+}
+```
+
+```dart solucion para="m2l1-igualdad"
+class Producto {
+  final String nombre;
+  final double precio;
+
+  const Producto(this.nombre, this.precio);
+
+  @override
+  bool operator ==(Object other) =>
+      other is Producto && other.nombre == nombre && other.precio == precio;
+
+  @override
+  int get hashCode => Object.hash(nombre, precio);
+}
+
+void main() {
+  final a = Producto('Café', 4.5);
+  final b = Producto('Café', 4.5);
+  print(a == b);
+  print({a, b}.length);
+}
+```
+
+## Inmutabilidad y copyWith
+
+Una clase inmutable tiene todos sus campos `final`. Para "cambiar" algo, creas una copia con el campo nuevo. El patrón estándar es un método `copyWith` con parámetros opcionales: lo que no pasas, se conserva.
+
+```dart
+class Carrito {
+  final List<String> productos;
+  final double total;
+
+  const Carrito({this.productos = const [], this.total = 0});
+
+  Carrito copyWith({List<String>? productos, double? total}) {
+    return Carrito(
+      productos: productos ?? this.productos,
+      total: total ?? this.total,
+    );
+  }
+}
+
+void main() {
+  const vacio = Carrito();
+  final conCafe = vacio.copyWith(productos: ['Café'], total: 4.5);
+  print(vacio.total);   // 0.0: el original no cambió
+  print(conCafe.total); // 4.5
+}
+```
+
+<Nota tipo="clave">
+Con `??` no puedes usar `copyWith` para poner un campo nullable en `null`: `null` significa "no lo cambies". Si lo necesitas, agrega un parámetro aparte (por ejemplo `bool borrarError = false`) o usa un paquete generador como `freezed`.
+</Nota>
+
+```dart ejercicio id="m2l1-copywith" titulo="copyWith" esperado="Café 4.5 x10\nCafé 5.0 x10\nCafé 5.0 x7"
+class Producto {
+  final String nombre;
+  final double precio;
+  final int stock;
+
+  const Producto({required this.nombre, required this.precio, required this.stock});
+
+  // Agrega copyWith con los tres campos opcionales.
+
+  @override
+  String toString() => '$nombre $precio x$stock';
+}
+
+void main() {
+  const original = Producto(nombre: 'Café', precio: 4.5, stock: 10);
+  // Crea "caro" subiendo el precio a 5.0 con copyWith,
+  // y "vendido" a partir de "caro" bajando el stock a 7.
+  print(original);
+}
+```
+
+```dart solucion para="m2l1-copywith"
+class Producto {
+  final String nombre;
+  final double precio;
+  final int stock;
+
+  const Producto({required this.nombre, required this.precio, required this.stock});
+
+  Producto copyWith({String? nombre, double? precio, int? stock}) {
+    return Producto(
+      nombre: nombre ?? this.nombre,
+      precio: precio ?? this.precio,
+      stock: stock ?? this.stock,
+    );
+  }
+
+  @override
+  String toString() => '$nombre $precio x$stock';
+}
+
+void main() {
+  const original = Producto(nombre: 'Café', precio: 4.5, stock: 10);
+  final caro = original.copyWith(precio: 5.0);
+  final vendido = caro.copyWith(stock: 7);
+  print(original);
+  print(caro);
+  print(vendido);
+}
+```
+
+<Quiz preguntas={[
+  {
+    p: "¿Qué constructor puede devolver una instancia que ya existía?",
+    opciones: ["Un constructor con nombre normal", "Un constructor `factory`", "Un constructor `const` con lista de inicialización"],
+    correcta: 1,
+    explicacion: "Solo un `factory` tiene un cuerpo que decide qué devolver. Los generativos siempre crean una instancia nueva (salvo la canonicalización de `const`, que hace el compilador)."
+  },
+  {
+    p: "¿Por qué este código no compila? `class Punto { double x; const Punto(this.x); }`",
+    opciones: ["Porque falta `required`", "Porque un constructor `const` exige que todos los campos sean `final`", "Porque `const` no admite `this.x`"],
+    correcta: 1,
+    explicacion: "Un objeto `const` es inmutable en profundidad, así que ningún campo puede ser reasignable."
+  },
+  {
+    p: "Sobrescribes `==` en `Producto` pero no `hashCode`. ¿Qué pasa con `{a, b}.length` si `a == b`?",
+    opciones: ["Siempre da 1", "Puede dar 2, porque el `Set` busca primero por hash", "No compila"],
+    correcta: 1,
+    explicacion: "Compila, pero `hashCode` sigue siendo el de identidad. El `Set` compara por hash antes que por `==` y trata a los dos como distintos."
+  },
+  {
+    p: "Tienes `copyWith({String? error})` con `error ?? this.error`. ¿Qué devuelve `estado.copyWith(error: null)` si el estado tenía un error?",
+    opciones: ["Una copia con el mismo error", "Una copia sin error", "Una excepción"],
+    correcta: 0,
+    explicacion: "`null` cae en el lado derecho de `??`, así que se conserva el valor anterior."
+  }
+]} />

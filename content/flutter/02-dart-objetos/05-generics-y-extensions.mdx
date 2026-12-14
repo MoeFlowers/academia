@@ -1,0 +1,343 @@
+---
+titulo: Generics y extensions
+resumen: Clases y funciones genéricas, cómo leer firmas como Future<List<Producto>> y cómo añadir métodos a tipos que no son tuyos con extensions.
+minutos: 30
+tarjetas:
+  - id: m2-generic-acotado
+    frente: "¿Qué permite el `extends` en `double promedio<T extends num>(List<T> v)`?"
+    reverso: "Limita `T` a `num` o sus subtipos, y por eso dentro de la función puedes usar los métodos de `num` sobre cada `T`."
+  - id: m2-lista-vacia-dynamic
+    frente: "¿De qué tipo es `var lista = [];`?"
+    reverso: "`List<dynamic>`, porque no hay nada de dónde inferir. Escribe `<String>[]` o declara el tipo de la variable."
+  - id: m2-extension
+    frente: "¿Qué es una extension en Dart?"
+    reverso: "Un bloque `extension Nombre on Tipo` que añade métodos, getters u operadores a un tipo existente sin modificarlo ni heredar de él."
+  - id: m2-extension-estatica
+    frente: "¿Funciona un método de extension sobre una variable `dynamic`?"
+    reverso: "No. Las extensions se resuelven al compilar según el tipo estático; con `dynamic` falla en ejecución con `NoSuchMethodError`."
+  - id: m2-extension-sin-nombre
+    frente: "¿Qué limita a una extension sin nombre?"
+    reverso: "Solo se puede usar en la librería donde se declara: no se puede importar, ocultar con `hide` ni invocar de forma explícita."
+---
+
+Cuando en Flutter lees `Future<List<Producto>>`, `BlocBuilder<CarritoCubit, EstadoCarrito>` o `context.read<CarritoCubit>()`, estás viendo generics y extensions. Esta lección cubre cómo escribir y leer tipos genéricos, y cómo añadir métodos a `String`, `int` o `List` sin tocar su código.
+
+## Clases genéricas
+
+Un parámetro de tipo (`T` por convención) deja que una clase funcione con cualquier tipo sin perder la comprobación del compilador.
+
+```dart
+class Caja<T> {
+  final T contenido;
+  Caja(this.contenido);
+
+  Caja<R> transformar<R>(R Function(T) f) => Caja(f(contenido));
+}
+
+void main() {
+  final caja = Caja('hola');               // Caja<String>, inferido
+  final largo = caja.transformar((s) => s.length); // Caja<int>
+  print(largo.contenido + 1);              // 5
+}
+```
+
+`List<T>`, `Map<K, V>`, `Future<T>` y `Stream<T>` son clases genéricas del SDK. En Flutter, `ValueNotifier<int>` o `BlocBuilder<CarritoCubit, EstadoCarrito>` siguen la misma idea.
+
+```dart ejercicio id="m2l5-pila" titulo="Una clase genérica" esperado="3\nTé\nLeche\nCafé\ntrue\nnull"
+// Convierte Pila en genérica (Pila<T>) para que funcione con cualquier tipo.
+class Pila {
+  final _elementos = <int>[];
+
+  void apilar(int elemento) => _elementos.add(elemento);
+  int? desapilar() => _elementos.isEmpty ? null : _elementos.removeLast();
+  bool get vacia => _elementos.isEmpty;
+  int get largo => _elementos.length;
+}
+
+void main() {
+  // Crea una Pila<String> y apila 'Café', 'Leche' y 'Té'.
+  // Imprime el largo, desapila e imprime tres veces,
+  // imprime si quedó vacía y, por último, un desapilar más.
+  final pila = Pila();
+  pila.apilar(1);
+  print(pila.largo);
+}
+```
+
+```dart solucion para="m2l5-pila"
+class Pila<T> {
+  final _elementos = <T>[];
+
+  void apilar(T elemento) => _elementos.add(elemento);
+  T? desapilar() => _elementos.isEmpty ? null : _elementos.removeLast();
+  bool get vacia => _elementos.isEmpty;
+  int get largo => _elementos.length;
+}
+
+void main() {
+  final pila = Pila<String>()
+    ..apilar('Café')
+    ..apilar('Leche')
+    ..apilar('Té');
+  print(pila.largo);
+  print(pila.desapilar());
+  print(pila.desapilar());
+  print(pila.desapilar());
+  print(pila.vacia);
+  print(pila.desapilar());
+}
+```
+
+## Funciones genéricas y tipos acotados
+
+Una función también puede declarar sus propios parámetros de tipo, antes de los paréntesis.
+
+```dart
+T? primeroONulo<T>(List<T> lista) => lista.isEmpty ? null : lista.first;
+```
+
+Si dentro necesitas usar métodos de un tipo concreto, acotas `T` con `extends`. Sin la cota, `T` podría ser cualquier cosa y el compilador no te dejaría llamar a `toDouble()`.
+
+```dart
+double promedio<T extends num>(List<T> valores) {
+  final suma = valores.fold<double>(0, (acc, v) => acc + v.toDouble());
+  return suma / valores.length;
+}
+
+void main() {
+  print(promedio([2, 4, 9]));     // List<int>
+  print(promedio([1.5, 2.5]));    // List<double>
+  // promedio(['a']);             // error de compilación: String no es num
+}
+```
+
+```dart ejercicio id="m2l5-acotado" titulo="Un tipo acotado" esperado="9\n7.5"
+// Cambia la firma para que acepte listas de int o de double
+// usando un tipo genérico acotado a num, y devuelva el mayor como T.
+int mayor(List<int> valores) {
+  var resultado = valores.first;
+  for (final v in valores) {
+    if (v > resultado) resultado = v;
+  }
+  return resultado;
+}
+
+void main() {
+  print(mayor([3, 9, 4]));
+  // Descomenta cuando la función sea genérica:
+  // print(mayor([7.5, 2.0]));
+}
+```
+
+```dart solucion para="m2l5-acotado"
+T mayor<T extends num>(List<T> valores) {
+  var resultado = valores.first;
+  for (final v in valores) {
+    if (v > resultado) resultado = v;
+  }
+  return resultado;
+}
+
+void main() {
+  print(mayor([3, 9, 4]));
+  print(mayor([7.5, 2.0]));
+}
+```
+
+## Leer firmas genéricas
+
+Las firmas se leen de afuera hacia adentro:
+
+| Firma | Se lee |
+|---|---|
+| `Future<List<Producto>>` | Un valor futuro que, cuando llegue, será una lista de productos |
+| `Map<String, List<int>>` | Un mapa de texto a listas de enteros |
+| `Stream<EstadoCarrito>` | Una secuencia de estados del carrito en el tiempo |
+| `List<Producto>?` | Una lista que puede faltar (la lista es nullable) |
+| `List<Producto?>` | Una lista que existe, pero cuyos elementos pueden ser null |
+
+### Inferencia
+
+Dart infiere los argumentos de tipo del contexto, así que casi nunca los escribes. La trampa está en los literales vacíos: sin elementos ni tipo declarado, no hay nada de dónde inferir.
+
+```dart
+var nombres = ['Ana', 'Luis']; // List<String>
+var vacia = [];                // List<dynamic>: acepta cualquier cosa
+var bien = <String>[];         // List<String>
+final List<String> otra = [];  // List<String>, inferido por la variable
+```
+
+<Nota tipo="cuidado">
+Un `List<dynamic>` apaga la comprobación de tipos para todo lo que saques de él. Si ves `dynamic` donde no lo esperabas al pasar el cursor sobre una variable, agrega el argumento de tipo al literal.
+</Nota>
+
+## Extension methods
+
+Una extension añade miembros a un tipo existente, aunque no sea tuyo, sin heredar ni envolverlo.
+
+```dart
+extension TextoX on String {
+  String capitalizar() => isEmpty ? this : this[0].toUpperCase() + substring(1);
+  bool get esCorreo => contains('@') && contains('.');
+}
+
+extension NumeroX on num {
+  String get comoBolivares => 'Bs. ${toStringAsFixed(2)}';
+}
+
+void main() {
+  print('caracas'.capitalizar()); // Caracas
+  print(12.5.comoBolivares);      // Bs. 12.50
+}
+```
+
+Dentro de la extension, `this` es el valor sobre el que se llama, y puedes omitirlo como en `isEmpty` o `toStringAsFixed`.
+
+Así funcionan `context.read<T>()` y `context.watch<T>()` en Flutter: son extensions sobre `BuildContext` que define el paquete `provider`, y que usa `flutter_bloc`.
+
+```dart ejercicio id="m2l5-extension" titulo="Extensions sobre String y num" esperado="Harina Pan: Bs. 3.50\nAceite: Bs. 12.00"
+// 1. Crea una extension sobre String con capitalizar():
+//    primera letra en mayúscula, el resto igual.
+// 2. Crea una extension sobre num con un getter comoBolivares
+//    que devuelva 'Bs. ' seguido del número con 2 decimales.
+
+void main() {
+  final productos = {'harina Pan': 3.5, 'aceite': 12};
+  productos.forEach((nombre, precio) {
+    // Imprime "<nombre capitalizado>: <precio comoBolivares>"
+    print('$nombre: $precio');
+  });
+}
+```
+
+```dart solucion para="m2l5-extension"
+extension TextoX on String {
+  String capitalizar() => isEmpty ? this : this[0].toUpperCase() + substring(1);
+}
+
+extension NumeroX on num {
+  String get comoBolivares => 'Bs. ${toStringAsFixed(2)}';
+}
+
+void main() {
+  final productos = {'harina Pan': 3.5, 'aceite': 12};
+  productos.forEach((nombre, precio) {
+    print('${nombre.capitalizar()}: ${precio.comoBolivares}');
+  });
+}
+```
+
+### Extensions sobre tipos genéricos
+
+Una extension puede declarar su propio parámetro de tipo y aplicarse a `List<T>`, `Iterable<T>` o `Map<K, V>`.
+
+```dart
+extension ListaX<T> on List<T> {
+  T? get primeroONulo => isEmpty ? null : first;
+
+  double sumarPor(num Function(T) valor) =>
+      fold(0.0, (acc, e) => acc + valor(e));
+}
+```
+
+```dart ejercicio id="m2l5-extension-generica" titulo="Una extension genérica" esperado="null\nCafé\n13.5"
+class Producto {
+  final String nombre;
+  final double precio;
+  const Producto(this.nombre, this.precio);
+}
+
+// Crea extension ListaX<T> on List<T> con:
+// - un getter primeroONulo (T?)
+// - un método sumarPor(num Function(T) valor) que devuelva double
+
+void main() {
+  final vacia = <Producto>[];
+  final carrito = [const Producto('Café', 4.5), const Producto('Queso', 9)];
+  // Imprime el nombre del primero de "vacia" (o null),
+  // el nombre del primero de "carrito"
+  // y la suma de los precios de "carrito".
+  print(vacia.length + carrito.length);
+}
+```
+
+```dart solucion para="m2l5-extension-generica"
+class Producto {
+  final String nombre;
+  final double precio;
+  const Producto(this.nombre, this.precio);
+}
+
+extension ListaX<T> on List<T> {
+  T? get primeroONulo => isEmpty ? null : first;
+
+  double sumarPor(num Function(T) valor) =>
+      fold(0.0, (acc, e) => acc + valor(e));
+}
+
+void main() {
+  final vacia = <Producto>[];
+  final carrito = [const Producto('Café', 4.5), const Producto('Queso', 9)];
+  print(vacia.primeroONulo?.nombre);
+  print(carrito.primeroONulo?.nombre);
+  print(carrito.sumarPor((p) => p.precio));
+}
+```
+
+### Con nombre o sin nombre
+
+| | Con nombre (`extension TextoX on String`) | Sin nombre (`extension on String`) |
+|---|---|---|
+| Se usa en otros archivos | Sí, al importar su librería | No, solo en su librería |
+| Se puede ocultar | Sí: `import '...' hide TextoX;` | No |
+| Invocación explícita | `TextoX('hola').capitalizar()` | No |
+
+La invocación explícita sirve cuando dos extensions importadas definen el mismo método y el compilador no sabe cuál usar.
+
+<Nota tipo="clave">
+Las extensions se resuelven al compilar, según el tipo estático de la variable. Sobre una variable `dynamic` no funcionan: `dynamic d = 'hola'; d.capitalizar();` compila, pero falla en ejecución con `NoSuchMethodError`.
+</Nota>
+
+## Extension types, en breve
+
+Desde Dart 3.3 existen los **extension types**: un tipo nuevo que envuelve a otro sin costo en ejecución. Sirven para que el compilador no te deje confundir, por ejemplo, un id de producto con un texto cualquiera.
+
+```dart
+extension type IdProducto(String valor) {}
+
+void comprar(IdProducto id) {}
+
+void main() {
+  comprar(IdProducto('p1')); // bien
+  // comprar('p1');          // error de compilación: String no es IdProducto
+}
+```
+
+La protección es solo del compilador: en ejecución el valor sigue siendo un `String` (`IdProducto('p1') is String` da `true`). Úsalos para dar significado a tipos primitivos, no como barrera de seguridad.
+
+<Quiz preguntas={[
+  {
+    p: "¿Qué tipo infiere Dart para `final ids = <int>{};`?",
+    opciones: ["`Map<int, dynamic>`", "`Set<int>`", "`Set<dynamic>`"],
+    correcta: 1,
+    explicacion: "Llaves con un solo argumento de tipo forman un `Set`. Con dos (`<String, int>{}`) sería un `Map`."
+  },
+  {
+    p: "¿Por qué no compila `double total<T>(List<T> v) => v.fold(0.0, (a, b) => a + b.toDouble());`?",
+    opciones: ["Porque `fold` no acepta un valor inicial `double`", "Porque `T` no está acotado y el compilador no sabe que tiene `toDouble()`", "Porque las funciones genéricas no pueden devolver `double`"],
+    correcta: 1,
+    explicacion: "Sin `T extends num`, `T` puede ser cualquier tipo. La cota es la que habilita los métodos de `num`."
+  },
+  {
+    p: "Declaras `extension on String { bool get vacio => isEmpty; }` en `utils.dart`. ¿Puedes usar `vacio` en `main.dart` si importas `utils.dart`?",
+    opciones: ["Sí, como cualquier extension", "No, una extension sin nombre solo es visible en su librería", "Solo si la invocas como `extension('x').vacio`"],
+    correcta: 1,
+    explicacion: "Para usarla en otros archivos necesita nombre: `extension TextoX on String`."
+  },
+  {
+    p: "¿Cómo se lee `Future<List<Producto>?>`?",
+    opciones: ["Una lista de futuros de productos", "Un futuro que entregará una lista de productos o null", "Un futuro que puede ser null"],
+    correcta: 1,
+    explicacion: "El `?` está pegado a `List<Producto>`, así que lo que puede faltar es la lista, no el `Future`."
+  }
+]} />

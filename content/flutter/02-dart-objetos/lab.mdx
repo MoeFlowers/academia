@@ -1,0 +1,124 @@
+---
+titulo: Modelo de una tienda
+resumen: Construyes el dominio de una tienda en Dart puro (productos, categorías, carrito, repositorio y errores tipados) y lo cubres con pruebas. Es el modelo que más adelante conectarás a un Cubit y a una interfaz.
+comando: dart create -t console labs/tienda
+criterios:
+  - "`dart analyze` termina sin errores ni avisos."
+  - "`dart test` pasa con al menos 8 pruebas."
+  - "`Producto` y `Carrito` tienen todos sus campos `final` y constructor `const`; todo cambio se hace con `copyWith`."
+  - "Dos `Producto` con los mismos datos son `==` y tienen el mismo `hashCode`, y una prueba lo comprueba."
+  - "`Categoria` es un enum con al menos `etiqueta` e `iva`, y el total del carrito aplica el IVA de la categoría de cada producto."
+  - "`agregarAlCarrito` devuelve `Resultado<Carrito>` y nunca lanza una excepción por un id desconocido, falta de stock o cantidad inválida."
+  - "Hay pruebas para: agregar con éxito, producto inexistente, stock insuficiente contando lo que ya está en el carrito y cantidad cero o negativa."
+  - "Ningún `switch` sobre `Resultado` o sobre los errores tiene `default` ni comodín `_`."
+  - "`Tienda` recibe un `RepositorioProductos` (el contrato), no un `RepositorioEnMemoria`."
+  - "`dart run` imprime el resultado de al menos una operación exitosa, una fallida y el total del carrito."
+---
+
+## Objetivo
+
+Vas a modelar el núcleo de una tienda sin interfaz gráfica: qué es un producto, cómo se agrupa por categoría, cómo se arma un carrito y qué puede salir mal al agregar algo. Todo inmutable, con errores tipados y con pruebas. En el módulo 6 este mismo modelo será el estado de un Cubit, así que conviene que quede limpio.
+
+Practicas todo el módulo: clases inmutables con `copyWith`, igualdad por valor, un enum con campos, una jerarquía sealed, un contrato abstracto con una implementación en memoria y `switch` exhaustivos.
+
+## Preparación
+
+```bash
+dart create -t console labs/tienda
+cd labs/tienda
+dart test
+```
+
+La plantilla ya trae `package:test` y un archivo de prueba de ejemplo. Borra el contenido de ejemplo de `lib/` y `test/` antes de empezar.
+
+## Estructura sugerida
+
+```
+lib/
+  tienda.dart            exporta todo lo de src/
+  src/
+    categoria.dart       enum Categoria
+    producto.dart        clase Producto
+    carrito.dart         clase Carrito
+    resultado.dart       Resultado<T> y ErrorTienda (sealed)
+    repositorio.dart     contrato + implementación en memoria
+    tienda.dart          clase Tienda con agregarAlCarrito
+bin/
+  tienda.dart            una demo que imprime en consola
+test/
+  tienda_test.dart
+```
+
+`lib/tienda.dart` solo contiene líneas `export 'src/producto.dart';`. Así el resto del proyecto importa todo con `import 'package:tienda/tienda.dart';`.
+
+## Pasos
+
+1. **Categoría.** Un enum con `etiqueta` e `iva`. Usa al menos tres categorías con IVA distinto (por ejemplo, víveres exentos y limpieza al 16 %).
+2. **Producto.** Campos `id`, `nombre`, `precio`, `categoria` y `stock`, todos `final`. Agrega `copyWith`, `==`, `hashCode` y un getter `precioConIva`. El `id` no debería cambiar con `copyWith`.
+3. **Carrito.** Inmutable. Una forma simple es guardar un `Map<String, int>` de id a cantidad. Agregar un producto devuelve un carrito nuevo; el anterior no cambia.
+4. **Resultado y errores.** Un `sealed class Resultado<T>` con `Ok<T>` y `Fallo<T>`. Haz que `Fallo` lleve un `ErrorTienda`, también sealed, con un subtipo por cada problema: `ProductoInexistente`, `StockInsuficiente` y `CantidadInvalida`, cada uno con los datos que necesites para explicar el fallo.
+5. **Repositorio.** El contrato `RepositorioProductos` con `todos`, `porId` y `guardar`, y una clase `RepositorioEnMemoria` que lo implemente con un `Map`. Que pueda recibir productos iniciales en el constructor.
+6. **Tienda.** Recibe el repositorio por constructor y expone `agregarAlCarrito(Carrito carrito, String id, int cantidad)` y `total(Carrito carrito)`.
+7. **Demo.** En `bin/tienda.dart`, crea dos o tres productos ficticios, intenta agregar varios (uno que funcione, uno que no exista, uno sin stock) e imprime cada resultado con un `switch`.
+8. **Pruebas.** Escríbelas a medida que avanzas, no al final.
+
+## Pistas
+
+La firma central del laboratorio:
+
+```dart
+Resultado<Carrito> agregarAlCarrito(Carrito carrito, String id, int cantidad)
+```
+
+El orden de las comprobaciones importa: primero la cantidad, luego que el producto exista y por último el stock. Para el stock, suma lo que ya hay de ese producto en el carrito más lo que se pide.
+
+Con patrones anidados describes cada fallo en un solo `switch`:
+
+```dart
+String describir(Resultado<Carrito> r) => switch (r) {
+  Ok() => 'Agregado',
+  Fallo(error: ProductoInexistente(:final id)) => 'No existe $id',
+  Fallo(error: StockInsuficiente(:final disponible)) => 'Solo quedan $disponible',
+  Fallo(error: CantidadInvalida()) => 'Cantidad inválida',
+};
+```
+
+Para sacar el carrito de un resultado sin un `switch` completo, puedes usar `if-case`:
+
+```dart
+if (r case Ok(:final valor)) carrito = valor;
+```
+
+En las pruebas, `isA` con `having` comprueba el tipo y un campo a la vez:
+
+```dart
+import 'package:test/test.dart';
+import 'package:tienda/tienda.dart';
+
+void main() {
+  late Tienda tienda;
+
+  setUp(() {
+    tienda = Tienda(RepositorioEnMemoria([
+      const Producto(id: 'cafe', nombre: 'Café', precio: 5, categoria: Categoria.viveres, stock: 3),
+    ]));
+  });
+
+  test('un id desconocido devuelve ProductoInexistente', () {
+    final r = tienda.agregarAlCarrito(const Carrito(), 'zz', 1);
+    expect(r, isA<Fallo<Carrito>>().having((f) => f.error, 'error', isA<ProductoInexistente>()));
+  });
+}
+```
+
+`setUp` corre antes de cada prueba, así que cada una empieza con un repositorio nuevo.
+
+<Nota tipo="cuidado">
+Si `Carrito` guarda un `Map` y en `copyWith` lo modificas con `carrito.cantidades[id] = n`, el carrito anterior también cambia, porque comparten el mismo mapa. Crea un mapa nuevo: `{...cantidades, id: n}`.
+</Nota>
+
+## Para ir más allá
+
+- Agrega `quitarDelCarrito` y `confirmarCompra`, que descuente el stock en el repositorio usando `copyWith` sobre cada producto.
+- Agrega una extension `comoBolivares` sobre `num` para imprimir precios en la demo.
+- Declara un extension type `IdProducto(String valor)` para los ids y comprueba que el compilador ya no te deja pasar un `String` cualquiera a `agregarAlCarrito`.

@@ -1,0 +1,404 @@
+---
+titulo: Herencia e interfaces
+resumen: extends, implements, clases abstractas y los modificadores de clase de Dart 3, con un contrato de repositorio como el que usarás en la capa de datos.
+minutos: 35
+tarjetas:
+  - id: m2-extends-vs-implements
+    frente: "¿Qué diferencia hay entre `extends` e `implements`?"
+    reverso: "`extends` hereda el código de una sola clase. `implements` solo toma la forma (los miembros) de una o varias clases y te obliga a escribir todo."
+  - id: m2-super-llamada
+    frente: "Dentro de un método con `@override`, ¿cómo llamas a la versión del padre?"
+    reverso: "Con `super.metodo()`."
+  - id: m2-clase-abstracta
+    frente: "¿Qué puede tener una clase `abstract` que una interfaz pura no?"
+    reverso: "Métodos con código y campos que las subclases heredan con `extends`. Además, no se puede instanciar."
+  - id: m2-interface-class
+    frente: "Fuera de su librería, ¿qué se puede hacer con una `interface class`?"
+    reverso: "Instanciarla e implementarla, pero no extenderla."
+  - id: m2-final-class
+    frente: "Fuera de su librería, ¿qué se puede hacer con una `final class`?"
+    reverso: "Solo instanciarla. No se puede extender ni implementar."
+  - id: m2-modificadores-libreria
+    frente: "¿Dentro de qué límite aplican las restricciones de `base`, `interface`, `final` y `sealed`?"
+    reverso: "Solo fuera de la librería que declara la clase. Dentro del mismo archivo puedes extender e implementar (con algunas reglas para los subtipos)."
+---
+
+Cada pantalla que escribas en Flutter empieza con `extends StatelessWidget` o `extends StatefulWidget`, y la capa de datos de una app bien organizada se apoya en contratos abstractos. Esta lección cubre cómo hereda Dart, qué es una interfaz implícita, los modificadores de clase de Dart 3 y cómo escribir un contrato de repositorio.
+
+## extends y super
+
+Dart tiene herencia simple: una clase extiende como mucho a otra. La subclase hereda campos y métodos, y puede sobrescribirlos con `@override`. Con `super` llamas a la versión del padre.
+
+```dart
+class Producto {
+  final String nombre;
+  final double precio;
+
+  Producto(this.nombre, this.precio);
+
+  double precioFinal() => precio;
+}
+
+class ProductoEnOferta extends Producto {
+  final double descuento;
+
+  ProductoEnOferta(super.nombre, super.precio, this.descuento);
+
+  @override
+  double precioFinal() => super.precioFinal() * (1 - descuento);
+}
+
+void main() {
+  final p = ProductoEnOferta('Café', 10, 0.2);
+  print(p.precioFinal()); // 8.0
+}
+```
+
+`super.nombre` en los parámetros pasa el argumento directamente al constructor del padre. Es lo que ves en todos los widgets: `const MiPantalla({super.key});`.
+
+`@override` no es obligatorio para el compilador, pero el lint `annotate_overrides` (activo en proyectos nuevos) lo pide, y te avisa si el método que crees sobrescribir no existe en el padre.
+
+## Clases abstractas
+
+Una clase `abstract` no se puede instanciar. Puede declarar métodos sin cuerpo, que las subclases concretas están obligadas a implementar, y métodos con código que heredan tal cual.
+
+```dart
+abstract class Figura {
+  double area();
+
+  String describir() => 'Área: ${area().toStringAsFixed(2)}';
+}
+
+class Cuadrado extends Figura {
+  final double lado;
+  Cuadrado(this.lado);
+
+  @override
+  double area() => lado * lado;
+}
+```
+
+`StatelessWidget` es exactamente esto: una clase abstracta con un método `build` sin cuerpo que tú implementas.
+
+```dart ejercicio id="m2l2-figuras" titulo="Una clase abstracta" esperado="Área: 12.57\nÁrea: 6.00"
+abstract class Figura {
+  double area();
+
+  String describir() => 'Área: ${area().toStringAsFixed(2)}';
+}
+
+class Circulo extends Figura {
+  final double radio;
+  Circulo(this.radio);
+
+  @override
+  double area() => 3.14159 * radio * radio;
+}
+
+// Crea la clase Rectangulo(base, altura) que extienda Figura.
+
+void main() {
+  final figuras = <Figura>[Circulo(2)];
+  // Agrega un Rectangulo(2, 3) a la lista
+  for (final f in figuras) {
+    print(f.describir());
+  }
+}
+```
+
+```dart solucion para="m2l2-figuras"
+abstract class Figura {
+  double area();
+
+  String describir() => 'Área: ${area().toStringAsFixed(2)}';
+}
+
+class Circulo extends Figura {
+  final double radio;
+  Circulo(this.radio);
+
+  @override
+  double area() => 3.14159 * radio * radio;
+}
+
+class Rectangulo extends Figura {
+  final double base;
+  final double altura;
+  Rectangulo(this.base, this.altura);
+
+  @override
+  double area() => base * altura;
+}
+
+void main() {
+  final figuras = <Figura>[Circulo(2), Rectangulo(2, 3)];
+  for (final f in figuras) {
+    print(f.describir());
+  }
+}
+```
+
+## Interfaces implícitas
+
+Dart no tiene la palabra `interface` como Java: **cada clase define una interfaz** con todos sus miembros públicos. Con `implements` tomas esa forma sin heredar ni una línea de código, así que tienes que escribir todos los miembros. A cambio, puedes implementar varias clases a la vez.
+
+```dart
+class Reloj {
+  DateTime ahora() => DateTime.now();
+}
+
+class RelojFijo implements Reloj {
+  @override
+  DateTime ahora() => DateTime(2026, 1, 1);
+}
+```
+
+`RelojFijo` sirve en cualquier sitio que pida un `Reloj`. Así se escriben los dobles de prueba: el código de producción recibe un `Reloj` y en los tests le pasas uno que siempre da la misma fecha.
+
+| | `extends` | `implements` |
+|---|---|---|
+| Cuántas clases | Una | Varias |
+| Hereda código | Sí | No |
+| Tienes que escribir | Solo lo abstracto | Todos los miembros |
+| Puedes usar `super` | Sí | No |
+
+<Nota tipo="cuidado">
+`implements` incluye los campos: si la clase tiene `final String nombre`, tu implementación tiene que declarar un `nombre` (como campo o como getter). Si implementas una clase grande, son muchos miembros que escribir; por eso los contratos se declaran pequeños y abstractos.
+</Nota>
+
+```dart ejercicio id="m2l2-implements" titulo="Un doble de prueba con implements" esperado="2 mensajes\nPedido listo\nPedido enviado"
+abstract class Notificador {
+  void enviar(String mensaje);
+}
+
+class NotificadorConsola implements Notificador {
+  @override
+  void enviar(String mensaje) => print('Enviando: $mensaje');
+}
+
+// Crea NotificadorFalso que implemente Notificador
+// y guarde cada mensaje en una lista pública "enviados" en vez de imprimirlo.
+
+void avisarPedido(Notificador notificador) {
+  notificador.enviar('Pedido listo');
+  notificador.enviar('Pedido enviado');
+}
+
+void main() {
+  // Usa un NotificadorFalso, luego imprime cuántos mensajes guardó
+  // con el formato "<n> mensajes" y cada mensaje en su línea.
+  avisarPedido(NotificadorConsola());
+}
+```
+
+```dart solucion para="m2l2-implements"
+abstract class Notificador {
+  void enviar(String mensaje);
+}
+
+class NotificadorConsola implements Notificador {
+  @override
+  void enviar(String mensaje) => print('Enviando: $mensaje');
+}
+
+class NotificadorFalso implements Notificador {
+  final enviados = <String>[];
+
+  @override
+  void enviar(String mensaje) => enviados.add(mensaje);
+}
+
+void avisarPedido(Notificador notificador) {
+  notificador.enviar('Pedido listo');
+  notificador.enviar('Pedido enviado');
+}
+
+void main() {
+  final falso = NotificadorFalso();
+  avisarPedido(falso);
+  print('${falso.enviados.length} mensajes');
+  falso.enviados.forEach(print);
+}
+```
+
+## Composición sobre herencia
+
+La herencia ata la subclase a cada detalle del padre. Si lo que quieres es reutilizar un comportamiento, casi siempre es mejor que la clase **tenga** un objeto que lo haga, en lugar de **ser** uno.
+
+```dart
+abstract class PoliticaDescuento {
+  double aplicar(double total);
+}
+
+class SinDescuento implements PoliticaDescuento {
+  @override
+  double aplicar(double total) => total;
+}
+
+class DescuentoPorcentaje implements PoliticaDescuento {
+  final double porcentaje;
+  DescuentoPorcentaje(this.porcentaje);
+
+  @override
+  double aplicar(double total) => total * (1 - porcentaje);
+}
+
+class Carrito {
+  final PoliticaDescuento descuento;
+  final List<double> precios = [];
+
+  Carrito(this.descuento);
+
+  double total() => descuento.aplicar(precios.fold(0, (a, b) => a + b));
+}
+```
+
+Con herencia necesitarías `CarritoConDescuento`, `CarritoConDescuentoYEnvio`... Con composición cambias la política sin tocar `Carrito`. Flutter está construido así: `Container` no hereda de `Padding` ni de `DecoratedBox`, los combina por dentro.
+
+## Modificadores de clase en Dart 3
+
+Dart 3 añadió palabras para decidir qué pueden hacer con tu clase **desde otra librería**. Sirven sobre todo a quien publica paquetes, pero las verás al leer el código de Flutter (por ejemplo, `mixin class ChangeNotifier`).
+
+| Modificador | Instanciar | `extends` fuera | `implements` fuera | `with` |
+|---|---|---|---|---|
+| ninguno | Sí | Sí | Sí | No |
+| `abstract` | No | Sí | Sí | No |
+| `base` | Sí | Sí | No | No |
+| `interface` | Sí | No | Sí | No |
+| `final` | Sí | No | No | No |
+| `sealed` | No | No | No | No |
+| `mixin class` | Sí | Sí | Sí | Sí |
+
+Se pueden combinar: `abstract interface class` es una interfaz pura (solo se implementa), `abstract base class` obliga a heredar su código. Las subclases de una clase `base` o `final` tienen que declararse también `base`, `final` o `sealed`. `sealed` tiene un uso propio, las jerarquías cerradas, que verás en la lección de enums y sealed.
+
+<Nota tipo="dato">
+Estas restricciones solo aplican fuera de la librería que declara la clase. Dentro del mismo archivo puedes extender una `interface class` o implementar una `base class` sin error. Por eso, para probarlas, necesitas dos archivos: uno que declare la clase y otro que la importe.
+</Nota>
+
+## Un contrato de repositorio
+
+En la capa de datos de una app, la interfaz de usuario no debería saber si los productos vienen de una API, de SQLite o de memoria. Se define un contrato y cada fuente lo implementa.
+
+```dart
+class Producto {
+  final String id;
+  final String nombre;
+  final double precio;
+
+  const Producto({required this.id, required this.nombre, required this.precio});
+}
+
+abstract interface class RepositorioProductos {
+  List<Producto> todos();
+  Producto? porId(String id);
+  void guardar(Producto producto);
+}
+```
+
+En el módulo 3 estos métodos devolverán `Future`, porque leer de la red o de disco es asíncrono. La idea no cambia: el Cubit recibe un `RepositorioProductos` y en los tests le pasas una implementación en memoria.
+
+```dart ejercicio id="m2l2-repositorio" titulo="Repositorio en memoria" esperado="2 productos\nTé\nnull"
+class Producto {
+  final String id;
+  final String nombre;
+  final double precio;
+
+  const Producto({required this.id, required this.nombre, required this.precio});
+}
+
+abstract interface class RepositorioProductos {
+  List<Producto> todos();
+  Producto? porId(String id);
+  void guardar(Producto producto);
+}
+
+class RepositorioEnMemoria implements RepositorioProductos {
+  final _datos = <String, Producto>{};
+
+  @override
+  List<Producto> todos() => List.unmodifiable(_datos.values);
+
+  // Implementa porId (null si no existe) y guardar (inserta o reemplaza por id).
+  @override
+  Producto? porId(String id) => null;
+
+  @override
+  void guardar(Producto producto) {}
+}
+
+void main() {
+  final RepositorioProductos repo = RepositorioEnMemoria();
+  repo.guardar(const Producto(id: 'a1', nombre: 'Café', precio: 4.5));
+  repo.guardar(const Producto(id: 'b2', nombre: 'Té', precio: 3));
+  repo.guardar(const Producto(id: 'a1', nombre: 'Café molido', precio: 5));
+  print('${repo.todos().length} productos');
+  print(repo.porId('b2')?.nombre);
+  print(repo.porId('zz')?.nombre);
+}
+```
+
+```dart solucion para="m2l2-repositorio"
+class Producto {
+  final String id;
+  final String nombre;
+  final double precio;
+
+  const Producto({required this.id, required this.nombre, required this.precio});
+}
+
+abstract interface class RepositorioProductos {
+  List<Producto> todos();
+  Producto? porId(String id);
+  void guardar(Producto producto);
+}
+
+class RepositorioEnMemoria implements RepositorioProductos {
+  final _datos = <String, Producto>{};
+
+  @override
+  List<Producto> todos() => List.unmodifiable(_datos.values);
+
+  @override
+  Producto? porId(String id) => _datos[id];
+
+  @override
+  void guardar(Producto producto) => _datos[producto.id] = producto;
+}
+
+void main() {
+  final RepositorioProductos repo = RepositorioEnMemoria();
+  repo.guardar(const Producto(id: 'a1', nombre: 'Café', precio: 4.5));
+  repo.guardar(const Producto(id: 'b2', nombre: 'Té', precio: 3));
+  repo.guardar(const Producto(id: 'a1', nombre: 'Café molido', precio: 5));
+  print('${repo.todos().length} productos');
+  print(repo.porId('b2')?.nombre);
+  print(repo.porId('zz')?.nombre);
+}
+```
+
+<Quiz preguntas={[
+  {
+    p: "Quieres reutilizar el código de `Animal` y además cumplir los contratos `Nadador` y `Volador`. ¿Qué escribes?",
+    opciones: ["`class Pato extends Animal, Nadador, Volador`", "`class Pato extends Animal implements Nadador, Volador`", "`class Pato implements Animal extends Nadador`"],
+    correcta: 1,
+    explicacion: "Solo se extiende una clase. Los contratos adicionales se implementan, separados por comas."
+  },
+  {
+    p: "Una clase `RelojFijo implements Reloj`. ¿Qué hereda de `Reloj`?",
+    opciones: ["Todo el código de sus métodos", "Solo los campos", "Nada: tiene que escribir todos los miembros"],
+    correcta: 2,
+    explicacion: "`implements` solo toma la forma de la clase. Para heredar código hace falta `extends` (o un mixin)."
+  },
+  {
+    p: "Un paquete declara `interface class Cliente`. En tu app, ¿qué compila?",
+    opciones: ["`class MiCliente extends Cliente {}`", "`class MiCliente implements Cliente { ... }`", "Ninguna de las dos"],
+    correcta: 1,
+    explicacion: "Fuera de su librería, una `interface class` se puede instanciar e implementar, pero no extender."
+  },
+  {
+    p: "¿Por qué el Cubit debería recibir un `RepositorioProductos` abstracto y no un `RepositorioHttp`?",
+    opciones: ["Porque las clases abstractas son más rápidas", "Para poder cambiar la fuente de datos y usar una versión en memoria en los tests", "Porque Dart no permite pasar clases concretas como parámetro"],
+    correcta: 1,
+    explicacion: "Depender del contrato desacopla la lógica de la fuente. En los tests le pasas una implementación falsa sin red."
+  }
+]} />
