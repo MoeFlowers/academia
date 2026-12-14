@@ -32,6 +32,14 @@ export default defineConfig({
     },
     react({ include: /\.(mdx|tsx?)$/ }),
     tailwindcss(),
+    {
+      // Vite only watches its own root; lessons live in ../content. Without this,
+      // a new lesson file does not show up until the dev server restarts.
+      name: 'watch-content',
+      configureServer(server) {
+        server.watcher.add(contentDir);
+      },
+    },
   ],
   resolve: {
     // Lessons live in ../content, outside this package: resolve their imports from here.
