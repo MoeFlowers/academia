@@ -1,0 +1,633 @@
+---
+titulo: AnimationController y animaciones explícitas
+resumen: Cuando necesitas repetir, pausar, invertir o coordinar varias piezas, tomas el control del tiempo con un AnimationController. vsync y Tickers, Tween, CurvedAnimation e Interval para escalonar, AnimatedBuilder y las transiciones, escuchar el estado y liberar todo en dispose.
+minutos: 35
+tarjetas:
+  - id: m9-controller-vsync
+    frente: "¿Qué es el `vsync` de un `AnimationController` y qué le pasas?"
+    reverso: "Un `TickerProvider` que crea el `Ticker` que avisa en cada fotograma. Le pasas `this` desde un State con `SingleTickerProviderStateMixin` (un controller) o `TickerProviderStateMixin` (varios). Así el ticker se silencia cuando el widget no se ve."
+  - id: m9-controller-dispose
+    frente: "¿Qué error ves si olvidas `_controller.dispose()` y el controller estaba animando?"
+    reverso: "`_MiState was disposed with an active Ticker.` El ticker seguiría llamando en cada fotograma. Llama a `_controller.dispose()` antes de `super.dispose()`."
+  - id: m9-controller-interval
+    frente: "¿Cómo escalonas tres elementos con un solo `AnimationController`?"
+    reverso: "Una `CurvedAnimation` por elemento sobre el mismo controller, cada una con un `Interval(inicio, fin)` distinto (fracciones de 0 a 1 del tiempo total). Fuera de su intervalo, el valor queda quieto en 0 o en 1."
+  - id: m9-controller-transition
+    frente: "¿Por qué preferir `FadeTransition(opacity: animacion)` a un `AnimatedBuilder` que construye un `Opacity`?"
+    reverso: "`FadeTransition` actualiza su objeto de render directamente en cada fotograma, sin reconstruir widgets. `AnimatedBuilder` vuelve a llamar a `builder` cada fotograma; úsalo cuando no hay una transición hecha."
+  - id: m9-controller-pumpandsettle
+    frente: "¿Por qué `pumpAndSettle` falla con una animación que usa `repeat()`?"
+    reverso: "Porque espera a que no quede ningún fotograma pendiente, y un `repeat` siempre pide otro. Termina en `pumpAndSettle timed out`. Usa `pump(duración)` para avanzar un tiempo concreto."
+---
+
+En la lección anterior los widgets `Animated*` tenían un `AnimationController` escondido dentro. Ahora lo tomas tú. A cambio de escribir un poco más (crearlo, conectarlo y liberarlo) consigues lo que lo implícito no da: animaciones que se repiten, que puedes pausar o invertir, que arrancan cuando tú quieres y que coordinan varias piezas con un solo reloj. Es la base de un cargador que late, de una entrada escalonada de una lista y del volteo de la tarjeta de repaso del laboratorio. También es otro recurso que nace en `initState` y muere en `dispose`, como los timers y los streams del módulo 4.
+
+## AnimationController: un número que va de 0 a 1
+
+Un `AnimationController` es, en el fondo, un `double` que cambia con el tiempo. Por defecto va de `0.0` a `1.0` en la `duration` que le das, y avisa a sus oyentes en cada fotograma.
+
+```dart
+import 'package:flutter/material.dart';
+
+class Latido extends StatefulWidget {
+  const Latido({super.key});
+
+  @override
+  State<Latido> createState() => _LatidoState();
+}
+
+class _LatidoState extends State<Latido> with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 800),
+    );
+    _controller.repeat(reverse: true); // 0 → 1 → 0 → 1 ... sin fin
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FadeTransition(opacity: _controller, child: const Text('Cargando'));
+  }
+}
+```
+
+Los métodos que vas a usar:
+
+| Método | Qué hace |
+|---|---|
+| `forward()` | Anima hacia `1.0` desde donde esté. `forward(from: 0)` empieza desde cero. |
+| `reverse()` | Anima hacia `0.0` desde donde esté. |
+| `repeat()` | Va de 0 a 1 una y otra vez. Con `reverse: true`, ida y vuelta. |
+| `stop()` | Se detiene en el valor actual. |
+| `reset()` | Vuelve a `0.0` sin animar. |
+| `animateTo(0.7)` | Anima hasta un valor concreto. |
+| `value` | El valor actual. También puedes asignarlo (`_controller.value = 0.5`) para saltar sin animar. |
+
+`forward` y `reverse` devuelven un `TickerFuture` que se completa al terminar, útil para encadenar con `await`.
+
+### vsync: un reloj atado al widget
+
+El controller necesita algo que lo despierte en cada fotograma: un `Ticker`. El parámetro `vsync` es quien fabrica ese ticker, un `TickerProvider`. Cuando escribes `with SingleTickerProviderStateMixin` en tu State, el State pasa a ser un `TickerProvider` y le pasas `this`.
+
+¿Por qué no un ticker cualquiera? Porque el que crea el mixin respeta `TickerMode`: cuando tu pantalla queda oculta debajo de otra en el `Navigator`, su ticker se silencia y la animación deja de pedir fotogramas. Una animación que se repite en una pantalla que nadie ve no gasta batería.
+
+Hay dos mixins:
+
+- `SingleTickerProviderStateMixin`: para **un** controller. Es un poco más eficiente.
+- `TickerProviderStateMixin`: para **varios** controllers en el mismo State.
+
+Si usas el primero con dos controllers, Flutter te lo dice al construir:
+
+```
+_DosState is a SingleTickerProviderStateMixin but multiple tickers were created.
+A SingleTickerProviderStateMixin can only be used as a TickerProvider once.
+If a State is used for multiple AnimationController objects, or if it is passed to other objects and
+those objects might use it more than one time in total, then instead of mixing in a
+SingleTickerProviderStateMixin, use a regular TickerProviderStateMixin.
+```
+
+### dispose: el error real
+
+El controller tiene un ticker vivo mientras anima. Si el widget sale del árbol y no llamas a `_controller.dispose()`, Flutter lo detecta al desechar el State:
+
+```
+_PulsoState#13fc4(ticker active) was disposed with an active Ticker.
+_PulsoState created a Ticker via its SingleTickerProviderStateMixin, but at the time dispose() was
+called on the mixin, that Ticker was still active. The Ticker must be disposed before calling
+super.dispose().
+Tickers used by AnimationControllers should be disposed by calling dispose() on the
+AnimationController itself. Otherwise, the ticker will leak.
+```
+
+El mensaje dice exactamente qué hacer: `_controller.dispose()` antes de `super.dispose()`. Es la misma regla del módulo 4: por cada cosa que abres en `initState`, escribe en ese momento la línea que la cierra.
+
+<Nota tipo="cuidado">
+Si el controller ya terminó (por ejemplo, un `forward()` que llegó a 1), el ticker está inactivo y el error no aparece, pero el controller sigue sin liberarse. No confíes en que el error te avise: el olvido solo explota cuando el usuario sale de la pantalla a mitad de una animación, que es justo el caso que no pruebas a mano.
+</Nota>
+
+## Tween y CurvedAnimation: de 0..1 a lo que necesites
+
+Un valor entre 0 y 1 sirve tal cual para una opacidad. Para todo lo demás lo transformas en dos pasos: una **curva** que cambia el ritmo y un **`Tween`** que cambia el rango.
+
+```dart
+final curva = CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic);
+final Animation<double> escala = Tween<double>(begin: 0.8, end: 1.0).animate(curva);
+final Animation<Offset> desliza =
+    Tween<Offset>(begin: const Offset(0, 0.3), end: Offset.zero).animate(curva);
+```
+
+`tween.animate(padre)` devuelve una `Animation` nueva que, cada vez que la lees, toma el valor del padre y lo pasa por el tween. No hay copias que sincronizar: todas cuelgan del mismo controller.
+
+`drive` es la misma idea escrita desde el otro lado, cómoda para encadenar:
+
+```dart
+final Animation<Offset> sube = _controller.drive(
+  Tween<Offset>(begin: const Offset(0, 1), end: Offset.zero)
+      .chain(CurveTween(curve: Curves.easeOutCubic)),
+);
+```
+
+`a.chain(b)` aplica primero `b` y luego `a`: aquí, primero la curva y después el rango.
+
+Una `CurvedAnimation` se registra como oyente de su padre y tiene su propio `dispose()`. Si la creas en `initState`, libérala en `dispose` junto al controller.
+
+### Interval: escalonar con un solo reloj
+
+Para que tres elementos entren uno tras otro no necesitas tres controllers. Usas uno y le das a cada elemento un tramo del tiempo con `Interval`:
+
+```dart
+// Controller de 900 ms. Cada tramo es una fracción del tiempo total.
+final primero = CurvedAnimation(parent: _controller, curve: const Interval(0.0, 0.5));
+final segundo = CurvedAnimation(parent: _controller, curve: const Interval(0.25, 0.75));
+final tercero = CurvedAnimation(
+  parent: _controller,
+  curve: const Interval(0.5, 1.0, curve: Curves.easeOut),
+);
+```
+
+`Interval(0.25, 0.75)` vale 0 hasta el 25 % del tiempo, recorre de 0 a 1 entre el 25 % y el 75 %, y se queda en 1 hasta el final. Los tramos pueden solaparse (como aquí, que da una entrada fluida) o ir uno detrás de otro. Y el parámetro `curve` de `Interval` aplica una curva dentro de su tramo.
+
+```flutter ejercicio id="m9l5-escalonada" titulo="Entrada escalonada"
+import 'package:flutter/material.dart';
+
+// Las tres filas aparecen a la vez porque las tres usan el controller directo.
+// Haz que entren una tras otra: cada FadeTransition usa una CurvedAnimation
+// con un Interval que ocupa un tercio del tiempo (0 a 1/3, 1/3 a 2/3, 2/3 a 1).
+// Libera las CurvedAnimation y el controller en dispose.
+class EntradaEscalonada extends StatefulWidget {
+  const EntradaEscalonada({super.key});
+
+  @override
+  State<EntradaEscalonada> createState() => _EntradaEscalonadaState();
+}
+
+class _EntradaEscalonadaState extends State<EntradaEscalonada>
+    with SingleTickerProviderStateMixin {
+  static const _titulos = ['Animaciones implícitas', 'AnimationController', 'Hero y CustomPainter'];
+
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
+    _controller.forward();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        for (var i = 0; i < 3; i++)
+          FadeTransition(
+            key: ValueKey('item-$i'),
+            opacity: _controller,
+            child: ListTile(title: Text(_titulos[i])),
+          ),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m9l5-escalonada"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+double opacidad(WidgetTester tester, int i) =>
+    tester.widget<FadeTransition>(find.byKey(ValueKey('item-$i'))).opacity.value;
+
+void main() {
+  testWidgets('a la mitad del tiempo, cada fila va por su tramo', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: EntradaEscalonada())));
+    await tester.pump(const Duration(milliseconds: 450));
+
+    expect(opacidad(tester, 0), 1.0, reason: 'la primera ya terminó su tercio');
+    expect(opacidad(tester, 1), closeTo(0.5, 0.01), reason: 'la segunda va por la mitad de su tercio');
+    expect(opacidad(tester, 2), 0.0, reason: 'la tercera todavía no empieza');
+  });
+
+  testWidgets('al terminar, las tres se ven', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: EntradaEscalonada())));
+    await tester.pumpAndSettle();
+
+    for (var i = 0; i < 3; i++) {
+      expect(opacidad(tester, i), 1.0);
+    }
+  });
+}
+```
+
+```flutter solucion para="m9l5-escalonada"
+import 'package:flutter/material.dart';
+
+class EntradaEscalonada extends StatefulWidget {
+  const EntradaEscalonada({super.key});
+
+  @override
+  State<EntradaEscalonada> createState() => _EntradaEscalonadaState();
+}
+
+class _EntradaEscalonadaState extends State<EntradaEscalonada>
+    with SingleTickerProviderStateMixin {
+  static const _titulos = ['Animaciones implícitas', 'AnimationController', 'Hero y CustomPainter'];
+
+  late final AnimationController _controller;
+  late final List<CurvedAnimation> _tramos;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
+    _tramos = [
+      for (var i = 0; i < 3; i++)
+        CurvedAnimation(parent: _controller, curve: Interval(i / 3, (i + 1) / 3)),
+    ];
+    _controller.forward();
+  }
+
+  @override
+  void dispose() {
+    for (final tramo in _tramos) {
+      tramo.dispose();
+    }
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        for (var i = 0; i < 3; i++)
+          FadeTransition(
+            key: ValueKey('item-$i'),
+            opacity: _tramos[i],
+            child: ListTile(title: Text(_titulos[i])),
+          ),
+      ],
+    );
+  }
+}
+```
+
+En una entrada real combinarías cada `FadeTransition` con un `SlideTransition` que use la misma `CurvedAnimation`: aparece y sube un poco a la vez.
+
+## Pintar la animación: transiciones y AnimatedBuilder
+
+Un controller que cambia no repinta nada por sí solo. Algo tiene que escucharlo y actualizar la pantalla. Tienes dos herramientas.
+
+### Las transiciones
+
+Flutter trae widgets que reciben una `Animation` y la aplican directamente:
+
+| Widget | Recibe | Efecto |
+|---|---|---|
+| `FadeTransition` | `Animation<double>` en `opacity` | Opacidad |
+| `SlideTransition` | `Animation<Offset>` en `position` | Desplazamiento, en fracciones del tamaño del hijo: `Offset(0, 1)` es una altura completa hacia abajo |
+| `ScaleTransition` | `Animation<double>` en `scale` | Escala desde el centro (cambia con `alignment`) |
+| `RotationTransition` | `Animation<double>` en `turns` | Giro en vueltas: `0.5` es media vuelta |
+| `SizeTransition` | `Animation<double>` en `sizeFactor` | Recorta el tamaño en un eje |
+
+Son la opción preferida porque no reconstruyen widgets: escuchan la animación y le dicen al objeto de render que se repinte con el nuevo valor. Tu `build` corre una vez.
+
+### AnimatedBuilder
+
+Cuando no hay una transición para lo que quieres (un `Transform` con perspectiva, un color en un widget de terceros, un número en un `Text`), `AnimatedBuilder` vuelve a llamar a su `builder` en cada fotograma:
+
+```dart
+AnimatedBuilder(
+  animation: _controller,
+  child: const Icon(Icons.school, size: 48), // se construye una sola vez
+  builder: (context, child) {
+    return Transform.rotate(
+      angle: _controller.value * 2 * math.pi,
+      child: child,
+    );
+  },
+)
+```
+
+El parámetro `child` es una optimización que conviene usar siempre: lo que no depende de la animación se construye fuera y el `builder` solo envuelve. Y fíjate en lo que no hay: ningún `setState`. `AnimatedBuilder` reconstruye solo su `builder`, no todo tu `build`.
+
+## Escuchar el estado
+
+Además del valor, la animación tiene un estado: `AnimationStatus.forward`, `reverse`, `completed` (llegó a 1) o `dismissed` (está en 0). Con `addStatusListener` reaccionas a los cambios:
+
+```dart
+_controller.addStatusListener((estado) {
+  if (estado == AnimationStatus.completed) {
+    widget.alTerminar(); // avisa al padre, muestra un mensaje, encadena otra animación
+  }
+});
+```
+
+Así se arman secuencias que `repeat` no cubre, como "avanza, espera, vuelve". Si solo te interesa un final, `await _controller.forward();` también sirve, siempre comprobando `mounted` después del `await` (módulo 4).
+
+### Probar animaciones explícitas
+
+Con el reloj falso de las pruebas, `pump(const Duration(seconds: 1))` adelanta un segundo exacto y puedes leer el valor de un indicador a mitad de camino. Con un controller que se repite, en cambio, `pumpAndSettle` nunca termina, porque siempre queda otro fotograma pedido:
+
+```
+pumpAndSettle timed out
+```
+
+Con animaciones infinitas usa siempre `pump(duración)`.
+
+```flutter ejercicio id="m9l5-barra" titulo="Una barra que avanza en 2 segundos"
+import 'package:flutter/material.dart';
+
+// La barra debe avanzar de 0 a 1 en 2 segundos, de forma lineal, al aparecer.
+// Al terminar, debajo aparece el texto "Listo".
+// 1. Agrega SingleTickerProviderStateMixin y crea un AnimationController.
+// 2. Pinta la barra con un AnimatedBuilder (LinearProgressIndicator no tiene transición).
+// 3. Con addStatusListener, cuando el estado sea completed, muestra "Listo".
+// 4. Libera el controller en dispose.
+class BarraDeCarga extends StatefulWidget {
+  const BarraDeCarga({super.key});
+
+  @override
+  State<BarraDeCarga> createState() => _BarraDeCargaState();
+}
+
+class _BarraDeCargaState extends State<BarraDeCarga> {
+  bool _listo = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const LinearProgressIndicator(key: Key('barra'), value: 0),
+        if (_listo) const Text('Listo'),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m9l5-barra"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget app() => const MaterialApp(home: Scaffold(body: Center(child: BarraDeCarga())));
+
+double? valor(WidgetTester tester) =>
+    tester.widget<LinearProgressIndicator>(find.byKey(const Key('barra'))).value;
+
+void main() {
+  testWidgets('al segundo va por la mitad', (tester) async {
+    await tester.pumpWidget(app());
+    expect(valor(tester), 0);
+
+    await tester.pump(const Duration(seconds: 1));
+    expect(valor(tester), closeTo(0.5, 0.01));
+    expect(find.text('Listo'), findsNothing);
+  });
+
+  testWidgets('al terminar está llena y dice Listo', (tester) async {
+    await tester.pumpWidget(app());
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle(); // la animación es finita: pumpAndSettle sí termina
+
+    expect(valor(tester), 1.0);
+    expect(find.text('Listo'), findsOneWidget);
+  });
+
+  testWidgets('salir a mitad de la carga no deja un ticker activo', (tester) async {
+    await tester.pumpWidget(app());
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpWidget(const SizedBox());
+  });
+}
+```
+
+```flutter solucion para="m9l5-barra"
+import 'package:flutter/material.dart';
+
+class BarraDeCarga extends StatefulWidget {
+  const BarraDeCarga({super.key});
+
+  @override
+  State<BarraDeCarga> createState() => _BarraDeCargaState();
+}
+
+class _BarraDeCargaState extends State<BarraDeCarga> with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+  bool _listo = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(vsync: this, duration: const Duration(seconds: 2))
+      ..addStatusListener((estado) {
+        if (estado == AnimationStatus.completed) {
+          setState(() => _listo = true);
+        }
+      })
+      ..forward();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        AnimatedBuilder(
+          animation: _controller,
+          builder: (context, child) =>
+              LinearProgressIndicator(key: const Key('barra'), value: _controller.value),
+        ),
+        if (_listo) const Text('Listo'),
+      ],
+    );
+  }
+}
+```
+
+El `setState` dentro del oyente de estado es correcto aquí: cambia algo que no depende del valor de cada fotograma (aparece un texto), y ocurre una sola vez.
+
+## Varios controllers en un State
+
+Un indicador que late y gira a la vez, con ritmos distintos, necesita dos controllers. Este último ejercicio junta los dos errores más comunes de la lección: el mixin equivocado y el `dispose` olvidado.
+
+```flutter ejercicio id="m9l5-dispose" titulo="Dos controllers bien liberados"
+import 'package:flutter/material.dart';
+
+// El indicador late (escala) y gira con dos controllers, pero tiene dos errores:
+// 1. Usa SingleTickerProviderStateMixin con dos controllers.
+// 2. No libera los controllers al salir del árbol.
+// Arregla los dos. No cambies las duraciones.
+class IndicadorSincronizando extends StatefulWidget {
+  const IndicadorSincronizando({super.key});
+
+  @override
+  State<IndicadorSincronizando> createState() => _IndicadorSincronizandoState();
+}
+
+class _IndicadorSincronizandoState extends State<IndicadorSincronizando>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _latido;
+  late final AnimationController _giro;
+
+  @override
+  void initState() {
+    super.initState();
+    _latido = AnimationController(vsync: this, duration: const Duration(milliseconds: 500))
+      ..repeat(reverse: true);
+    _giro = AnimationController(vsync: this, duration: const Duration(seconds: 2))..repeat();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ScaleTransition(
+      key: const Key('latido'),
+      scale: Tween<double>(begin: 1, end: 1.2).animate(_latido),
+      child: RotationTransition(
+        key: const Key('giro'),
+        turns: _giro,
+        child: const Icon(Icons.sync, size: 48),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m9l5-dispose"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget app() => const MaterialApp(home: Scaffold(body: Center(child: IndicadorSincronizando())));
+
+void main() {
+  testWidgets('late y gira a la vez', (tester) async {
+    await tester.pumpWidget(app());
+    // repeat() nunca termina: pumpAndSettle no sirve aquí.
+    await tester.pump(const Duration(milliseconds: 250));
+
+    final escala = tester.widget<ScaleTransition>(find.byKey(const Key('latido'))).scale.value;
+    final vueltas = tester.widget<RotationTransition>(find.byKey(const Key('giro'))).turns.value;
+    expect(escala, closeTo(1.1, 0.01));
+    expect(vueltas, closeTo(0.125, 0.01));
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('al salir del árbol libera los dos controllers', (tester) async {
+    await tester.pumpWidget(app());
+    await tester.pump(const Duration(milliseconds: 100));
+    // Si un controller sigue vivo, aparece "was disposed with an active Ticker".
+    await tester.pumpWidget(const SizedBox());
+  });
+}
+```
+
+```flutter solucion para="m9l5-dispose"
+import 'package:flutter/material.dart';
+
+class IndicadorSincronizando extends StatefulWidget {
+  const IndicadorSincronizando({super.key});
+
+  @override
+  State<IndicadorSincronizando> createState() => _IndicadorSincronizandoState();
+}
+
+class _IndicadorSincronizandoState extends State<IndicadorSincronizando>
+    with TickerProviderStateMixin {
+  late final AnimationController _latido;
+  late final AnimationController _giro;
+
+  @override
+  void initState() {
+    super.initState();
+    _latido = AnimationController(vsync: this, duration: const Duration(milliseconds: 500))
+      ..repeat(reverse: true);
+    _giro = AnimationController(vsync: this, duration: const Duration(seconds: 2))..repeat();
+  }
+
+  @override
+  void dispose() {
+    _latido.dispose();
+    _giro.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ScaleTransition(
+      key: const Key('latido'),
+      scale: Tween<double>(begin: 1, end: 1.2).animate(_latido),
+      child: RotationTransition(
+        key: const Key('giro'),
+        turns: _giro,
+        child: const Icon(Icons.sync, size: 48),
+      ),
+    );
+  }
+}
+```
+
+<Nota tipo="dato">
+`Tween(...).animate(_latido)` dentro de `build` crea un objeto nuevo en cada reconstrucción. Con un `Tween` no pasa nada grave (no registra oyentes en el padre hasta que alguien lo escucha, y deja de hacerlo al quitarlo), pero una `CurvedAnimation` creada en `build` sí se registra en el controller cada vez. Créalas en `initState` y guárdalas en campos.
+</Nota>
+
+Con esto ya puedes construir casi cualquier movimiento. En la próxima lección usas el mismo controller para algo que ningún widget trae hecho: un anillo de progreso dibujado con `CustomPainter`, y ves cómo Flutter anima un widget entre dos pantallas con `Hero`.
+
+<Quiz preguntas={[
+  {
+    p: "Un State tiene un controller para la entrada y otro para un pulso. ¿Qué mixin usa?",
+    opciones: ["`SingleTickerProviderStateMixin`, uno por controller", "`TickerProviderStateMixin`", "Ninguno: `vsync` acepta `null`"],
+    correcta: 1,
+    explicacion: "`SingleTickerProviderStateMixin` solo puede crear un ticker y falla con el segundo. `TickerProviderStateMixin` crea los que hagan falta."
+  },
+  {
+    p: "Con un controller de 1 segundo, ¿qué valor tiene `CurvedAnimation(parent: controller, curve: Interval(0.5, 1.0))` a los 250 ms?",
+    opciones: ["0.25", "0.0", "0.5"],
+    correcta: 1,
+    explicacion: "A los 250 ms el controller vale 0.25, que está antes del inicio del intervalo (0.5). Hasta llegar a 0.5, la animación queda en 0."
+  },
+  {
+    p: "Quieres girar un ícono con un controller. ¿Qué opción reconstruye menos?",
+    opciones: ["Un `addListener` con `setState` que reconstruye toda la pantalla", "`RotationTransition(turns: controller, child: ...)`", "Un `AnimatedBuilder` sin `child` que construye el ícono dentro del builder"],
+    correcta: 1,
+    explicacion: "`RotationTransition` actualiza el objeto de render sin reconstruir widgets. `AnimatedBuilder` es la alternativa cuando no hay transición; con `setState` reconstruyes todo en cada fotograma."
+  },
+  {
+    p: "Tu prueba hace `await tester.pumpAndSettle()` sobre una pantalla con un cargador que usa `repeat()`. ¿Qué pasa?",
+    opciones: ["Avanza hasta el final de la primera vuelta y sigue", "Falla con `pumpAndSettle timed out`", "Detiene el `repeat` automáticamente"],
+    correcta: 1,
+    explicacion: "`pumpAndSettle` espera a que no haya fotogramas pendientes y un `repeat` siempre pide otro. Usa `pump(duración)`."
+  },
+  {
+    p: "¿En qué orden van las llamadas en el `dispose` de un State con un controller?",
+    opciones: ["`super.dispose()` y luego `_controller.dispose()`", "`_controller.dispose()` y luego `super.dispose()`", "Da igual, el mixin libera el controller"],
+    correcta: 1,
+    explicacion: "El mixin comprueba en su `dispose` que no queden tickers activos. Si llamas a `super.dispose()` primero, encuentra el ticker vivo y lanza el error."
+  }
+]} />

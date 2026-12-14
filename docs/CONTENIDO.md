@@ -114,11 +114,20 @@ Reglas:
 
 - La prueba importa el código con `import 'package:ejercicio/ejercicio.dart';`. El alumno puede verla con "Ver la prueba que se aplica", así que escríbela legible y con nombres de prueba en español que digan qué se espera ("el botón suma uno").
 - La solución debe pasar todas las pruebas. El código inicial debe compilar y **no** pasarlas (si ya pasa, no hay ejercicio). Si el ejercicio es arreglar un error de compilación, agrega `arranque="falla"`.
-- Solo `package:flutter` y `package:flutter_test`. Sin paquetes de pub, sin red, sin imágenes de red.
+- Paquetes disponibles (instalados sin red desde la caché de pub; la lista está en `EXERCISE_PACKAGES` de `runner/src/flutter.ts`): `flutter`, `flutter_test`, `flutter_localizations`, `go_router`, `intl`, `flutter_bloc`, `bloc`, `bloc_test`, `equatable`, `get_it`, `dio`, `shared_preferences` y `mocktail`. Nada más, sin red real ni imágenes de red. Los paquetes con generación de código (`freezed`, `json_serializable`, `injectable`) y `hydrated_bloc` o `rive` se explican con ejemplos, sin ejercicios ejecutables.
+- La prueba puede usar `test()` en vez de `testWidgets()` cuando revisa lógica sin interfaz (un Cubit, un repositorio, un interceptor de dio). Con `dio`, simula el servidor con un interceptor que responde con `handler.resolve(...)`. Con `shared_preferences`, usa `SharedPreferences.setMockInitialValues({})`.
 - En las pruebas, el texto usa la fuente Ahem: cada letra es un cuadrado del tamaño de la fuente. Sin tema, son 14 px por letra; dentro de `MaterialApp` (Material 3) el estilo agrega `letterSpacing` y una altura de línea de 20 px, así que "Hola" mide 57 × 20 y no 56 × 14. Mejor no depender del tamaño exacto de un texto: mide cajas con tamaño fijo. La pantalla de prueba mide 800 × 600; compruébalo con `tester.getSize`.
 - Busca por `Key` (`find.byKey(const Key('total'))`) cuando el texto no basta, y dile al alumno qué `Key` debe poner.
 - Una animación que nunca termina hace fallar `pumpAndSettle`: usa `pump(duración)`.
 - `print` dentro de la prueba aparece en el panel de salida; úsalo poco.
+
+### Ejercicios en los que el alumno escribe las pruebas
+
+Desde el módulo 10 el alumno escribe pruebas, no solo código. El patrón (lo explica `10-calidad/01-pruebas-unitarias.mdx`):
+
+- El código del alumno define `void pruebasDelAlumno(<lo que se prueba>)`, que recibe por parámetro la función, la fábrica o el widget bajo prueba.
+- La prueba oculta la llama con la versión correcta dentro de `group('con la versión correcta')`, y luego con cada mutante (una versión con un error inyectado) en un `test('tus pruebas detectan: <error>')` que exige que al menos una prueba del alumno falle.
+- Para correr las pruebas del alumno aparte, sin que sus fallos cuenten, se copia la herramienta `correrAparte` de esa lección. Usa API interna de `test_api`: si una versión nueva de Flutter la cambia, estos ejercicios dejan de compilar y `pnpm check:ejercicios` lo avisa.
 
 Para comprobar solo una lección: `pnpm check:ejercicios flutter/04-widgets-layout/01`. Cada prueba tarda unos 4 segundos; la primera vez, unos 15 mientras se crea el proyecto.
 

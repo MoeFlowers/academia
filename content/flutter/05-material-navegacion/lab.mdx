@@ -1,0 +1,207 @@
+---
+titulo: La academia en Flutter, con navegación y ajustes
+resumen: Continúas labs/ruta_flutter del módulo 4. La app pasa a tener go_router con cuatro pestañas que conservan su estado, rutas que funcionan como enlace directo, tema claro y oscuro elegible, un formulario de perfil con validación y textos en español e inglés. Todo comprobado con pruebas de widgets.
+comando: 'cd labs/ruta_flutter; flutter pub add go_router intl "flutter_localizations@{sdk: flutter}"'
+criterios:
+  - "La navegación es un `GoRouter` con un `StatefulShellRoute.indexedStack` de cuatro ramas: Inicio (`/inicio`), Ruta (`/ruta`), Repaso (`/repaso`) y Ajustes (`/ajustes`). La app arranca en `/inicio` y el `GoRouter` se crea una sola vez, en el `initState` del widget raíz."
+  - "Con menos de 720 px de ancho el shell muestra una `NavigationBar` abajo; con 720 px o más, un `NavigationRail` a la izquierda. Los dos cambian de pestaña con `navigationShell.goBranch` y no hay desbordes a 390 ni a 1440 px."
+  - "El detalle de un módulo es la ruta `/ruta/modulo/:numero`, dentro de la rama Ruta. Lee el número con `int.tryParse` y muestra \"Módulo no encontrado\" si no es un número o no existe. Abrir la app directamente en `/ruta/modulo/3` muestra el módulo 3 sin pasar por la lista."
+  - "Cambiar de pestaña conserva el estado: si abres el módulo 3, escribes una nota, vas a Ajustes y vuelves a Ruta, sigues en el módulo 3 con la nota escrita."
+  - "El tema usa `ColorScheme.fromSeed` con el mismo color semilla para `theme` y `darkTheme`. Ajustes tiene un `SegmentedButton<ThemeMode>` con Sistema, Claro y Oscuro, y elegir Oscuro cambia el `themeMode` del `MaterialApp` al momento. El estado vive en el `State` del widget raíz, sin paquetes de estado."
+  - "Ajustes abre un formulario de perfil en `/ajustes/perfil` con nombre (mínimo 2 letras), correo (con forma de correo) y meta semanal (entero de 1 a 20). Los errores aparecen al pulsar Guardar y se van al corregir cada campo; los campos pasan de uno a otro con `TextInputAction.next`; controllers y `FocusNode` se liberan en `dispose`. Al guardar, vuelve a Ajustes, que muestra el nombre guardado."
+  - "Los textos de la interfaz salen de `lib/l10n/app_es.arb` (plantilla) y `app_en.arb` generados con `flutter gen-l10n`, con `preferred-supported-locales: [es]`. Ajustes tiene un selector Español / English que cambia el idioma de toda la app, incluidas las etiquetas de las pestañas."
+  - "Inicio muestra la fecha de hoy con `DateFormat.yMMMMEEEEd` en el locale de la app (\"viernes, 5 de marzo de 2027\" o \"Friday, March 5, 2027\") y el total de lecciones completadas con un plural del ARB (\"1 lección completada\", \"26 lecciones completadas\")."
+  - "`flutter test` pasa con al menos 8 pruebas de widgets: barra a 390 px, riel a 1440 px, enlace directo a `/ruta/modulo/3`, \"Módulo no encontrado\" con `/ruta/modulo/99`, la nota que sobrevive al cambio de pestaña, el tema oscuro, los errores y el guardado del perfil, y el cambio a inglés con la fecha formateada."
+---
+
+En el módulo 4 hiciste la primera pantalla de la academia: la ruta con los 13 módulos, un diseño que cambia según el ancho y un detalle con notas. Ahora la conviertes en una app con secciones. Practicas todo el módulo: componentes de Material 3, temas claro y oscuro, go_router con un shell de pestañas, rutas que funcionan como enlace directo, formularios con validación e internacionalización. Todavía sin estado global: el tema, el idioma y el perfil viven en el `State` del widget raíz. En el módulo 6 los moverás a Cubits y verás qué cambia.
+
+## Punto de partida
+
+```bash
+cd labs/ruta_flutter
+flutter pub add go_router intl "flutter_localizations@{sdk: flutter}"
+```
+
+Sin conexión, añade `--offline`: funciona si esos paquetes ya están en la caché de pub (los del campus lo están). Luego crea el `l10n.yaml` en la raíz y agrega `generate: true` en la sección `flutter:` del `pubspec.yaml` (lección 6).
+
+Una organización posible, que reutiliza lo que ya tienes:
+
+```
+lib/
+  main.dart            AcademiaApp: el State raíz con el router, el tema y el idioma
+  router.dart          crearRouter(...)
+  marco.dart           el shell: NavigationBar o NavigationRail según el ancho
+  datos.dart           Modulo y la lista (del módulo 4)
+  pantallas/
+    inicio.dart
+    ruta.dart          la lista del módulo 4
+    detalle.dart       DetalleModulo con sus notas (del módulo 4)
+    repaso.dart        por ahora, un texto
+    ajustes.dart
+    perfil.dart        el formulario
+  l10n/
+    app_es.arb
+    app_en.arb
+test/
+  app_test.dart
+```
+
+## Pasos sugeridos
+
+### 1. El widget raíz y el estado de los ajustes
+
+`AcademiaApp` pasa a ser un `StatefulWidget`. Su `State` crea el `GoRouter` una vez y guarda tres valores que cambian: el modo de tema, el idioma y el perfil. Un `ValueNotifier` por valor es una forma simple de compartirlos sin estado global: los crea el State raíz, los recibe quien los necesita por constructor y se liberan en `dispose`.
+
+```dart
+class AcademiaApp extends StatefulWidget {
+  const AcademiaApp({super.key, this.inicial = '/inicio', this.hoy});
+
+  final String inicial; // las pruebas arrancan en cualquier ruta
+  final DateTime? hoy;  // las pruebas fijan la fecha
+
+  @override
+  State<AcademiaApp> createState() => _AcademiaAppState();
+}
+
+class _AcademiaAppState extends State<AcademiaApp> {
+  final _modo = ValueNotifier(ThemeMode.system);
+  final _idioma = ValueNotifier<Locale?>(null); // null: el del dispositivo
+  late final GoRouter _router;
+
+  @override
+  void initState() {
+    super.initState();
+    _router = crearRouter(inicial: widget.inicial, modo: _modo, idioma: _idioma /* ... */);
+  }
+
+  @override
+  void dispose() {
+    _router.dispose();
+    _modo.dispose();
+    _idioma.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: Listenable.merge([_modo, _idioma]),
+      builder: (context, _) => MaterialApp.router(
+        routerConfig: _router,
+        themeMode: _modo.value,
+        locale: _idioma.value,
+        // theme, darkTheme, localizationsDelegates, supportedLocales...
+      ),
+    );
+  }
+}
+```
+
+`ListenableBuilder` reconstruye el `MaterialApp` cuando cambia el tema o el idioma. El router no se vuelve a crear: es un campo del State.
+
+### 2. El router y el shell
+
+En `crearRouter`, un `StatefulShellRoute.indexedStack` con cuatro `StatefulShellBranch`. El detalle del módulo es una ruta hija de `/ruta` (`modulo/:numero`) y el perfil, una hija de `/ajustes` (`perfil`). Así los dos quedan dentro de su rama: la barra sigue visible y la rama recuerda dónde estabas.
+
+El builder del shell recibe el `StatefulNavigationShell`. Pásalo a un widget `Marco` que decida con un `LayoutBuilder` (módulo 4) entre `NavigationBar` y `NavigationRail`. Los dos usan `navigationShell.currentIndex` y la misma función para cambiar de pestaña:
+
+```dart
+void _ir(int indice) => navigationShell.goBranch(
+  indice,
+  initialLocation: indice == navigationShell.currentIndex,
+);
+```
+
+En el diseño ancho, el riel y el contenido van en un `Row`, con el `navigationShell` dentro de un `Expanded`.
+
+En la lista de módulos, cambia el `Navigator.push` del módulo 4 por `context.go('/ruta/modulo/${modulo.numero}')`. Con `go` la URL refleja el módulo abierto y el enlace se puede compartir; con `push` la barra del navegador se quedaría en `/ruta`. Si en el diseño ancho conservas el panel lateral del módulo 4, puede seguir funcionando sin navegar.
+
+### 3. El tema
+
+```dart
+const semilla = Colors.teal; // el color que quieras
+
+theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: semilla)),
+darkTheme: ThemeData(
+  colorScheme: ColorScheme.fromSeed(seedColor: semilla, brightness: Brightness.dark),
+),
+```
+
+En Ajustes, un `SegmentedButton<ThemeMode>` con tres `ButtonSegment` (Sistema, Claro y Oscuro). Su `selected` es `{modo.value}` y su `onSelectionChanged` asigna `modo.value = seleccion.first`. Envuélvelo en un `ValueListenableBuilder` para que la selección se vea al momento.
+
+Revisa las pantallas en los dos modos: un color escrito a mano (`Colors.white`, `Colors.black87`) que se veía bien en claro suele romper el oscuro. Usa los roles del `ColorScheme` (`surface`, `onSurface`, `primaryContainer`...).
+
+### 4. El formulario de perfil
+
+`EditarPerfil` es un `StatefulWidget` con su `GlobalKey<FormState>`, un `TextEditingController` por campo y los `FocusNode` que necesites, todos liberados en `dispose`. Rellena los controllers con el perfil actual, si existe. Aplica lo de la lección 5: `autovalidateMode` que pasa a `onUserInteraction` tras el primer intento, `TextInputAction.next` en los dos primeros campos y `done` con `onFieldSubmitted` en el último, `keyboardType` adecuado en el correo y la meta.
+
+Al guardar: valida, actualiza el `ValueNotifier` del perfil, muestra un `SnackBar` ("Perfil guardado") y vuelve con `context.go('/ajustes')`. Ajustes muestra el nombre con un `ValueListenableBuilder`.
+
+### 5. Español e inglés
+
+Dos ARB en `lib/l10n/` con las mismas claves: las etiquetas de las pestañas, los textos de Ajustes y del perfil, y un plural para las lecciones completadas:
+
+```json
+"completadas": "{n, plural, =0{Ninguna lección completada} =1{1 lección completada} other{{n} lecciones completadas}}",
+"@completadas": {
+  "placeholders": {
+    "n": { "type": "int" }
+  }
+}
+```
+
+En el `MaterialApp`, `AppLocalizations.localizationsDelegates` y `AppLocalizations.supportedLocales`. El selector de idioma en Ajustes puede ser otro `SegmentedButton` cuyo `selected` sea `{Localizations.localeOf(context).languageCode}` y que asigne `idioma.value = Locale(codigo)`.
+
+Para la fecha de Inicio, `DateFormat.yMMMMEEEEd(Localizations.localeOf(context).toString())`. No necesitas `initializeDateFormatting`: `GlobalMaterialLocalizations`, incluido en los delegados generados, carga los datos de fechas.
+
+### 6. Pruebas
+
+En `test/app_test.dart`. Reutiliza `ponerAncho` del módulo 4 y añade un ayudante para el idioma: el dispositivo de prueba está en `en_US`, así que sin él la app arranca en inglés.
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ruta_flutter/main.dart';
+
+void ponerAncho(WidgetTester tester, double ancho) {
+  tester.view.physicalSize = Size(ancho, 900);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+}
+
+void enEspanol(WidgetTester tester) {
+  tester.platformDispatcher.localesTestValue = const [Locale('es')];
+  addTearDown(tester.platformDispatcher.clearLocalesTestValue);
+}
+
+void main() {
+  testWidgets('un enlace a un módulo que no existe', (tester) async {
+    enEspanol(tester);
+    await tester.pumpWidget(const AcademiaApp(inicial: '/ruta/modulo/99'));
+    await tester.pumpAndSettle();
+    expect(find.text('Módulo no encontrado'), findsOneWidget);
+  });
+
+  testWidgets('elegir Oscuro cambia el tema', (tester) async {
+    enEspanol(tester);
+    await tester.pumpWidget(const AcademiaApp(inicial: '/ajustes'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Oscuro'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode, ThemeMode.dark);
+  });
+}
+```
+
+Para la nota que sobrevive: a 390 px, arranca en `/ruta`, toca un módulo, escribe con `enterText`, toca la pestaña Ajustes, luego Ruta, y comprueba que el texto sigue ahí. Para el inglés: toca "English" en Ajustes, comprueba que la pestaña dice "Settings", ve a Inicio y busca la fecha que corresponde a `AcademiaApp(hoy: DateTime(2027, 3, 5))`.
+
+## Pistas
+
+- Cada pantalla de una rama necesita su propio `Scaffold` (o un `Material`). Un `ListTile` en una pantalla sin él falla en las pruebas con "ListTile background color or ink splashes may be invisible".
+- Si una prueba no encuentra "Ajustes" pero ves la app en inglés, te falta `enEspanol(tester)`: el dispositivo de prueba está en `en_US`, y `en` es uno de tus idiomas.
+- Si `AppLocalizations` no existe, falta `generate: true` en el `pubspec.yaml` o ejecutar `flutter gen-l10n`. Importa el archivo generado desde `lib/l10n/`, no desde `package:flutter_gen`.
+- `find.text('Ruta')` puede encontrar dos widgets en el diseño ancho si el título de la pantalla también dice "Ruta". Busca la pestaña dentro de la barra: `find.descendant(of: find.byType(NavigationBar), matching: find.text('Ruta'))`.
+- Si el tema cambia pero el `SegmentedButton` no marca la opción nueva, le falta escuchar al `ValueNotifier` (con `ValueListenableBuilder`).
+- El `SnackBar` sobrevive al `context.go('/ajustes')` porque el `ScaffoldMessenger` lo pone el `MaterialApp`, por encima de todas las rutas.

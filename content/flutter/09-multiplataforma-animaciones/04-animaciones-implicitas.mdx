@@ -1,0 +1,644 @@
+---
+titulo: Animaciones implícitas
+resumen: Los widgets Animated* animan solos cuando cambias un valor y llamas a setState. AnimatedContainer, AnimatedSwitcher con key, TweenAnimationBuilder, duraciones y curvas de Material 3, y cómo respetar la opción de quitar animaciones del sistema.
+minutos: 30
+tarjetas:
+  - id: m9-implicita-que-es
+    frente: "¿Qué hace un widget implícito como `AnimatedContainer` cuando cambias su `height` con `setState`?"
+    reverso: "Anima solo desde el valor que se ve en pantalla hasta el nuevo, con su `duration` y su `curve`. Si el valor cambia a mitad de camino, parte desde donde va, sin saltos. Tú no creas ni liberas ningún controller."
+  - id: m9-switcher-key
+    frente: "¿Por qué `AnimatedSwitcher` no anima al pasar de `Text('1')` a `Text('2')`?"
+    reverso: "Porque compara los hijos como Flutter compara widgets: mismo tipo y misma key (ninguna) significa \"el mismo hijo actualizado\". Con `Text('$n', key: ValueKey(n))` cada valor es un hijo distinto y hace la transición."
+  - id: m9-null-no-anima
+    frente: "¿Por qué falla un `AnimatedContainer` que pasa de `height: null` a `height: 200`?"
+    reverso: "No se puede interpolar entre \"sin restricción\" y un número: lanza `Cannot interpolate between finite constraints and unbounded constraints`. Usa números en los dos estados o `AnimatedSize` si el alto depende del contenido."
+  - id: m9-disable-animations
+    frente: "¿Cómo respetas la opción del sistema de quitar animaciones?"
+    reverso: "Lee `MediaQuery.disableAnimationsOf(context)` en `build` y, si es `true`, usa `Duration.zero`: el widget llega al valor final en el mismo fotograma."
+  - id: m9-inttween
+    frente: "¿Qué `Tween` usas para animar un entero y por qué no `Tween<int>`?"
+    reverso: "`IntTween` (redondea) o `StepTween` (trunca). `Tween<int>` multiplica por un `double` y falla con `Cannot lerp between \"0\" and \"40\"`."
+---
+
+Hasta aquí tus pantallas cambian de golpe: tocas un botón, `setState`, y el siguiente fotograma ya muestra el estado nuevo. Funciona, pero el ojo pierde el hilo: un panel que aparece de golpe obliga a buscar qué cambió. Una animación corta conecta el antes con el después. En Flutter la forma más simple de animar es no hacer casi nada: cambias un valor como siempre y un widget `Animated*` se encarga de la transición. Esta lección cubre esos widgets implícitos, las duraciones y curvas que propone Material 3 y cómo apagarlo todo cuando el usuario lo pide. En la siguiente pasas a las animaciones explícitas, con `AnimationController`, para lo que estos widgets no alcanzan.
+
+## Implícito: tú cambias el valor, el widget anima
+
+Compara un `Container` con un `AnimatedContainer`:
+
+```dart
+// Salta de 60 a 200 en un fotograma.
+Container(height: _abierto ? 200 : 60, color: Colors.amber)
+
+// Va de 60 a 200 en 300 ms.
+AnimatedContainer(
+  duration: const Duration(milliseconds: 300),
+  curve: Curves.easeOutCubic,
+  height: _abierto ? 200 : 60,
+  color: Colors.amber,
+)
+```
+
+La diferencia es una palabra y un `duration`. Por dentro, `AnimatedContainer` es un StatefulWidget con su propio `AnimationController` (lo verás en la próxima lección). Cuando el padre lo reconstruye con un `height` distinto, su `didUpdateWidget` (módulo 4) detecta el cambio y anima desde el valor **actual** hasta el nuevo. Si el usuario vuelve a tocar a mitad de camino, la animación parte desde donde va, sin saltar al principio. Y como el controller es suyo, también lo libera él: no hay `dispose` que olvidar.
+
+Por eso se llaman implícitas: no dices "anima de 60 a 200", dices "ahora el alto es 200" y el widget deduce el resto. Encajan con todo lo que ya sabes. El valor puede venir de un `setState`, de un `BlocBuilder` o de `MediaQuery`; al widget le da igual quién lo reconstruyó.
+
+### La familia Animated*
+
+Casi cada widget de layout tiene su versión animada. Todos reciben `duration`, opcionalmente `curve` y un `onEnd` que se llama al terminar.
+
+| Widget | Anima | Uso típico |
+|---|---|---|
+| `AnimatedContainer` | tamaño, color, bordes, padding, decoración | Paneles, tarjetas que se seleccionan |
+| `AnimatedOpacity` | `opacity` | Mostrar y ocultar sin cambiar el layout |
+| `AnimatedAlign` | `alignment` | Una perilla, un indicador que se desliza |
+| `AnimatedPadding` | `padding` | Dar aire a un elemento seleccionado |
+| `AnimatedDefaultTextStyle` | el estilo de texto que heredan sus hijos | Un título que crece al enfocarse |
+| `AnimatedSlide`, `AnimatedScale`, `AnimatedRotation` | desplazamiento, escala, giro | Pequeños gestos de respuesta |
+| `AnimatedSize` | su tamaño cuando cambia el del hijo | Contenido de alto variable |
+
+```dart
+AnimatedOpacity(
+  opacity: _visible ? 1 : 0,
+  duration: const Duration(milliseconds: 200),
+  child: const Text('Guardado'),
+)
+
+AnimatedPadding(
+  padding: EdgeInsets.all(_seleccionada ? 16 : 8),
+  duration: const Duration(milliseconds: 200),
+  child: const Card(child: Text('Módulo 9')),
+)
+
+AnimatedDefaultTextStyle(
+  style: _enfocado
+      ? Theme.of(context).textTheme.headlineSmall!
+      : Theme.of(context).textTheme.titleMedium!,
+  duration: const Duration(milliseconds: 200),
+  child: const Text('Animaciones'),
+)
+```
+
+Un detalle de `AnimatedOpacity`: con opacidad 0 el hijo sigue ocupando su lugar y sigue recibiendo toques. Si debe desaparecer del todo, combina con `IgnorePointer` o, al terminar, quítalo con `onEnd` o con un `AnimatedSwitcher`.
+
+### Un error real: animar desde null
+
+```dart
+AnimatedContainer(
+  duration: const Duration(milliseconds: 300),
+  width: 50,
+  height: _abierto ? 200 : null, // null: "el alto que pida el hijo"
+)
+```
+
+Al abrir, falla con:
+
+```
+Cannot interpolate between finite constraints and unbounded constraints.
+```
+
+`AnimatedContainer` interpola restricciones (módulo 4), y entre "hasta el infinito" y "exactamente 200" no hay punto medio. Dos salidas: usa un número en los dos estados (60 y 200, como en el ejercicio), o, si el alto depende del contenido, envuelve el contenido en `AnimatedSize`, que mide al hijo y anima entre sus tamaños reales.
+
+## Duración y curva
+
+La `duration` dice cuánto tarda; la `curve` dice cómo se reparte el recorrido en ese tiempo. Con `Curves.linear` la mitad del tiempo es la mitad del camino. Con `Curves.easeOutCubic` arranca rápido y frena al final: a la mitad del tiempo ya recorrió el 87,5 %. Es la sensación de un objeto que llega y se asienta, y por eso es una buena curva por defecto para lo que entra en pantalla.
+
+Material 3 trae constantes para no inventar números:
+
+```dart
+// Duraciones de Material 3: short1 (50 ms) ... medium2 (300 ms) ... long4 (600 ms).
+const duracion = Durations.medium2;
+
+// Curvas de Material 3.
+const entra = Easing.emphasizedDecelerate; // lo que aparece: frena al llegar
+const sale = Easing.emphasizedAccelerate;  // lo que se va: acelera al salir
+const estandar = Easing.standard;          // cambios pequeños dentro de la pantalla
+const enfatizada = Curves.easeInOutCubicEmphasized; // la "emphasized" completa
+```
+
+Como guía práctica: 150 a 300 ms para cambios dentro de un componente (un interruptor, un panel), 300 a 500 ms para transiciones que cruzan la pantalla. Más largo que eso y la app se siente lenta; el usuario espera a la animación en lugar de seguir.
+
+<Nota tipo="clave">
+En las pruebas el reloj es falso y la animación avanza solo cuando tú la empujas. Después de tocar, el primer `await tester.pump()` construye el fotograma donde la animación arranca; `await tester.pump(const Duration(milliseconds: 150))` la adelanta 150 ms y puedes medir un valor intermedio con `tester.getSize`. `pumpAndSettle()` bombea fotogramas hasta que no queda nada animándose.
+</Nota>
+
+```flutter ejercicio id="m9l4-panel" titulo="Un panel que se expande"
+import 'package:flutter/material.dart';
+
+// Al tocar "Detalles", el cuerpo pasa de 60 a 200 px de alto, pero de golpe.
+// Cambia el Container por un AnimatedContainer de 300 ms con la curva
+// Curves.easeOutCubic. Conserva la Key('cuerpo'): la prueba mide esa caja.
+class PanelExpandible extends StatefulWidget {
+  const PanelExpandible({super.key});
+
+  @override
+  State<PanelExpandible> createState() => _PanelExpandibleState();
+}
+
+class _PanelExpandibleState extends State<PanelExpandible> {
+  bool _abierto = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        ListTile(
+          title: const Text('Detalles'),
+          trailing: Icon(_abierto ? Icons.expand_less : Icons.expand_more),
+          onTap: () => setState(() => _abierto = !_abierto),
+        ),
+        Container(
+          key: const Key('cuerpo'),
+          height: _abierto ? 200 : 60,
+          color: Theme.of(context).colorScheme.surfaceContainerHighest,
+          child: const Text('El módulo 9 tiene seis lecciones y un laboratorio.'),
+        ),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m9l4-panel"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget app() => const MaterialApp(home: Scaffold(body: PanelExpandible()));
+
+double alto(WidgetTester tester) => tester.getSize(find.byKey(const Key('cuerpo'))).height;
+
+void main() {
+  testWidgets('empieza cerrado, con 60 px', (tester) async {
+    await tester.pumpWidget(app());
+    expect(alto(tester), 60);
+  });
+
+  testWidgets('a mitad de camino tiene un alto intermedio', (tester) async {
+    await tester.pumpWidget(app());
+    await tester.tap(find.text('Detalles'));
+    await tester.pump(); // el fotograma donde arranca la animación
+    await tester.pump(const Duration(milliseconds: 150));
+
+    final medio = alto(tester);
+    expect(medio, greaterThan(60));
+    expect(medio, lessThan(200), reason: 'el panel saltó al final: no hay animación');
+    expect(medio, greaterThan(170),
+        reason: 'con Curves.easeOutCubic, a la mitad del tiempo ya recorrió casi el 90 %');
+  });
+
+  testWidgets('al terminar mide 200 y al cerrar vuelve a 60', (tester) async {
+    await tester.pumpWidget(app());
+    await tester.tap(find.text('Detalles'));
+    await tester.pumpAndSettle();
+    expect(alto(tester), 200);
+
+    await tester.tap(find.text('Detalles'));
+    await tester.pumpAndSettle();
+    expect(alto(tester), 60);
+  });
+}
+```
+
+```flutter solucion para="m9l4-panel"
+import 'package:flutter/material.dart';
+
+class PanelExpandible extends StatefulWidget {
+  const PanelExpandible({super.key});
+
+  @override
+  State<PanelExpandible> createState() => _PanelExpandibleState();
+}
+
+class _PanelExpandibleState extends State<PanelExpandible> {
+  bool _abierto = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        ListTile(
+          title: const Text('Detalles'),
+          trailing: Icon(_abierto ? Icons.expand_less : Icons.expand_more),
+          onTap: () => setState(() => _abierto = !_abierto),
+        ),
+        AnimatedContainer(
+          key: const Key('cuerpo'),
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOutCubic,
+          height: _abierto ? 200 : 60,
+          color: Theme.of(context).colorScheme.surfaceContainerHighest,
+          child: const Text('El módulo 9 tiene seis lecciones y un laboratorio.'),
+        ),
+      ],
+    );
+  }
+}
+```
+
+## Cambiar un widget por otro: AnimatedSwitcher y AnimatedCrossFade
+
+Los widgets de la tabla animan una propiedad. A veces lo que cambia es el widget entero: un número por otro, un ícono de "play" por uno de "pausa", un indicador de carga por el contenido. Para eso está `AnimatedSwitcher`: cuando su `child` cambia, hace salir al viejo y entrar al nuevo, por defecto con un fundido.
+
+```dart
+AnimatedSwitcher(
+  duration: const Duration(milliseconds: 300),
+  transitionBuilder: (child, animation) =>
+      ScaleTransition(scale: animation, child: child),
+  child: Text('$_cantidad', key: ValueKey(_cantidad)),
+)
+```
+
+La `key` no es decoración. Para decidir si el hijo "cambió", `AnimatedSwitcher` usa la misma regla que Flutter usa para reutilizar elementos (lección de Keys del módulo 4): mismo tipo y misma key es el mismo widget. `Text('1')` y `Text('2')` son del mismo tipo y no tienen key, así que para el switcher son el mismo hijo con otro texto: lo actualiza en su sitio y no anima nada. Con `ValueKey(_cantidad)`, cada número es un hijo distinto. Durante la transición conviven los dos: el viejo saliendo y el nuevo entrando.
+
+Si los dos estados son fijos y conocidos, `AnimatedCrossFade` es más directo: recibe los dos hijos y cuál mostrar, y además anima el cambio de tamaño entre ellos.
+
+```dart
+AnimatedCrossFade(
+  duration: const Duration(milliseconds: 250),
+  crossFadeState: _cargando ? CrossFadeState.showFirst : CrossFadeState.showSecond,
+  firstChild: const CircularProgressIndicator(),
+  secondChild: const Text('26 de 73 lecciones'),
+)
+```
+
+```flutter ejercicio id="m9l4-contador" titulo="Un contador que cambia con transición"
+import 'package:flutter/material.dart';
+
+// El número está dentro de un AnimatedSwitcher, pero al pulsar "Sumar"
+// cambia sin transición. Haz que el switcher detecte el cambio.
+class ContadorAnimado extends StatefulWidget {
+  const ContadorAnimado({super.key});
+
+  @override
+  State<ContadorAnimado> createState() => _ContadorAnimadoState();
+}
+
+class _ContadorAnimadoState extends State<ContadorAnimado> {
+  int _cantidad = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 300),
+            child: Text(
+              '$_cantidad',
+              style: Theme.of(context).textTheme.displaySmall,
+            ),
+          ),
+          FilledButton(
+            onPressed: () => setState(() => _cantidad++),
+            child: const Text('Sumar'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m9l4-contador"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('durante la transición conviven el número viejo y el nuevo', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: ContadorAnimado())));
+    await tester.tap(find.text('Sumar'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+
+    expect(find.text('0'), findsOneWidget,
+        reason: 'el 0 desapareció de golpe: el AnimatedSwitcher no vio un hijo nuevo');
+    expect(find.text('1'), findsOneWidget);
+  });
+
+  testWidgets('al terminar solo queda el número nuevo', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: ContadorAnimado())));
+    await tester.tap(find.text('Sumar'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('0'), findsNothing);
+    expect(find.text('1'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m9l4-contador"
+import 'package:flutter/material.dart';
+
+class ContadorAnimado extends StatefulWidget {
+  const ContadorAnimado({super.key});
+
+  @override
+  State<ContadorAnimado> createState() => _ContadorAnimadoState();
+}
+
+class _ContadorAnimadoState extends State<ContadorAnimado> {
+  int _cantidad = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AnimatedSwitcher(
+            duration: const Duration(milliseconds: 300),
+            child: Text(
+              '$_cantidad',
+              key: ValueKey(_cantidad),
+              style: Theme.of(context).textTheme.displaySmall,
+            ),
+          ),
+          FilledButton(
+            onPressed: () => setState(() => _cantidad++),
+            child: const Text('Sumar'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+```
+
+## TweenAnimationBuilder: animar cualquier valor
+
+¿Y si lo que quieres animar no tiene widget `Animated*`? Un número que cuenta hacia arriba, el progreso de un anillo que dibujas tú (lección 6), un color que pasas a un widget de terceros. `TweenAnimationBuilder` anima un valor cualquiera y te lo entrega en un `builder`:
+
+```dart
+TweenAnimationBuilder<double>(
+  tween: Tween(begin: 0, end: progreso),
+  duration: const Duration(milliseconds: 600),
+  curve: Curves.easeOutCubic,
+  builder: (context, valor, child) => LinearProgressIndicator(value: valor),
+)
+```
+
+Un `Tween` describe un recorrido entre dos valores: `begin` y `end`. El widget usa `begin` solo la primera vez (al aparecer anima de `begin` a `end`). Después, cada vez que `end` cambia, anima desde el valor que se está mostrando hasta el nuevo `end`, igual que `AnimatedContainer`.
+
+Para enteros no sirve `Tween<int>`: multiplica la distancia por un `double` y el resultado ya no es `int`. Falla con un mensaje que, por suerte, dice qué hacer:
+
+```
+Cannot lerp between "0" and "40".
+The type int returned a double after multiplication with a double value.
+...
+To lerp int values, consider IntTween or StepTween instead.
+```
+
+`IntTween` redondea al entero más cercano y `StepTween` trunca. Hay tweens específicos para otros tipos: `ColorTween`, `AlignmentTween`, `BorderRadiusTween`, `RectTween`.
+
+```flutter ejercicio id="m9l4-marcador" titulo="Un marcador que cuenta"
+import 'package:flutter/material.dart';
+
+// Marcador muestra "Puntos: N". Cuando el padre le pasa otro valor,
+// el número debe contar desde el valor actual hasta el nuevo en 400 ms,
+// de forma lineal. Usa TweenAnimationBuilder con un IntTween.
+class Marcador extends StatelessWidget {
+  const Marcador({super.key, required this.puntos});
+
+  final int puntos;
+
+  @override
+  Widget build(BuildContext context) {
+    return Text('Puntos: $puntos');
+  }
+}
+```
+
+```dart prueba para="m9l4-marcador"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+// Sin const: cada pumpWidget entrega un Marcador nuevo, como un padre que se reconstruye.
+Widget app(int puntos) => MaterialApp(home: Scaffold(body: Marcador(puntos: puntos)));
+
+void main() {
+  testWidgets('al terminar muestra el valor recibido', (tester) async {
+    await tester.pumpWidget(app(40));
+    await tester.pumpAndSettle();
+    expect(find.text('Puntos: 40'), findsOneWidget);
+  });
+
+  testWidgets('cuenta desde el valor actual hasta el nuevo', (tester) async {
+    await tester.pumpWidget(app(40));
+    await tester.pumpAndSettle();
+
+    await tester.pumpWidget(app(100));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('Puntos: 70'), findsOneWidget,
+        reason: 'a la mitad de 400 ms, entre 40 y 100, debería mostrar 70');
+
+    await tester.pumpAndSettle();
+    expect(find.text('Puntos: 100'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m9l4-marcador"
+import 'package:flutter/material.dart';
+
+class Marcador extends StatelessWidget {
+  const Marcador({super.key, required this.puntos});
+
+  final int puntos;
+
+  @override
+  Widget build(BuildContext context) {
+    return TweenAnimationBuilder<int>(
+      tween: IntTween(begin: 0, end: puntos),
+      duration: const Duration(milliseconds: 400),
+      builder: (context, valor, child) => Text('Puntos: $valor'),
+    );
+  }
+}
+```
+
+Fíjate en que `Marcador` sigue siendo un StatelessWidget. El estado de la animación vive dentro de `TweenAnimationBuilder`, igual que dentro de `AnimatedContainer`.
+
+## Respetar "quitar animaciones"
+
+Android tiene "Quitar animaciones" en las opciones de accesibilidad e iOS tiene "Reducir movimiento". Hay personas a las que el movimiento en pantalla les provoca mareo o les distrae, y otras que simplemente quieren la app más rápida. Flutter expone esa preferencia en `MediaQuery`:
+
+```dart
+final sinAnimaciones = MediaQuery.disableAnimationsOf(context);
+final duracion = sinAnimaciones ? Duration.zero : Durations.medium2;
+```
+
+Con `Duration.zero`, un widget implícito llega al valor final en el mismo fotograma: el cambio de estado sigue ocurriendo, solo que sin transición. Igual que con `MediaQuery.sizeOf` (módulo 4), usar la variante `...Of` hace que tu widget se reconstruya solo cuando cambia esa preferencia y no con cada cambio de la `MediaQuery`.
+
+Flutter ya hace una parte por su cuenta: con la opción encendida, `AnimationController` (el motor de todos los `Animated*`) acorta cada animación al 5 % de su duración, así que una de 300 ms dura 15 ms, casi un fotograma. Pero no es cero, la decisión queda escondida y una animación que se repite con `repeat` (próxima lección) no se acorta. Elegir tú la duración deja la intención escrita y comprobable. Un buen patrón es centralizarlo en una función o una extensión de `BuildContext` para no repetir el ternario en cada widget.
+
+<Nota tipo="cuidado">
+Quitar el movimiento no es quitar la información. Si una animación comunica algo (un elemento que se movió a otra lista, un error que aparece), con las animaciones apagadas el estado final tiene que comunicarlo igual: el elemento en su nuevo lugar, el mensaje de error visible. Prueba tu app con la opción encendida.
+</Nota>
+
+En las pruebas no hace falta tocar el sistema: `tester.platformDispatcher.accessibilityFeaturesTestValue` simula las opciones de accesibilidad y `MaterialApp` las pasa a su `MediaQuery`.
+
+```flutter ejercicio id="m9l4-movimiento" titulo="Un interruptor que respeta quitar animaciones"
+import 'package:flutter/material.dart';
+
+// Un interruptor hecho a mano (en una app usarías Switch; aquí sirve para
+// practicar AnimatedAlign). La perilla se desliza en 250 ms.
+// Si el sistema pide quitar animaciones, debe saltar al final sin transición:
+// usa MediaQuery.disableAnimationsOf(context) para elegir la duración.
+class Interruptor extends StatefulWidget {
+  const Interruptor({super.key});
+
+  @override
+  State<Interruptor> createState() => _InterruptorState();
+}
+
+class _InterruptorState extends State<Interruptor> {
+  bool _encendido = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colores = Theme.of(context).colorScheme;
+    return GestureDetector(
+      onTap: () => setState(() => _encendido = !_encendido),
+      child: Container(
+        width: 64,
+        height: 32,
+        padding: const EdgeInsets.all(4),
+        decoration: BoxDecoration(
+          color: _encendido ? colores.primary : colores.outline,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: AnimatedAlign(
+          alignment: _encendido ? Alignment.centerRight : Alignment.centerLeft,
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOutCubic,
+          child: Container(
+            key: const Key('perilla'),
+            width: 24,
+            height: 24,
+            decoration: BoxDecoration(color: colores.onPrimary, shape: BoxShape.circle),
+          ),
+        ),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m9l4-movimiento"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget app() => const MaterialApp(home: Scaffold(body: Center(child: Interruptor())));
+
+double xPerilla(WidgetTester tester) => tester.getTopLeft(find.byKey(const Key('perilla'))).dx;
+
+void main() {
+  testWidgets('con animaciones, la perilla pasa por el medio', (tester) async {
+    await tester.pumpWidget(app());
+    final inicio = xPerilla(tester);
+
+    await tester.tap(find.byType(Interruptor));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 125));
+    expect(xPerilla(tester), greaterThan(inicio));
+    expect(xPerilla(tester), lessThan(inicio + 32));
+
+    await tester.pumpAndSettle();
+    expect(xPerilla(tester), inicio + 32);
+  });
+
+  testWidgets('con "quitar animaciones", la perilla salta al final', (tester) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+
+    await tester.pumpWidget(app());
+    final inicio = xPerilla(tester);
+
+    await tester.tap(find.byType(Interruptor));
+    await tester.pump();
+    expect(xPerilla(tester), inicio + 32,
+        reason: 'con disableAnimations la duración debería ser Duration.zero');
+  });
+}
+```
+
+```flutter solucion para="m9l4-movimiento"
+import 'package:flutter/material.dart';
+
+class Interruptor extends StatefulWidget {
+  const Interruptor({super.key});
+
+  @override
+  State<Interruptor> createState() => _InterruptorState();
+}
+
+class _InterruptorState extends State<Interruptor> {
+  bool _encendido = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final colores = Theme.of(context).colorScheme;
+    final sinAnimaciones = MediaQuery.disableAnimationsOf(context);
+    return GestureDetector(
+      onTap: () => setState(() => _encendido = !_encendido),
+      child: Container(
+        width: 64,
+        height: 32,
+        padding: const EdgeInsets.all(4),
+        decoration: BoxDecoration(
+          color: _encendido ? colores.primary : colores.outline,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: AnimatedAlign(
+          alignment: _encendido ? Alignment.centerRight : Alignment.centerLeft,
+          duration: sinAnimaciones ? Duration.zero : const Duration(milliseconds: 250),
+          curve: Curves.easeOutCubic,
+          child: Container(
+            key: const Key('perilla'),
+            width: 24,
+            height: 24,
+            decoration: BoxDecoration(color: colores.onPrimary, shape: BoxShape.circle),
+          ),
+        ),
+      ),
+    );
+  }
+}
+```
+
+## Cuándo no alcanza lo implícito
+
+Los widgets implícitos responden a un cambio de valor: van de A a B y se detienen. Necesitas la próxima lección cuando quieres una animación que se repite (un pulso, un cargador), que controlas tú (pausar, invertir, saltar a un punto), que coordina varias piezas con tiempos distintos (una entrada escalonada) o que arranca sin que cambie ningún valor (al aparecer la pantalla).
+
+<Quiz preguntas={[
+  {
+    p: "Un `AnimatedContainer` va de 60 a 200 px y, a mitad de camino (en 150 px), el usuario vuelve a tocar y el destino pasa a 60. ¿Qué hace?",
+    opciones: ["Salta a 200 y luego anima hasta 60", "Anima desde 150 hasta 60", "Ignora el cambio hasta terminar en 200"],
+    correcta: 1,
+    explicacion: "Los widgets implícitos parten siempre del valor que se ve en pantalla. Por eso se pueden interrumpir sin saltos."
+  },
+  {
+    p: "Tienes `AnimatedSwitcher(child: Icon(_jugando ? Icons.pause : Icons.play_arrow))` y el cambio no anima. ¿Qué falta?",
+    opciones: ["Un `transitionBuilder`", "Una key distinta para cada ícono, por ejemplo `ValueKey(_jugando)`", "Llamar a `setState` dos veces"],
+    correcta: 1,
+    explicacion: "Los dos son `Icon` sin key: para el switcher es el mismo hijo actualizado. Con una key por estado, ve dos hijos distintos y hace la transición."
+  },
+  {
+    p: "En una prueba, tocas el botón y haces `await tester.pump(const Duration(milliseconds: 150))` una sola vez. El panel de 300 ms aparece todavía en su alto inicial. ¿Por qué?",
+    opciones: ["El reloj de las pruebas es real y no pasó tiempo suficiente", "Ese pump construyó el fotograma donde la animación arranca; falta un `pump()` antes para que los 150 ms cuenten", "`AnimatedContainer` no funciona en pruebas"],
+    correcta: 1,
+    explicacion: "El toque marca el widget para reconstruir; la animación empieza en el fotograma siguiente. Primero `pump()` y después `pump(150 ms)`."
+  },
+  {
+    p: "¿Cuál es la forma correcta de respetar la preferencia de quitar animaciones en un widget implícito?",
+    opciones: ["No usar animaciones en ninguna parte de la app", "`duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : Durations.medium2`", "Leer la preferencia una vez en `main` y guardarla en una constante"],
+    correcta: 1,
+    explicacion: "Leerla en `build` con `disableAnimationsOf` te reconstruye si el usuario cambia la opción con la app abierta, y `Duration.zero` conserva el cambio de estado sin transición."
+  }
+]} />

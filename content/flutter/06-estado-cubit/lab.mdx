@@ -1,0 +1,188 @@
+---
+titulo: El Repaso con Cubit
+resumen: La pantalla de Repaso de esta academia en Flutter. Un RepasoCubit con estados sellados carga tarjetas de un repositorio falso, las voltea y las califica con SM-2 portado desde el campus, guarda el avance en shared_preferences y se prueba con bloc_test. Un ProgresoCubit global lleva las lecciones completadas y la Ruta lo escucha.
+comando: cd labs/ruta_flutter && flutter pub add flutter_bloc equatable shared_preferences dev:bloc_test
+criterios:
+  - "`lib/repaso/srs.dart` tiene las funciones puras `repasar(EstadoTarjeta, Calificacion, String hoy)` y `pendientes(ids, estados, hoy)`, sin imports de Flutter. `test/srs_test.dart` reproduce la tabla del enunciado (del 2027-01-10 al 2027-03-13, facilidad 2.46 con `closeTo`) y comprueba que la facilidad nunca baja de 1.3."
+  - "`RepasoCubit` emite estados sellados (`RepasoCargando`, `RepasoEnCurso`, `RepasoTerminado`, `RepasoError`) y la pantalla los pinta con un `switch` sin `default`. Las tarjetas salen de un `RepositorioTarjetas` abstracto que el Cubit recibe por constructor; la app usa uno falso con un `Future.delayed` corto."
+  - "`test/repaso_cubit_test.dart` tiene al menos 5 `blocTest`: carga correcta (`[RepasoCargando, RepasoEnCurso]`), repositorio que lanza (`[RepasoCargando, RepasoError]`), voltear, calificar la última tarjeta (`RepasoTerminado` con el número de repasadas) y calificar sin voltear (no emite nada)."
+  - "El día viene de una función inyectada (`String Function() hoy`), nunca de `DateTime.now()` dentro del Cubit. Una prueba califica una tarjeta con Bien en dos días distintos y comprueba que vuelve a estar pendiente exactamente 6 días después del segundo repaso, y no el quinto."
+  - "El estado SM-2 de cada tarjeta se guarda como JSON en una sola clave de shared_preferences. Una prueba con `SharedPreferences.setMockInitialValues` califica todas las tarjetas, crea un `RepasoCubit` nuevo con las mismas preferencias y el mismo día, y comprueba que emite `RepasoTerminado` sin tarjetas."
+  - "`ProgresoCubit` guarda las lecciones completadas por módulo, persiste en shared_preferences y no pasa del total de cada módulo. La Ruta del lab 4 ya no lee `completadas` de la lista `const`: cada fila usa `BlocSelector` o `context.select` sobre su módulo, y el total de la cabecera también sale del Cubit."
+  - "`ProgresoCubit` se provee por encima de `MaterialApp` con las preferencias abiertas en `main`; `RepasoCubit` se crea con `BlocProvider(create: ...)` dentro de la ruta de Repaso, así que se cierra al salir. Entrar y salir del Repaso tres veces seguidas no lanza `Cannot emit new states after calling close`."
+  - "Los efectos van en listeners: al terminar el repaso, un `BlocListener` (o `BlocConsumer`) muestra un SnackBar \"Repasaste N tarjetas\" una sola vez, y ningún `builder` llama a `showSnackBar`, `Navigator` ni `showDialog`."
+  - "`flutter test` pasa con las pruebas del lab 4 (adaptadas a los providers) más las de este lab, incluida una prueba de widgets que toca \"Marcar lección completada\" en el detalle de un módulo y ve su fila pasar, por ejemplo, de \"3 de 6 lecciones\" a \"4 de 6 lecciones\"."
+---
+
+La pantalla de Repaso del campus es la que más estado tiene: una cola de tarjetas, una cara visible, una calificación que decide cuándo vuelve cada tarjeta y un avance que tiene que sobrevivir a cerrar el navegador. Aquí la rehaces en Flutter con todo el módulo: un Cubit con estados sellados que llama a un repositorio, `BlocProvider`, `BlocBuilder` y `BlocListener`, persistencia con shared_preferences y pruebas con bloc_test. De paso, la Ruta del lab 4 deja de tener el progreso escrito a mano: un segundo Cubit, global, lleva las lecciones completadas.
+
+El algoritmo de repaso no lo inventas: lo portas desde el código TypeScript de esta misma academia, `campus/src/lib/srs.ts`. Es un buen ejercicio de lectura de código ajeno y te deja una función pura, la parte más fácil de probar de toda la app.
+
+## Punto de partida
+
+Trabaja sobre `labs/ruta_flutter` (labs 4 y 5). Empieza con `flutter test` en verde.
+
+```bash
+cd labs/ruta_flutter
+flutter pub add flutter_bloc equatable shared_preferences dev:bloc_test
+flutter test
+```
+
+Sin conexión, añade `--offline` al `pub add`: funciona si los paquetes ya están en tu caché de pub.
+
+Una organización posible para lo nuevo (en el módulo 7 la reorganizarás en capas, así que no le des muchas vueltas):
+
+```
+lib/
+  repaso/
+    tarjeta.dart                 Tarjeta, EstadoTarjeta, Calificacion
+    srs.dart                     repasar() y pendientes(), funciones puras
+    repositorio_tarjetas.dart    RepositorioTarjetas y RepositorioTarjetasFalso
+    repaso_estado.dart           los estados sellados
+    repaso_cubit.dart
+    pantalla_repaso.dart
+  progreso/
+    progreso_cubit.dart
+test/
+  srs_test.dart
+  repaso_cubit_test.dart
+  progreso_cubit_test.dart
+  pantalla_repaso_test.dart
+```
+
+## El algoritmo SM-2 del campus
+
+Abre `campus/src/lib/srs.ts`. Son unas 30 líneas y tres funciones. Esto es lo que hace cada parte, para que la portes con criterio y no línea por línea.
+
+**El estado de una tarjeta** (`CardState`) tiene cuatro campos:
+
+| Campo en srs.ts | Nombre sugerido | Qué es | Valor inicial |
+|---|---|---|---|
+| `ease` | `facilidad` | Factor que multiplica el intervalo. Cuanto más fácil te resulta la tarjeta, más crece. | 2.5 |
+| `interval` | `intervalo` | Días hasta el próximo repaso. | 0 |
+| `reps` | `repeticiones` | Aciertos seguidos. Un fallo lo devuelve a 0. | 0 |
+| `due` | `vence` | Día del próximo repaso, como texto `AAAA-MM-DD`. | hoy |
+
+`newCard(day)` crea ese estado inicial. Una tarjeta que nunca se repasó no tiene estado guardado: se trata como pendiente.
+
+**Las calificaciones** (`Grade`) son cuatro números de la escala original de SM-2, con los nombres de los botones del campus: 0 "Otra vez", 3 "Difícil", 4 "Bien", 5 "Fácil". En Dart, un enum con valor (módulo 2) lo expresa bien:
+
+```dart
+enum Calificacion {
+  otraVez(0),
+  dificil(3),
+  bien(4),
+  facil(5);
+
+  const Calificacion(this.valor);
+  final int valor;
+}
+```
+
+**`review(card, grade, day)`** devuelve el estado nuevo, sin modificar el anterior:
+
+1. **Fallo** (`grade < 3`, es decir, "Otra vez"): `repeticiones` vuelve a 0, `intervalo` pasa a 1 y la tarjeta vence mañana. La `facilidad` **no cambia**.
+2. **Acierto** (3, 4 o 5):
+   - La facilidad nueva es `max(1.3, facilidad + (0.1 - (5 - q) * (0.08 + (5 - q) * 0.02)))`, con `q` la calificación. Con números: Fácil suma 0.1, Bien la deja igual y Difícil resta 0.14. El piso de 1.3 evita que una tarjeta difícil vuelva todos los días para siempre.
+   - `repeticiones` suma 1.
+   - El intervalo depende de las repeticiones **ya sumadas**: 1 día si es el primer acierto, 6 si es el segundo y, del tercero en adelante, `round(intervalo * facilidad)` usando la facilidad **anterior**, no la recién calculada. Es un detalle fácil de pasar por alto al portar: mira bien qué variable usa `srs.ts` en esa línea.
+   - Vence `hoy + intervalo` días.
+
+**`dueCards(ids, state, day)`** filtra las tarjetas pendientes: las que no tienen estado o las que vencen hoy o antes. Como las fechas son texto `AAAA-MM-DD`, compararlas como texto da el mismo orden que como fechas; en Dart, `vence.compareTo(hoy) <= 0`.
+
+**Sumar días** lo hace `addDays` en `campus/src/lib/streak.ts`: crea una fecha con el día desbordado (`new Date(a, m - 1, d + n)`) y deja que el constructor lo normalice. `DateTime(a, m, d + n)` en Dart hace lo mismo: el 31 de enero más un día es el 1 de febrero. Luego formatea con `padLeft(2, '0')`.
+
+Esta tabla salió de ejecutar la lógica de `srs.ts` con una tarjeta nueva. Tu `srs_test.dart` debe reproducirla:
+
+| Día | Calificación | facilidad | intervalo | repeticiones | vence |
+|---|---|---|---|---|---|
+| 2027-01-10 | Bien | 2.5 | 1 | 1 | 2027-01-11 |
+| 2027-01-11 | Bien | 2.5 | 6 | 2 | 2027-01-17 |
+| 2027-01-17 | Fácil | 2.6 | 15 | 3 | 2027-02-01 |
+| 2027-02-01 | Difícil | 2.46 | 39 | 4 | 2027-03-12 |
+| 2027-03-12 | Otra vez | 2.46 | 1 | 0 | 2027-03-13 |
+
+Fíjate en la cuarta fila: el intervalo es `round(15 * 2.6) = 39`, con la facilidad que tenía la tarjeta antes de calificarla Difícil. Si te sale `round(15 * 2.46) = 37`, usaste la nueva. Y compara la facilidad con `closeTo(2.46, 1e-9)`: `2.6 - 0.14` en coma flotante no es exactamente 2.46.
+
+## Pasos sugeridos
+
+### 1. Modelo y SM-2
+
+`Tarjeta` (lo que se muestra: `id`, `frente`, `reverso`) y `EstadoTarjeta` (lo que calcula SM-2) son clases distintas: el contenido viene del repositorio y el avance es del alumno. `EstadoTarjeta` necesita `toJson` y `fromJson` para guardarse. Escribe `srs.dart` y su prueba antes que nada: es Dart puro y no depende de nada más del lab.
+
+### 2. El repositorio falso
+
+```dart
+abstract class RepositorioTarjetas {
+  Future<List<Tarjeta>> obtenerTarjetas();
+}
+```
+
+La versión falsa devuelve unas 8 tarjetas fijas (usa preguntas de este módulo) después de un `Future.delayed` de unos cientos de milisegundos, para que veas el estado de carga en la app. En las pruebas escribe otras dos a mano: una que responde al instante y otra que lanza.
+
+### 3. Los estados
+
+Un `sealed class EstadoRepaso` con cuatro casos, con `equatable` para que `blocTest` pueda compararlos:
+
+- `RepasoCargando`.
+- `RepasoEnCurso`: la cola de tarjetas pendientes (la primera es la actual), si está volteada y cuántas llevas repasadas.
+- `RepasoTerminado`: cuántas repasaste en esta sesión. Si al cargar no había pendientes, 0.
+- `RepasoError`: un mensaje.
+
+### 4. El RepasoCubit
+
+Recibe por constructor el repositorio, el `SharedPreferences` ya abierto y una función `String Function() hoy`. Tres métodos:
+
+- `cargar()`: emite `RepasoCargando`, pide las tarjetas, lee los estados guardados, filtra con `pendientes` y emite `RepasoEnCurso` o `RepasoTerminado`. Si el repositorio lanza, `RepasoError` (la lección 3 explica por qué capturar `on Exception`).
+- `voltear()`: alterna la cara visible. Solo tiene sentido en `RepasoEnCurso`; en otro estado no hace nada.
+- `calificar(Calificacion c)`: solo si la tarjeta está volteada (como en el campus, donde los botones aparecen al voltear). Calcula el estado nuevo con `repasar`, lo guarda, quita la tarjeta de la cola y emite el siguiente estado.
+
+La función `hoy` es lo que hace comprobable el criterio de los 6 días: en la prueba, `var dia = '2027-01-10'; final cubit = RepasoCubit(repo, prefs, () => dia);` y luego cambias `dia` entre llamadas. Con `DateTime.now()` dentro del Cubit tendrías que esperar una semana de verdad.
+
+### 5. Persistencia
+
+Guarda todos los estados en una sola clave (por ejemplo `repaso.tarjetas`) como un JSON `{id: estado}` con `jsonEncode` y `jsonDecode` de `dart:convert`. En `main`:
+
+```dart
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final prefs = await SharedPreferences.getInstance();
+  runApp(RutaApp(prefs: prefs));
+}
+```
+
+`RutaApp` crea el `ProgresoCubit` con esas preferencias por encima de `MaterialApp` y se las pasa a la pantalla de Repaso para su `RepasoCubit`. En las pruebas, `SharedPreferences.setMockInitialValues({})` antes de `getInstance()`.
+
+### 6. La pantalla
+
+`PantallaRepaso` envuelve su contenido en `BlocProvider(create: (_) => RepasoCubit(...)..cargar())`. Dentro, un `BlocConsumer`: el `builder` hace `switch` sobre los cuatro estados (indicador, tarjeta con el botón "Voltear" y, volteada, los cuatro botones de calificación, mensaje final, error con "Reintentar") y el `listener`, con `listenWhen: (_, actual) => actual is RepasoTerminado`, muestra el SnackBar. Recuerda de la lección 4 que el `context` del `build` que crea el provider no lo ve: el contenido va en un widget propio.
+
+Si en el lab 5 montaste go_router, el Repaso es una ruta más (`/repaso`) y el `BlocProvider` va en su `builder`. Si no, ábrela con `Navigator.push` desde un botón en la cabecera de la Ruta.
+
+### 7. El ProgresoCubit y la Ruta
+
+`ProgresoCubit` tiene como estado un `Map<int, int>` (número de módulo, lecciones completadas), inicializado desde shared_preferences y, si no hay nada guardado, desde los valores de `datos.dart`. `completarLeccion(int modulo)` suma una sin pasar del total. Emite siempre un mapa nuevo.
+
+En la Ruta, cada fila lee lo suyo:
+
+```dart
+final completadas = context.select((ProgresoCubit c) => c.state[modulo.numero] ?? 0);
+```
+
+Así marcar una lección del módulo 4 reconstruye la fila del 4 y la cabecera, no las trece filas. El detalle del módulo tiene un botón "Marcar lección completada" que llama a `context.read<ProgresoCubit>().completarLeccion(modulo.numero)`.
+
+### 8. Pruebas
+
+- `srs_test.dart`: la tabla, el piso de 1.3 (califica Difícil muchas veces seguidas) y `pendientes` con una tarjeta sin estado, una que vence hoy y una que vence mañana.
+- `repaso_cubit_test.dart`: los `blocTest` del criterio. Usa `seed` para empezar en `RepasoEnCurso` sin pasar por `cargar`, y `setUp` para reiniciar las preferencias simuladas.
+- `progreso_cubit_test.dart`: el tope del total y la persistencia (un Cubit nuevo con las mismas preferencias recupera el progreso).
+- Pruebas de widgets: la del botón "Marcar lección completada" y una de la pantalla de Repaso con un repositorio que responde al instante, que voltea, califica todas y encuentra el SnackBar.
+
+## Pistas
+
+- Si `blocTest` dice que los estados no coinciden aunque se vean iguales en el mensaje, a algún estado le falta `equatable` o una lista dentro de `props`.
+- Si una facilidad llega al JSON como entero (por ejemplo, un `2` que escribiste a mano en `setMockInitialValues`), `jsonDecode` devuelve un `int` y `json['facilidad'] as double` lanza. Léela con `(json['facilidad'] as num).toDouble()`.
+- El indicador de carga es una animación infinita: en las pruebas de widgets usa `pump(duración)` mientras el estado sea `RepasoCargando`, no `pumpAndSettle`.
+- Si el SnackBar sale dos veces, mira si quedó algo en el `builder` o si el `listenWhen` deja pasar dos estados `RepasoTerminado` distintos.
+- Si las pruebas del lab 4 fallan con `Could not find the correct Provider<ProgresoCubit>`, están montando una pantalla sin `RutaApp`. Envuélvelas en un `BlocProvider.value` con un `ProgresoCubit` de prueba, o monta `RutaApp` con preferencias simuladas.
+- Reto opcional: que el Repaso solo muestre tarjetas de módulos con al menos una lección completada. No hagas que `RepasoCubit` escuche al `ProgresoCubit`: pásale la lista de módulos a `cargar(...)` desde la pantalla, que ya tiene los dos a mano (lección 6, "que no se conozcan").

@@ -1,0 +1,706 @@
+---
+titulo: Análisis estático y convenciones
+resumen: Configurar el analizador para que atrape errores antes de ejecutar nada. flutter_lints y reglas más estrictas, los modos strict del lenguaje, dart fix, dart format, cuándo ignorar un aviso y las convenciones de nombres y de commits que hacen legible un proyecto.
+minutos: 30
+tarjetas:
+  - id: m10-lint-flutter-lints
+    frente: "¿`flutter_lints` 6 incluye `prefer_const_constructors` y `unawaited_futures`?"
+    reverso: "No. Incluye `lints/recommended` más diez reglas de Flutter (entre ellas `avoid_print` y `use_build_context_synchronously`). Las otras dos se activan a mano en `linter: rules:`."
+  - id: m10-lint-strict-casts
+    frente: "¿Qué cambia `strict-casts: true` en `analysis_options.yaml`?"
+    reverso: "Prohíbe la conversión implícita desde `dynamic`: `int total = json['total'];` pasa a ser un error de compilación y te obliga a escribir `as int` (o a validar el tipo)."
+  - id: m10-lint-unawaited
+    frente: "¿Cómo dejas un `Future` sin esperar a propósito sin que salte `unawaited_futures`?"
+    reverso: "Envolviéndolo en `unawaited(...)` de `dart:async`. Deja claro que no esperar es una decisión y no un olvido."
+  - id: m10-lint-analyze-salida
+    frente: "¿Qué diferencia hay entre `flutter analyze` y `dart analyze` en el código de salida?"
+    reverso: "`flutter analyze` sale con 1 aunque solo haya avisos de tipo info. `dart analyze` solo falla con warnings y errores, salvo que pases `--fatal-infos`."
+  - id: m10-lint-ignore
+    frente: "¿Cómo ignoras un aviso en una sola línea y qué más escribes?"
+    reverso: "`// ignore: nombre_de_la_regla` en la línea anterior, con el motivo en el mismo comentario o en el de arriba. Para un archivo entero, `// ignore_for_file: regla`."
+---
+
+En el módulo 0 viste que `analysis_options.yaml` configura el analizador y que `flutter create` lo deja apuntando a `flutter_lints`. Desde entonces el analizador te ha marcado errores de tipos y algún `prefer_const_constructors` en el editor. En esta lección lo configuras a propósito: qué reglas trae el conjunto por defecto y cuáles no, los modos estrictos del lenguaje que convierten errores de ejecución en errores de compilación, cómo arreglar avisos en bloque y cuándo está bien ignorar uno. Todos los avisos que se citan salieron de ejecutar `flutter analyze` con Flutter 3.44 y `flutter_lints` 6.0.0. Al final, las convenciones de nombres y de commits, que no las comprueba ninguna herramienta pero sí cualquier persona que revise tu código.
+
+## analysis_options.yaml
+
+El archivo tiene cuatro partes, todas opcionales:
+
+```yaml
+include: package:flutter_lints/flutter.yaml   # un conjunto de reglas de partida
+
+analyzer:
+  exclude:                                    # archivos que no se analizan
+    - "**/*.g.dart"
+    - "**/*.freezed.dart"
+  language:                                   # modos estrictos del lenguaje
+    strict-casts: true
+    strict-inference: true
+    strict-raw-types: true
+  errors:                                     # cambiar la severidad de un aviso
+    avoid_print: error
+    unawaited_futures: warning
+
+linter:
+  rules:                                      # reglas sueltas, encima del include
+    prefer_const_constructors: true
+    unawaited_futures: true
+    avoid_print: false                        # apagar una regla del include
+
+formatter:
+  page_width: 100                             # ancho de línea de dart format
+```
+
+`linter: rules:` acepta una lista (`- prefer_const_constructors`) o un mapa (`prefer_const_constructors: true`). Con el mapa puedes también **apagar** reglas que trae el `include`, así que es la forma más útil cuando partes de un conjunto ajeno.
+
+El analizador clasifica cada aviso en tres niveles: `info` (las reglas de estilo, por defecto), `warning` (código probablemente incorrecto) y `error` (no compila). La sección `errors:` sube o baja ese nivel por regla. Subir `avoid_print` a `error` hace que el CI no deje pasar un `print` olvidado.
+
+## flutter_lints y conjuntos más estrictos
+
+`flutter_lints` 6.0.0 es corto. Incluye `package:lints/recommended.yaml` (las reglas generales de Dart, como `camel_case_types`, `file_names` o `non_constant_identifier_names`) y añade diez reglas de Flutter:
+
+```yaml
+# lo que añade flutter_lints 6.0.0 sobre lints/recommended
+- avoid_print
+- avoid_unnecessary_containers
+- avoid_web_libraries_in_flutter
+- no_logic_in_create_state
+- prefer_const_constructors_in_immutables
+- sized_box_for_whitespace
+- sort_child_properties_last
+- use_build_context_synchronously
+- use_full_hex_values_for_flutter_colors
+- use_key_in_widget_constructors
+```
+
+Fíjate en lo que **no** está: `prefer_const_constructors` y `unawaited_futures`, dos de las reglas más útiles. Hay que activarlas a mano. Para un conjunto más estricto ya armado, la opción más extendida es **very_good_analysis** (de Very Good Ventures), que activa casi todas las reglas y los tres modos estrictos; no está instalado en el campus. Se usa igual, cambiando el `include`, y se apagan en `linter: rules:` las reglas que no encajen con tu equipo.
+
+¿Cuál elegir? En un proyecto nuevo, un conjunto estricto desde el primer día cuesta poco. En un proyecto existente, activar 150 reglas de golpe produce cientos de avisos y nadie los arregla; mejor partir de `flutter_lints`, añadir unas pocas reglas cada vez y dejar el analizador en cero antes de añadir más.
+
+## Cuatro reglas que valen la pena
+
+### use_build_context_synchronously
+
+Está en `flutter_lints`. Marca el uso de un `BuildContext` después de un `await` sin comprobar antes si el widget sigue montado:
+
+```
+info - Don't use 'BuildContext's across async gaps. Try rewriting the code to not use the
+'BuildContext', or guard the use with a 'mounted' check - lib\nota.dart:16:34 -
+use_build_context_synchronously
+```
+
+Es la versión estática de lo que viste en el módulo 4 con `mounted`. Durante el `await` el usuario pudo cerrar la pantalla; usar su `context` después busca ancestros en un elemento desactivado y Flutter lanza:
+
+```
+Looking up a deactivated widget's ancestor is unsafe.
+```
+
+En un `StatelessWidget` (o en un callback donde el `context` no es el del State) la comprobación es `context.mounted`; en un State, `mounted`.
+
+```flutter ejercicio id="m10l6-context" titulo="El contexto después del await"
+import 'package:flutter/material.dart';
+
+// El analizador marca dos use_build_context_synchronously en onPressed.
+// Si el usuario vuelve atrás mientras se guarda, la app lanza
+// "Looking up a deactivated widget's ancestor is unsafe".
+// Arréglalo de forma que el aviso desaparezca y la pantalla anterior
+// siga en su sitio.
+class PantallaNota extends StatelessWidget {
+  const PantallaNota({super.key, required this.guardar});
+
+  final Future<void> Function() guardar;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Nota')),
+      body: Center(
+        child: FilledButton(
+          onPressed: () async {
+            await guardar();
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Nota guardada')),
+            );
+            Navigator.of(context).pop();
+          },
+          child: const Text('Guardar'),
+        ),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m10l6-context"
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+/// Una pantalla de notas que abre PantallaNota.
+Widget app(Future<void> Function() guardar) => MaterialApp(
+      home: Builder(
+        builder: (context) => Scaffold(
+          appBar: AppBar(title: const Text('Notas')),
+          body: TextButton(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(builder: (_) => PantallaNota(guardar: guardar)),
+            ),
+            child: const Text('Nueva nota'),
+          ),
+        ),
+      ),
+    );
+
+void main() {
+  testWidgets('al guardar, avisa y vuelve a la lista', (tester) async {
+    final guardado = Completer<void>();
+    await tester.pumpWidget(app(() => guardado.future));
+    await tester.tap(find.text('Nueva nota'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Guardar'));
+    guardado.complete();
+    await tester.pumpAndSettle();
+
+    expect(find.text('Notas'), findsOneWidget);
+    expect(find.text('Nota guardada'), findsOneWidget);
+  });
+
+  testWidgets('si el usuario vuelve atrás mientras se guarda, no pasa nada raro', (tester) async {
+    final guardado = Completer<void>();
+    await tester.pumpWidget(app(() => guardado.future));
+    await tester.tap(find.text('Nueva nota'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Guardar'));
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    guardado.complete();
+    await tester.pumpAndSettle();
+
+    expect(find.text('Notas'), findsOneWidget, reason: 'la lista de notas desapareció');
+  });
+}
+```
+
+```flutter solucion para="m10l6-context"
+import 'package:flutter/material.dart';
+
+class PantallaNota extends StatelessWidget {
+  const PantallaNota({super.key, required this.guardar});
+
+  final Future<void> Function() guardar;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Nota')),
+      body: Center(
+        child: FilledButton(
+          onPressed: () async {
+            await guardar();
+            if (!context.mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              const SnackBar(content: Text('Nota guardada')),
+            );
+            Navigator.of(context).pop();
+          },
+          child: const Text('Guardar'),
+        ),
+      ),
+    );
+  }
+}
+```
+
+Hay otra forma de callar el aviso: guardar `ScaffoldMessenger.of(context)` y `Navigator.of(context)` en variables **antes** del `await`. El analizador no protesta, pero en este caso es un error: si el usuario ya volvió atrás, `navegador.pop()` cierra la pantalla de notas y la app se queda sin pantallas. La segunda prueba lo atrapa. Capturar antes del `await` sirve para el `ScaffoldMessenger` cuando quieres mostrar el aviso pase lo que pase; para navegar, comprueba `mounted`.
+
+### unawaited_futures
+
+No está en `flutter_lints`. Marca un `Future` que se descarta dentro de una función `async`:
+
+```
+info - Missing an 'await' for the 'Future' computed by this expression. Try adding an 'await'
+or wrapping the expression with 'unawaited' - lib\progreso_cubit.dart:14:18 - unawaited_futures
+```
+
+Un `await` olvidado tiene dos consecuencias: lo siguiente se ejecuta antes de que termine lo anterior (lees datos viejos) y, si el `Future` falla, el error no llega a quien llamó: queda como error no capturado de la zona. Cuando de verdad no quieres esperar (registrar una analítica, precargar una imagen), envuélvelo en `unawaited(...)` de `dart:async`, que deja la decisión escrita.
+
+```flutter ejercicio id="m10l6-unawaited" titulo="El await que faltaba"
+import 'package:bloc/bloc.dart';
+
+// unawaited_futures marca la primera línea de completar. Con el await que
+// falta, el estado cuenta datos viejos y los errores de guardar se pierden.
+// Arréglalo.
+
+abstract interface class RepositorioProgreso {
+  Future<void> guardar(String idLeccion);
+  Future<Set<String>> completadas();
+}
+
+class ProgresoCubit extends Cubit<int> {
+  ProgresoCubit(this._repositorio) : super(0);
+
+  final RepositorioProgreso _repositorio;
+
+  Future<void> completar(String idLeccion) async {
+    _repositorio.guardar(idLeccion);
+    final completadas = await _repositorio.completadas();
+    emit(completadas.length);
+  }
+}
+```
+
+```dart prueba para="m10l6-unawaited"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+class SinEspacio implements Exception {}
+
+class RepositorioLento implements RepositorioProgreso {
+  RepositorioLento({this.falla = false});
+
+  final bool falla;
+  final Set<String> _ids = {};
+
+  @override
+  Future<void> guardar(String idLeccion) async {
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    if (falla) throw SinEspacio();
+    _ids.add(idLeccion);
+  }
+
+  @override
+  Future<Set<String>> completadas() async => {..._ids};
+}
+
+void main() {
+  test('después de completar, el estado cuenta la lección nueva', () async {
+    final cubit = ProgresoCubit(RepositorioLento());
+    await cubit.completar('m10l6');
+    expect(cubit.state, 1);
+    await cubit.completar('m10l5');
+    expect(cubit.state, 2);
+    await cubit.close();
+  });
+
+  test('si guardar falla, completar lanza el error a quien llama', () async {
+    final cubit = ProgresoCubit(RepositorioLento(falla: true));
+    await expectLater(cubit.completar('m10l6'), throwsA(isA<SinEspacio>()));
+    expect(cubit.state, 0);
+    await cubit.close();
+  });
+}
+```
+
+```flutter solucion para="m10l6-unawaited"
+import 'package:bloc/bloc.dart';
+
+abstract interface class RepositorioProgreso {
+  Future<void> guardar(String idLeccion);
+  Future<Set<String>> completadas();
+}
+
+class ProgresoCubit extends Cubit<int> {
+  ProgresoCubit(this._repositorio) : super(0);
+
+  final RepositorioProgreso _repositorio;
+
+  Future<void> completar(String idLeccion) async {
+    await _repositorio.guardar(idLeccion);
+    final completadas = await _repositorio.completadas();
+    emit(completadas.length);
+  }
+}
+```
+
+Sin el `await`, la segunda prueba no solo falla en su `expectLater`: el `SinEspacio` aparece como un error no capturado de la prueba, que es lo que en la app real acabaría en tu servicio de errores sin ningún contexto.
+
+### avoid_print
+
+Está en `flutter_lints`: `Don't invoke 'print' in production code. Try using a logging framework`. Un `print` en la app publicada escribe en el registro del dispositivo, que en Android se lee con `adb logcat`; si imprimiste un token o un correo, ahí queda. `debugPrint` no lo marca la regla (limita la velocidad de salida para que Android no corte líneas), pero también escribe en la versión de producción. Lo correcto es una función de registro inyectada, como el interceptor de registro del módulo 8, que en producción se apaga o manda los mensajes a otro sitio.
+
+### prefer_const_constructors
+
+No está en `flutter_lints` 6. Marca un constructor que podría ser `const` y no lo es:
+
+```
+info - Use 'const' with the constructor to improve performance. Try adding the 'const' keyword
+to the constructor invocation - lib\contador.dart:31:71 - prefer_const_constructors
+```
+
+No es solo estilo. Un widget `const` es una instancia canónica: cuando el padre se reconstruye, Flutter ve que el widget hijo es **el mismo objeto** que la vez anterior y no vuelve a llamar a su `build`. Lo puedes medir: el ejercicio cuenta cuántas veces se construye una cabecera.
+
+```flutter ejercicio id="m10l6-const" titulo="Medir el const"
+import 'package:flutter/material.dart';
+
+// Con prefer_const_constructors activo, el analizador no marca nada aquí,
+// pero solo porque el constructor de Cabecera no es const. Cada toque en
+// "Sumar" reconstruye la Cabecera aunque no cambie. Haz que se construya
+// una sola vez: aplica prefer_const_constructors_in_immutables y luego
+// prefer_const_constructors.
+class Cabecera extends StatelessWidget {
+  Cabecera({super.key});
+
+  /// Cuenta las llamadas a build. La prueba lo lee.
+  static int construcciones = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    construcciones++;
+    return const Text('Calidad y pruebas');
+  }
+}
+
+class Contador extends StatefulWidget {
+  const Contador({super.key});
+
+  @override
+  State<Contador> createState() => _ContadorState();
+}
+
+class _ContadorState extends State<Contador> {
+  int _vistas = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Cabecera(),
+        Text('Vistas: $_vistas'),
+        TextButton(
+          onPressed: () => setState(() => _vistas++),
+          child: const Text('Sumar'),
+        ),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m10l6-const"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('la cabecera se construye una vez aunque el contador cambie', (tester) async {
+    Cabecera.construcciones = 0;
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Contador())));
+
+    for (var i = 0; i < 3; i++) {
+      await tester.tap(find.text('Sumar'));
+      await tester.pump();
+    }
+
+    expect(find.text('Vistas: 3'), findsOneWidget);
+    expect(Cabecera.construcciones, 1, reason: 'Cabecera se construyó ${Cabecera.construcciones} veces');
+  });
+}
+```
+
+```flutter solucion para="m10l6-const"
+import 'package:flutter/material.dart';
+
+class Cabecera extends StatelessWidget {
+  const Cabecera({super.key});
+
+  /// Cuenta las llamadas a build. La prueba lo lee.
+  static int construcciones = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    construcciones++;
+    return const Text('Calidad y pruebas');
+  }
+}
+
+class Contador extends StatefulWidget {
+  const Contador({super.key});
+
+  @override
+  State<Contador> createState() => _ContadorState();
+}
+
+class _ContadorState extends State<Contador> {
+  int _vistas = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        const Cabecera(),
+        Text('Vistas: $_vistas'),
+        TextButton(
+          onPressed: () => setState(() => _vistas++),
+          child: const Text('Sumar'),
+        ),
+      ],
+    );
+  }
+}
+```
+
+La cadena es la típica: `prefer_const_constructors_in_immutables` (de `flutter_lints`) pide el constructor `const`; en cuanto lo es, `prefer_const_constructors` empieza a marcar cada `Cabecera()` sin `const`. `dart fix --apply` arregla los dos de una vez.
+
+## Los modos estrictos del lenguaje
+
+Las reglas del linter son de estilo y buenas prácticas. Los modos de `analyzer: language:` van más allá: cambian qué considera el analizador un error de tipos. Son tres, y los tres cierran huecos por donde se cuela `dynamic`.
+
+### strict-casts
+
+Sin él, Dart convierte `dynamic` en cualquier tipo sin que lo pidas, y comprueba la conversión **al ejecutar**. Es justo lo que pasa con el JSON del módulo 8: `jsonDecode` devuelve `dynamic`, cada `json['campo']` es `dynamic`, y este código compila sin un aviso:
+
+```dart
+factory Leccion.fromJson(Map<String, dynamic> json) {
+  return Leccion(id: json['id'], minutos: json['minutos'], etiquetas: json['etiquetas']);
+}
+```
+
+Con `strict-casts: true`, cada argumento es un error de compilación:
+
+```
+error - The argument type 'dynamic' can't be assigned to the parameter type 'int'.
+- lib\leccion.dart:11:16 - argument_type_not_assignable
+error - The argument type 'dynamic' can't be assigned to the parameter type 'List<String>'.
+- lib\leccion.dart:12:18 - argument_type_not_assignable
+```
+
+Te obliga a escribir la conversión, y al escribirla piensas en lo que de verdad puede llegar: un `35.0` donde esperabas `int`, una `List<dynamic>` donde esperabas `List<String>`.
+
+```flutter ejercicio id="m10l6-casts" titulo="Lo que strict-casts te habría dicho"
+import 'dart:convert';
+
+// Con strict-casts, fromJson tiene tres errores de compilación. Sin él,
+// compila y falla al ejecutar cuando el servidor manda "minutos": 35.0 o
+// cuando llegan las etiquetas (List<dynamic> no es List<String>).
+// Escribe las conversiones explícitas para que funcione con los dos JSON
+// de ejemplo.
+
+class Leccion {
+  const Leccion({required this.id, required this.minutos, required this.etiquetas});
+
+  final String id;
+  final int minutos;
+  final List<String> etiquetas;
+
+  factory Leccion.fromJson(Map<String, dynamic> json) {
+    return Leccion(
+      id: json['id'],
+      minutos: json['minutos'],
+      etiquetas: json['etiquetas'],
+    );
+  }
+}
+
+Leccion leccionDesde(String texto) => Leccion.fromJson(jsonDecode(texto) as Map<String, dynamic>);
+```
+
+```dart prueba para="m10l6-casts"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  test('lee minutos enteros y etiquetas', () {
+    final leccion = leccionDesde('{"id": "m10l6", "minutos": 30, "etiquetas": ["lints", "ci"]}');
+    expect(leccion.id, 'm10l6');
+    expect(leccion.minutos, 30);
+    expect(leccion.etiquetas, ['lints', 'ci']);
+    expect(leccion.etiquetas, isA<List<String>>());
+  });
+
+  test('acepta minutos con decimales, como 35.0', () {
+    final leccion = leccionDesde('{"id": "m10l4", "minutos": 35.0, "etiquetas": []}');
+    expect(leccion.minutos, 35);
+  });
+}
+```
+
+```flutter solucion para="m10l6-casts"
+import 'dart:convert';
+
+class Leccion {
+  const Leccion({required this.id, required this.minutos, required this.etiquetas});
+
+  final String id;
+  final int minutos;
+  final List<String> etiquetas;
+
+  factory Leccion.fromJson(Map<String, dynamic> json) {
+    return Leccion(
+      id: json['id'] as String,
+      minutos: (json['minutos'] as num).toInt(),
+      etiquetas: (json['etiquetas'] as List<dynamic>).cast<String>(),
+    );
+  }
+}
+
+Leccion leccionDesde(String texto) => Leccion.fromJson(jsonDecode(texto) as Map<String, dynamic>);
+```
+
+`cast<String>()` devuelve una vista que comprueba cada elemento al leerlo; si prefieres que falle en el momento de decodificar, usa `List<String>.from(...)`, que copia y comprueba todo de una vez. Con los patrones del módulo 2 (`if (json case {'minutos': num minutos})`) también puedes validar y extraer a la vez.
+
+### strict-inference y strict-raw-types
+
+Los otros dos atrapan sitios donde la inferencia de tipos se rinde y pone `dynamic` en silencio:
+
+```dart
+final mapa = Map();       // strict-inference: no se puede inferir el tipo
+var x;                    // strict-inference: variable sin tipo ni valor
+final List lista = [];    // strict-raw-types: List sin argumento de tipo
+```
+
+```
+warning - The type argument(s) of the constructor 'Map' can't be inferred. Use explicit type
+argument(s) for 'Map' - inference_failure_on_instance_creation
+warning - The type of 'x' can't be inferred without either a type or initializer. Try specifying
+the type of the variable - inference_failure_on_uninitialized_variable
+warning - The generic type 'List<dynamic>' should have explicit type arguments but doesn't. Use
+explicit type arguments for 'List<dynamic>' - strict_raw_type
+```
+
+`strict-inference` también marca `Future.delayed(duracion)` sin tipo, con el mismo `inference_failure_on_instance_creation`: por eso en este curso ves `Future<void>.delayed`. Los tres modos juntos hacen que `dynamic` solo aparezca donde lo escribes tú.
+
+<Nota tipo="clave">
+Activa los modos estrictos al empezar un proyecto, no al final. En un proyecto nuevo cuestan unos pocos `as` al escribir el JSON. En uno con dos años de código, cada activación destapa decenas de conversiones implícitas, y algunas eran errores reales esperando el JSON equivocado.
+</Nota>
+
+## dart fix y dart format
+
+Muchas reglas tienen una corrección automática. `dart fix --dry-run` dice cuáles aplicaría sin tocar nada:
+
+```
+13 proposed fixes in 1 file.
+
+lib\exp\lints.dart
+  always_declare_return_types - 4 fixes
+  prefer_collection_literals - 1 fix
+  prefer_const_constructors - 3 fixes
+  prefer_const_constructors_in_immutables - 1 fix
+  strict_top_level_inference - 4 fixes
+
+To fix an individual diagnostic, run one of:
+  dart fix --apply --code=prefer_const_constructors
+  ...
+To fix all diagnostics, run:
+  dart fix --apply
+```
+
+`dart fix --apply` las aplica todas; con `--code=regla`, solo una. Es la forma práctica de activar una regla nueva en un proyecto grande: activas `prefer_const_constructors`, ejecutas `dart fix --apply --code=prefer_const_constructors`, revisas el diff y lo subes en un commit propio. También migra APIs obsoletas cuando un paquete publica sus correcciones (Flutter lo hace en cada versión).
+
+`dart format` aplica el formato oficial de Dart. No se discute: no hay opciones de estilo, solo el ancho de línea (`formatter: page_width` en `analysis_options.yaml`, 80 por defecto). Que nadie tenga que opinar sobre llaves y saltos de línea es justo la ventaja. Para el CI:
+
+```bash
+dart format --output=none --set-exit-if-changed .
+```
+
+no reescribe nada y sale con 1 si algún archivo no está formateado.
+
+### En el CI
+
+| Paso | Comando | Falla si |
+|---|---|---|
+| Formato | `dart format --output=none --set-exit-if-changed .` | Hay algo sin formatear |
+| Análisis | `flutter analyze` | Hay cualquier aviso, incluso `info` |
+| Pruebas | `flutter test --coverage` | Falla una prueba |
+
+Cuidado con la diferencia entre las dos herramientas de análisis (comprobado con un único `avoid_print`, que es `info`): `flutter analyze` sale con código 1; `dart analyze` sale con 0 y solo falla con `--fatal-infos`. Si tu CI usa `dart analyze` sin esa opción, los avisos de estilo se acumulan sin que nada falle.
+
+## Ignorar con criterio
+
+A veces una regla no aplica: un `print` en un script de línea de comandos, un `dynamic` que de verdad es dinámico. Para eso:
+
+```dart
+// El script de migración corre en el CI y su salida es justo lo que queremos ver.
+// ignore: avoid_print
+print('Migrados $total módulos');
+```
+
+```dart
+// ignore_for_file: avoid_print
+```
+
+Reglas para que no se conviertan en ruido:
+
+- Siempre el nombre de la regla. Existe `// ignore_for_file: type=lint`, que calla todas las reglas del linter, pero solo tiene sentido en código que no escribes tú; en el tuyo, nombrar la regla obliga a saber qué estás callando.
+- Siempre el motivo, en el mismo comentario o en la línea de arriba. Quien lea el código en seis meses no va a adivinarlo.
+- Si ignoras la misma regla en muchos archivos, el problema es la regla: apágala en `analysis_options.yaml` y explica allí por qué.
+- Los archivos generados (`*.g.dart`, `*.freezed.dart`) van en `analyzer: exclude:`, no se llenan de `ignore_for_file`.
+
+## Métricas y revisión de código
+
+El analizador atrapa patrones locales. Lo que no ve es la forma del código: un método de 200 líneas, un widget con doce niveles de anidamiento, una clase que importa media app. Para eso existen métricas como la complejidad ciclomática (cuántos caminos tiene una función), las líneas por método o el número de parámetros. Herramientas como DCM (antes Dart Code Metrics) las calculan y las convierten en avisos con umbrales; no están instaladas en el campus y las versiones actuales de DCM son de pago. Sin herramienta, dos señales baratas: si un `build` no cabe en la pantalla, extrae widgets (módulo 4); si una prueba necesita diez dobles para crear una clase, la clase hace demasiado.
+
+La revisión de código humana es lo que queda después de las herramientas, y debería centrarse en lo que ninguna mira:
+
+- ¿El cambio hace lo que dice el PR? ¿Hay una prueba que lo demuestre?
+- ¿Respeta las capas del módulo 7? (Un `import 'package:dio/dio.dart'` en un widget es un comentario seguro.)
+- ¿Los nombres dicen lo que hacen?
+- ¿Qué pasa en el caso de error, sin red, con la lista vacía?
+
+Lo que el analizador ya comprueba (formato, `const`, comillas) no se discute en una revisión: si molesta, se activa la regla.
+
+## Convenciones de nombres y de commits
+
+### Nombres
+
+Las de Effective Dart, que el analizador comprueba en parte (`camel_case_types`, `file_names` y `non_constant_identifier_names` vienen en `lints/recommended`):
+
+| Qué | Estilo | Ejemplo |
+|---|---|---|
+| Clases, enums, typedefs, extensiones | `UpperCamelCase` | `RepositorioRuta`, `EstadoRepaso` |
+| Variables, funciones, parámetros, constantes | `lowerCamelCase` | `obtenerModulos`, `duracionMaxima` |
+| Archivos, carpetas, paquetes | `snake_case` | `repositorio_ruta.dart` |
+| Privado a la biblioteca | prefijo `_` | `_cargar`, `_PantallaRutaState` |
+
+Dos más que no comprueba nadie: un archivo por clase pública importante, con el mismo nombre (`TarjetaModulo` en `tarjeta_modulo.dart`), y las pruebas en espejo de `lib/` con el sufijo `_test.dart` (`test/features/ruta/domain/completar_leccion_test.dart`). Las constantes no van en `MAYUSCULAS` en Dart, aunque vengas de Java.
+
+### Commits
+
+Conventional Commits da a cada mensaje un tipo al principio, para que el historial se lea de un vistazo y se pueda generar un registro de cambios:
+
+```
+feat(repaso): agrega el botón "Otra vez" al repaso
+fix(ruta): recarga el progreso al volver de un módulo
+test(ruta): golden de la tarjeta de módulo en claro y oscuro
+refactor(datos): separa la fuente remota del repositorio
+chore: activa strict-casts y corrige las conversiones
+docs: explica en el README cómo actualizar los goldens
+```
+
+Los tipos más usados son `feat`, `fix`, `test`, `refactor`, `docs` y `chore`. Un `!` después del tipo (`feat!:`) marca un cambio que rompe compatibilidad. Un commit hace una sola cosa: si el mensaje necesita un "y", probablemente son dos commits. Y separa los cambios mecánicos (un `dart fix --apply`, un `dart format`, unos goldens regenerados) de los cambios de lógica, para que quien revisa pueda saltarse los primeros y mirar con calma los segundos.
+
+<Quiz preguntas={[
+  {
+    p: "Activas `strict-casts: true`. ¿Qué le pasa a `final int total = json['total'];` con `json` de tipo `Map<String, dynamic>`?",
+    opciones: ["Nada, sigue compilando", "Error de compilación: `dynamic` no se asigna a `int` sin una conversión explícita", "Un aviso de tipo info"],
+    correcta: 1,
+    explicacion: "Sin el modo estricto, la conversión es implícita y se comprueba al ejecutar. Con él, el analizador exige `as int` (o `as num` y `toInt()`)."
+  },
+  {
+    p: "Tu proyecto usa `flutter_lints` 6 sin más reglas. ¿Cuál de estos avisos **no** verás nunca?",
+    opciones: ["`use_build_context_synchronously`", "`avoid_print`", "`unawaited_futures`"],
+    correcta: 2,
+    explicacion: "`unawaited_futures` no está en `flutter_lints` ni en `lints/recommended`. Hay que activarla en `linter: rules:`."
+  },
+  {
+    p: "Quieres disparar una analítica sin esperar su respuesta, dentro de una función `async`, con `unawaited_futures` activa. ¿Qué escribes?",
+    opciones: ["`// ignore: unawaited_futures` encima de la llamada", "`unawaited(analitica.registrar('abrir'));`", "`await analitica.registrar('abrir');`"],
+    correcta: 1,
+    explicacion: "`unawaited` de `dart:async` expresa que no esperar es intencional, sin silenciar la regla. El `await` cambiaría el comportamiento y el `ignore` esconde la intención."
+  },
+  {
+    p: "El CI ejecuta `dart analyze` y pasa en verde, pero en tu editor ves tres avisos `prefer_const_constructors`. ¿Por qué?",
+    opciones: ["El CI usa otro `analysis_options.yaml`", "`dart analyze` no falla con avisos de tipo info salvo con `--fatal-infos`", "`dart analyze` no lee las reglas del linter"],
+    correcta: 1,
+    explicacion: "Por defecto `dart analyze` solo falla con warnings y errores. `flutter analyze` o `dart analyze --fatal-infos` fallan también con infos."
+  },
+  {
+    p: "¿Cuál de estos mensajes sigue Conventional Commits?",
+    opciones: ["`Arreglos varios en la ruta`", "`fix(ruta): recarga el progreso al volver de un módulo`", "`FIX: Ruta`"],
+    correcta: 1,
+    explicacion: "Tipo en minúsculas, ámbito opcional entre paréntesis y una descripción concreta de lo que cambia."
+  }
+]} />

@@ -1,0 +1,681 @@
+---
+titulo: injectable, entornos y carpetas por feature
+resumen: Cómo injectable genera los registros de get_it a partir de anotaciones y cuándo compensa, cómo registrar implementaciones distintas en dev, prod y test, y cómo repartir una app en features con data, domain y presentation.
+minutos: 30
+tarjetas:
+  - id: m7-injectable-anotaciones
+    frente: "¿A qué registro de get_it equivalen `@injectable`, `@singleton` y `@lazySingleton`?"
+    reverso: "`@injectable` es `registerFactory`, `@singleton` es `registerSingleton` y `@lazySingleton` es `registerLazySingleton`. Con `as: Interfaz` se registran por la interfaz."
+  - id: m7-injectable-module
+    frente: "¿Para qué sirve `@module` en injectable?"
+    reverso: "Para registrar clases que no son tuyas y no puedes anotar (`Dio`, `SharedPreferences`): una clase abstracta con getters o métodos anotados que dicen cómo crearlas."
+  - id: m7-entornos
+    frente: "¿Cómo registras un repositorio en memoria en dev y uno remoto en prod sin un `if` en cada pantalla?"
+    reverso: "En la raíz de composición: `configurarDependencias(entorno)` registra una implementación u otra de la misma interfaz según el entorno, que llega de `String.fromEnvironment('ENTORNO')`. El resto de la app solo conoce la interfaz."
+  - id: m7-capas-imports
+    frente: "En una estructura feature-first, ¿qué puede importar cada capa de una feature?"
+    reverso: "`presentation` importa `domain`; `data` importa `domain` (para implementar sus contratos); `domain` no importa ni `data`, ni `presentation`, ni Flutter. Otra feature solo usa lo que exporta el barrel, no sus carpetas internas."
+  - id: m7-barrel
+    frente: "¿Qué es un barrel file y qué no debería exportar?"
+    reverso: "Un archivo que reúne los `export` de una carpeta (`features/lecciones/lecciones.dart`) para importarla con una sola línea. No debería exportar las implementaciones de `data`: así nadie fuera de la feature depende de ellas."
+---
+
+Con get_it a mano ya tienes una raíz de composición ordenada. Esta lección responde a tres preguntas que aparecen cuando el proyecto crece: si conviene generar esos registros con `injectable`, cómo cambiar implementaciones según el entorno (datos de muestra en desarrollo, la API real en producción, falsos en las pruebas) y dónde va cada archivo para que las capas de la lección 1 se vean en las carpetas y no solo en tu cabeza.
+
+## injectable: los registros a partir de anotaciones
+
+`injectable` es un generador de código. Anotas cada clase con su ciclo de vida, ejecutas `build_runner` y el paquete escribe por ti la función que llama a `registerFactory`, `registerLazySingleton` y compañía, con las dependencias de cada constructor ya resueltas.
+
+<Nota tipo="dato">
+`injectable` y `build_runner` no están instalados en el campus, así que los bloques de esta sección no se ejecutan aquí. Los ejercicios hacen a mano lo mismo que genera el paquete, que es la mejor forma de saber qué hace por ti.
+</Nota>
+
+En un proyecto real se instala con un paquete normal (las anotaciones) y dos de desarrollo (el generador y la herramienta que lo ejecuta):
+
+```bash
+flutter pub add injectable dev:injectable_generator dev:build_runner
+```
+
+Las anotaciones van en las clases que ya tenías:
+
+```dart
+// No ejecutable en el campus: requiere injectable.
+import 'package:injectable/injectable.dart';
+
+@LazySingleton(as: RepositorioLecciones)
+class RepositorioLeccionesRemoto implements RepositorioLecciones {
+  RepositorioLeccionesRemoto(this._dio);
+
+  final Dio _dio;
+  // ...
+}
+
+@injectable
+class CompletarLeccion {
+  CompletarLeccion(this._repositorio);
+
+  final RepositorioLecciones _repositorio;
+  // ...
+}
+
+@injectable
+class LeccionesCubit extends Cubit<EstadoLecciones> {
+  LeccionesCubit(this._obtenerLecciones) : super(const EstadoLecciones.cargando());
+
+  final ObtenerLecciones _obtenerLecciones;
+}
+```
+
+| Anotación | Equivale a |
+|---|---|
+| `@injectable` | `registerFactory` |
+| `@singleton` | `registerSingleton` |
+| `@lazySingleton` | `registerLazySingleton` |
+| `@LazySingleton(as: Interfaz)` | `registerLazySingleton<Interfaz>` |
+| `@factoryParam` en un parámetro del constructor | `registerFactoryParam` |
+| `@preResolve` | Esperar el `Future` antes de registrar (como `registerSingletonAsync` más `allReady`) |
+
+### @module: clases que no son tuyas
+
+`Dio` o `SharedPreferences` no los puedes anotar porque su código no es tuyo. Para ellos existe `@module`: una clase abstracta cuyos getters dicen cómo crear cada objeto.
+
+```dart
+// No ejecutable en el campus: requiere injectable.
+@module
+abstract class ModuloExterno {
+  @lazySingleton
+  Dio get dio => Dio(BaseOptions(baseUrl: 'https://api.academia.test'));
+
+  @preResolve
+  Future<SharedPreferences> get preferencias => SharedPreferences.getInstance();
+}
+```
+
+### La raíz de composición generada
+
+Marcas una función como punto de entrada y ejecutas el generador:
+
+```dart
+// No ejecutable en el campus: requiere injectable.
+import 'package:get_it/get_it.dart';
+import 'package:injectable/injectable.dart';
+
+import 'dependencias.config.dart';
+
+final getIt = GetIt.instance;
+
+@InjectableInit()
+Future<void> configurarDependencias(String entorno) => getIt.init(environment: entorno);
+```
+
+```bash
+dart run build_runner build --delete-conflicting-outputs
+```
+
+El generador lee todas las anotaciones del proyecto y escribe `dependencias.config.dart` con una extensión sobre `GetIt` que tiene el método `init`. Su contenido, simplificado, se parece a lo que escribirías a mano:
+
+```dart
+// Simplificado: la forma exacta cambia entre versiones del generador.
+extension GetItInjectableX on GetIt {
+  Future<GetIt> init({String? environment}) async {
+    final gh = GetItHelper(this, environment);
+    final moduloExterno = _$ModuloExterno();
+    await gh.factoryAsync<SharedPreferences>(() => moduloExterno.preferencias, preResolve: true);
+    gh.lazySingleton<Dio>(() => moduloExterno.dio);
+    gh.lazySingleton<RepositorioLecciones>(() => RepositorioLeccionesRemoto(gh<Dio>()));
+    gh.factory<CompletarLeccion>(() => CompletarLeccion(gh<RepositorioLecciones>()));
+    return this;
+  }
+}
+```
+
+Cada vez que agregas una clase anotada o cambias un constructor, vuelves a ejecutar el generador (o dejas `dart run build_runner watch` corriendo). Si se te olvida, el código compila pero el registro nuevo no existe, y el error es el mismo "is not registered inside GetIt" de la lección anterior.
+
+```flutter ejercicio id="m7l5-traducir" titulo="Lo que generaría injectable, a mano"
+import 'package:dio/dio.dart';
+import 'package:get_it/get_it.dart';
+
+// Estas clases tendrían estas anotaciones en un proyecto con injectable:
+//
+//   @module abstract class ModuloExterno {
+//     @lazySingleton
+//     Dio get dio => Dio(BaseOptions(baseUrl: 'https://api.academia.test'));
+//   }
+//   @LazySingleton(as: RepositorioTarjetas)  class RepositorioTarjetasRemoto
+//   @injectable                              class ObtenerTarjetas
+//
+// Escribe a mano en configurarDependencias los registros que generaría.
+
+abstract class RepositorioTarjetas {
+  List<String> pendientes();
+}
+
+class RepositorioTarjetasRemoto implements RepositorioTarjetas {
+  RepositorioTarjetasRemoto(this.dio);
+
+  final Dio dio;
+
+  @override
+  List<String> pendientes() => ['m7-getit-donde', 'm7-barrel'];
+}
+
+class ObtenerTarjetas {
+  ObtenerTarjetas(this.repositorio);
+
+  final RepositorioTarjetas repositorio;
+
+  List<String> call() => repositorio.pendientes();
+}
+
+final getIt = GetIt.instance;
+
+void configurarDependencias() {}
+```
+
+```dart prueba para="m7l5-traducir"
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  setUp(() async {
+    await getIt.reset();
+    configurarDependencias();
+  });
+
+  test('Dio es un singleton perezoso con la URL base de la academia', () {
+    expect(getIt.checkLazySingletonInstanceExists<Dio>(), isFalse);
+    final dio = getIt<Dio>();
+    expect(dio.options.baseUrl, 'https://api.academia.test');
+    expect(identical(dio, getIt<Dio>()), isTrue);
+  });
+
+  test('el repositorio se registra por la interfaz y recibe el Dio registrado', () {
+    final repositorio = getIt<RepositorioTarjetas>();
+    expect(repositorio, isA<RepositorioTarjetasRemoto>());
+    expect(identical((repositorio as RepositorioTarjetasRemoto).dio, getIt<Dio>()), isTrue);
+  });
+
+  test('ObtenerTarjetas es una factory', () {
+    expect(identical(getIt<ObtenerTarjetas>(), getIt<ObtenerTarjetas>()), isFalse);
+    expect(getIt<ObtenerTarjetas>()(), ['m7-getit-donde', 'm7-barrel']);
+  });
+}
+```
+
+```flutter solucion para="m7l5-traducir"
+import 'package:dio/dio.dart';
+import 'package:get_it/get_it.dart';
+
+abstract class RepositorioTarjetas {
+  List<String> pendientes();
+}
+
+class RepositorioTarjetasRemoto implements RepositorioTarjetas {
+  RepositorioTarjetasRemoto(this.dio);
+
+  final Dio dio;
+
+  @override
+  List<String> pendientes() => ['m7-getit-donde', 'm7-barrel'];
+}
+
+class ObtenerTarjetas {
+  ObtenerTarjetas(this.repositorio);
+
+  final RepositorioTarjetas repositorio;
+
+  List<String> call() => repositorio.pendientes();
+}
+
+final getIt = GetIt.instance;
+
+void configurarDependencias() {
+  getIt.registerLazySingleton<Dio>(() => Dio(BaseOptions(baseUrl: 'https://api.academia.test')));
+  getIt.registerLazySingleton<RepositorioTarjetas>(() => RepositorioTarjetasRemoto(getIt()));
+  getIt.registerFactory<ObtenerTarjetas>(() => ObtenerTarjetas(getIt()));
+}
+```
+
+### ¿Compensa?
+
+| | A mano | injectable |
+|---|---|---|
+| Configuración | Ninguna, solo get_it | Dos paquetes de desarrollo y un paso de generación |
+| Al agregar una clase | Una línea en `configurarDependencias()` | Una anotación y volver a generar |
+| Dónde se ve el ciclo de vida | En un solo archivo, todo junto | Junto a cada clase |
+| Errores | Se ven en el archivo de registros | Algunos aparecen al generar, otros al ejecutar si olvidaste generar |
+| Dependencias en las clases | Ninguna | Las clases importan `package:injectable` para las anotaciones |
+
+Una regla razonable: empieza a mano. Con unas pocas decenas de registros, `configurarDependencias()` cabe en una pantalla y se lee de un vistazo, que vale más que ahorrarte líneas. Cuando el archivo pasa de cien líneas, varios equipos tocan registros a la vez o los conflictos de merge en ese archivo se vuelven frecuentes, injectable empieza a pagar su costo. Ten en cuenta también que las anotaciones meten un import de un paquete de inyección en tus clases de dominio, justo lo que las capas intentaban evitar; muchos equipos aceptan ese precio porque las anotaciones no hacen nada en tiempo de ejecución.
+
+## Entornos: una interfaz, varias implementaciones
+
+En desarrollo quieres datos de muestra que no dependan de la red; en producción, la API real; en las pruebas, falsos controlados. Como todo el mundo depende de la interfaz `RepositorioLecciones`, basta con decidir en la raíz de composición qué implementación se registra.
+
+Con injectable se hace con la propiedad `env`:
+
+```dart
+// No ejecutable en el campus: requiere injectable.
+@LazySingleton(as: RepositorioLecciones, env: [Environment.dev])
+class RepositorioLeccionesEnMemoria implements RepositorioLecciones { /* ... */ }
+
+@LazySingleton(as: RepositorioLecciones, env: [Environment.prod])
+class RepositorioLeccionesRemoto implements RepositorioLecciones { /* ... */ }
+```
+
+y `getIt.init(environment: Environment.dev)` registra solo las clases de ese entorno (más las que no tienen `env`). A mano es un `switch` sobre un enum:
+
+```dart
+enum Entorno { dev, prod, test }
+
+void configurarDependencias(Entorno entorno) {
+  switch (entorno) {
+    case Entorno.dev:
+      getIt.registerLazySingleton<RepositorioLecciones>(() => RepositorioLeccionesEnMemoria());
+    case Entorno.prod:
+      getIt.registerLazySingleton<Dio>(() => Dio(BaseOptions(baseUrl: 'https://api.academia.test')));
+      getIt.registerLazySingleton<RepositorioLecciones>(() => RepositorioLeccionesRemoto(getIt()));
+    case Entorno.test:
+      getIt.registerLazySingleton<RepositorioLecciones>(() => RepositorioLeccionesFalso());
+  }
+  getIt.registerFactory<CompletarLeccion>(() => CompletarLeccion(getIt()));
+}
+```
+
+El `switch` sobre un enum es exhaustivo (módulo 2): si mañana agregas `Entorno.staging`, el compilador te marca este `switch` hasta que decidas qué se registra ahí.
+
+¿De dónde sale el entorno? De una constante de compilación, que se pasa al ejecutar o al compilar:
+
+```bash
+flutter run --dart-define=ENTORNO=prod
+```
+
+```dart
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  const nombre = String.fromEnvironment('ENTORNO', defaultValue: 'dev');
+  configurarDependencias(Entorno.desdeNombre(nombre));
+  await getIt.allReady();
+  runApp(const AppAcademia());
+}
+```
+
+<Nota tipo="cuidado">
+`String.fromEnvironment` solo funciona como `const`: el valor se fija al compilar. Un nombre mal escrito (`--dart-define=ENTORNO=produccion`) no da error por sí solo, y si tu código cae en un valor por defecto, publicarías una build de producción con datos de muestra. Convierte el texto en enum en un solo lugar y lanza un error con cualquier valor desconocido.
+</Nota>
+
+```flutter ejercicio id="m7l5-entornos" titulo="Registrar según el entorno"
+import 'package:dio/dio.dart';
+import 'package:get_it/get_it.dart';
+
+abstract class RepositorioLecciones {
+  List<String> titulos();
+}
+
+class RepositorioLeccionesEnMemoria implements RepositorioLecciones {
+  @override
+  List<String> titulos() => ['Lección de muestra 1', 'Lección de muestra 2'];
+}
+
+class RepositorioLeccionesRemoto implements RepositorioLecciones {
+  RepositorioLeccionesRemoto(this.dio);
+
+  final Dio dio;
+
+  @override
+  List<String> titulos() => throw UnimplementedError('pide los títulos a la API');
+}
+
+class RepositorioLeccionesFalso implements RepositorioLecciones {
+  @override
+  List<String> titulos() => [];
+}
+
+// 1. desdeNombre convierte 'dev', 'prod' o 'test' en su valor y lanza
+//    ArgumentError con cualquier otro texto (hoy devuelve siempre dev).
+// 2. configurarDependencias registra RepositorioLecciones según el entorno:
+//    dev: EnMemoria. prod: Remoto, con un Dio registrado como singleton perezoso.
+//    test: Falso. Dio solo se registra en prod.
+enum Entorno {
+  dev,
+  prod,
+  test;
+
+  static Entorno desdeNombre(String nombre) => Entorno.dev;
+}
+
+final getIt = GetIt.instance;
+
+void configurarDependencias(Entorno entorno) {
+  getIt.registerLazySingleton<RepositorioLecciones>(() => RepositorioLeccionesEnMemoria());
+}
+```
+
+```dart prueba para="m7l5-entornos"
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  setUp(() async => getIt.reset());
+
+  test('desdeNombre reconoce los tres entornos', () {
+    expect(Entorno.desdeNombre('dev'), Entorno.dev);
+    expect(Entorno.desdeNombre('prod'), Entorno.prod);
+    expect(Entorno.desdeNombre('test'), Entorno.test);
+  });
+
+  test('desdeNombre rechaza un nombre desconocido', () {
+    expect(() => Entorno.desdeNombre('produccion'), throwsArgumentError);
+  });
+
+  test('en dev se usa el repositorio en memoria y no hay Dio', () {
+    configurarDependencias(Entorno.dev);
+    expect(getIt<RepositorioLecciones>(), isA<RepositorioLeccionesEnMemoria>());
+    expect(getIt.isRegistered<Dio>(), isFalse);
+  });
+
+  test('en prod se usa el remoto con el Dio registrado', () {
+    configurarDependencias(Entorno.prod);
+    final repositorio = getIt<RepositorioLecciones>();
+    expect(repositorio, isA<RepositorioLeccionesRemoto>());
+    expect(identical((repositorio as RepositorioLeccionesRemoto).dio, getIt<Dio>()), isTrue);
+  });
+
+  test('en test se usa el falso', () {
+    configurarDependencias(Entorno.test);
+    expect(getIt<RepositorioLecciones>(), isA<RepositorioLeccionesFalso>());
+  });
+}
+```
+
+```flutter solucion para="m7l5-entornos"
+import 'package:dio/dio.dart';
+import 'package:get_it/get_it.dart';
+
+abstract class RepositorioLecciones {
+  List<String> titulos();
+}
+
+class RepositorioLeccionesEnMemoria implements RepositorioLecciones {
+  @override
+  List<String> titulos() => ['Lección de muestra 1', 'Lección de muestra 2'];
+}
+
+class RepositorioLeccionesRemoto implements RepositorioLecciones {
+  RepositorioLeccionesRemoto(this.dio);
+
+  final Dio dio;
+
+  @override
+  List<String> titulos() => throw UnimplementedError('pide los títulos a la API');
+}
+
+class RepositorioLeccionesFalso implements RepositorioLecciones {
+  @override
+  List<String> titulos() => [];
+}
+
+enum Entorno {
+  dev,
+  prod,
+  test;
+
+  static Entorno desdeNombre(String nombre) {
+    for (final entorno in Entorno.values) {
+      if (entorno.name == nombre) return entorno;
+    }
+    throw ArgumentError.value(nombre, 'nombre', 'Entorno desconocido; usa dev, prod o test');
+  }
+}
+
+final getIt = GetIt.instance;
+
+void configurarDependencias(Entorno entorno) {
+  switch (entorno) {
+    case Entorno.dev:
+      getIt.registerLazySingleton<RepositorioLecciones>(() => RepositorioLeccionesEnMemoria());
+    case Entorno.prod:
+      getIt.registerLazySingleton<Dio>(() => Dio(BaseOptions(baseUrl: 'https://api.academia.test')));
+      getIt.registerLazySingleton<RepositorioLecciones>(() => RepositorioLeccionesRemoto(getIt()));
+    case Entorno.test:
+      getIt.registerLazySingleton<RepositorioLecciones>(() => RepositorioLeccionesFalso());
+  }
+}
+```
+
+`Entorno.values.byName(nombre)` también existe y lanza `Invalid argument (name): No enum value with that name: "produccion"`. Sirve igual; escribir el bucle te deja un mensaje que además diga qué valores se aceptan.
+
+## Carpetas por feature
+
+En la lección 1 viste las dos formas de repartir el código en disco, por capa y por funcionalidad, y por qué la segunda escala mejor: agrupa lo que cambia junto. Aquí va la estructura completa de una app feature-first, con los nombres que vas a encontrar en casi todos los proyectos y tutoriales de Flutter: `features/` para las funcionalidades, `data`, `domain` y `presentation` para las capas, `core/` para lo compartido y `app/` para el arranque. En la lección 1 usaste `datos`, `dominio`, `presentacion` y `comun`; las dos convenciones funcionan igual. Lo que no funciona es mezclarlas: elige una por proyecto. Desde aquí, y en el laboratorio, usamos la de los proyectos reales.
+
+```
+lib/
+  main.dart                       entorno, configurarDependencias, allReady, runApp
+  app/
+    app.dart                      AppAcademia y el MaterialApp.router
+    router.dart                   las rutas de go_router
+    dependencias.dart             configurarDependencias(entorno): llama a cada feature
+    entorno.dart                  enum Entorno
+  core/
+    red/cliente_http.dart         el Dio configurado, interceptores
+    errores/fallo.dart            tipos de error compartidos
+    widgets/estado_vacio.dart     widgets que usan varias features
+  features/
+    lecciones/
+      domain/
+        leccion.dart              entidad
+        repositorio_lecciones.dart       contrato (clase abstracta)
+        completar_leccion.dart    caso de uso
+        obtener_lecciones.dart    caso de uso
+      data/
+        fuente_lecciones_memoria.dart
+        fuente_lecciones_remota.dart
+        leccion_dto.dart          lo que llega de la API, con fromJson
+        repositorio_lecciones_impl.dart  implementa el contrato
+      presentation/
+        lecciones_cubit.dart
+        lecciones_estado.dart
+        pantalla_lecciones.dart
+        fila_leccion.dart
+      dependencias.dart           registrarLecciones(GetIt getIt)
+      lecciones.dart              barrel: lo que la feature ofrece al resto
+    tarjetas/
+      domain/ data/ presentation/
+      dependencias.dart
+      tarjetas.dart
+test/
+  features/lecciones/...          refleja la estructura de lib/
+```
+
+Las reglas que hacen que esto funcione no las impone la carpeta, las impones tú:
+
+- `domain` no importa nada de `data`, de `presentation` ni de Flutter. Es Dart puro, se prueba con `test()` y sobrevive a un cambio de framework de interfaz.
+- `data` importa `domain` para implementar sus contratos. `presentation` importa `domain` para usar casos de uso y entidades. Ninguna de las dos importa a la otra.
+- `core` no importa nada de `features`. Si algo de `core` necesita una feature, está en el lugar equivocado.
+- Una feature no entra en las carpetas internas de otra. Si `tarjetas` necesita saber qué lecciones están completas, usa lo que `lecciones` exporta en su barrel (normalmente un contrato de `domain`).
+
+### Qué va en core y cómo se hablan dos features
+
+`core/` es para lo que no pertenece a ninguna funcionalidad: el cliente HTTP configurado, los tipos de error compartidos (la `Falla` y el `Resultado` de la lección 2), el tema, widgets genéricos como un estado vacío. La prueba es sencilla: si al borrar una feature algo de `core/` se queda sin usuarios, ese algo era de la feature. Y al revés: no muevas algo a `core/` "por si acaso"; muévelo cuando una segunda feature lo necesite.
+
+Cuando dos features se necesitan, la dependencia va en una sola dirección y a través de `domain`. `tarjetas` puede depender del contrato `RepositorioLecciones` que exporta `lecciones`, y get_it le entrega la implementación. Si además `lecciones` necesitara algo de `tarjetas`, tienes un ciclo: casi siempre significa que hay una tercera idea escondida (por ejemplo, "progreso") que merece su propia feature de la que dependan las dos.
+
+Parte una feature cuando sus pantallas ya no comparten entidades ni casos de uso, o cuando dos personas tocan la misma carpeta por motivos que no tienen nada que ver. Una feature con una sola pantalla está bien; una con doce pantallas y tres entidades sin relación probablemente son tres.
+
+### Nombres
+
+Archivos en `snake_case`, uno por clase importante, con el nombre de la clase: `LeccionesCubit` vive en `lecciones_cubit.dart`. Los sufijos dicen la capa sin abrir el archivo: `_cubit`, `_estado`, `pantalla_`, `repositorio_`, `fuente_`, `_dto`. Para las implementaciones, prefiere nombres que digan cómo funcionan (`RepositorioLeccionesRemoto`, `RepositorioLeccionesEnMemoria`) antes que un `Impl` que no dice nada; cuando solo hay una implementación, `Impl` es aceptable.
+
+### Barrel files
+
+Un barrel es un archivo que solo tiene `export`. Permite que el resto de la app importe la feature con una línea y, sobre todo, decide qué es público:
+
+```dart
+// lib/features/lecciones/lecciones.dart
+export 'domain/leccion.dart';
+export 'domain/repositorio_lecciones.dart';
+export 'presentation/pantalla_lecciones.dart';
+export 'dependencias.dart' show registrarLecciones;
+```
+
+`data/` no aparece: ninguna otra parte de la app debería saber que existe un `RepositorioLeccionesRemoto`. `show` y `hide` limitan qué nombres salen de un archivo exportado. Dos cuidados: no hagas un barrel gigante de toda la app (cualquier cambio en cualquier archivo invalida todo lo que lo importa y aparecen ciclos de imports), y dentro de la propia feature importa los archivos directamente, no tu propio barrel.
+
+### Cada feature registra lo suyo
+
+Con varias features, un solo `configurarDependencias()` de trescientas líneas vuelve a ser el problema que querías evitar. Que cada feature tenga su función de registro, y que la raíz solo las llame en orden:
+
+```dart
+// lib/app/dependencias.dart
+void configurarDependencias(GetIt getIt, Entorno entorno) {
+  registrarCore(getIt, entorno);
+  registrarLecciones(getIt, entorno);
+  registrarTarjetas(getIt);
+}
+```
+
+Las funciones reciben el contenedor por parámetro en vez de usar `GetIt.instance` por dentro. Es inyección por constructor aplicada a la propia configuración: en una prueba puedes pasarles `GetIt.asNewInstance()`, un contenedor nuevo y vacío que no comparte nada con el global.
+
+```flutter ejercicio id="m7l5-features" titulo="Registros por feature"
+import 'package:get_it/get_it.dart';
+
+// Feature lecciones
+abstract class RepositorioLecciones {
+  Set<String> completadas();
+}
+
+class RepositorioLeccionesEnMemoria implements RepositorioLecciones {
+  @override
+  Set<String> completadas() => {'m7l1', 'm7l2'};
+}
+
+// Feature tarjetas: usa el contrato de lecciones, no su implementación.
+class ObtenerTarjetasPendientes {
+  ObtenerTarjetasPendientes(this.lecciones);
+
+  final RepositorioLecciones lecciones;
+
+  List<String> call() => [for (final id in lecciones.completadas()) 'tarjetas de $id'];
+}
+
+// Las dos funciones registran en el contenedor global en vez de en el que
+// reciben, así que una prueba con GetIt.asNewInstance() no ve nada.
+// 1. Haz que registrarLecciones y registrarTarjetas usen su parámetro.
+// 2. configurarDependencias debe llamar a las dos.
+void registrarLecciones(GetIt getIt) {
+  GetIt.I.registerLazySingleton<RepositorioLecciones>(() => RepositorioLeccionesEnMemoria());
+}
+
+void registrarTarjetas(GetIt getIt) {
+  GetIt.I.registerFactory<ObtenerTarjetasPendientes>(() => ObtenerTarjetasPendientes(GetIt.I()));
+}
+
+void configurarDependencias(GetIt getIt) {
+  registrarLecciones(getIt);
+}
+```
+
+```dart prueba para="m7l5-features"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:get_it/get_it.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  setUp(() async => GetIt.I.reset());
+
+  test('registrarLecciones usa el contenedor que recibe', () {
+    final contenedor = GetIt.asNewInstance();
+    registrarLecciones(contenedor);
+    expect(contenedor<RepositorioLecciones>(), isA<RepositorioLeccionesEnMemoria>());
+    expect(GetIt.I.isRegistered<RepositorioLecciones>(), isFalse,
+        reason: 'el contenedor global no debería tocarse');
+  });
+
+  test('configurarDependencias registra las dos features', () {
+    final contenedor = GetIt.asNewInstance();
+    configurarDependencias(contenedor);
+    expect(contenedor<ObtenerTarjetasPendientes>()(), ['tarjetas de m7l1', 'tarjetas de m7l2']);
+    expect(GetIt.I.isRegistered<ObtenerTarjetasPendientes>(), isFalse);
+  });
+
+  test('tarjetas recibe el repositorio del mismo contenedor', () {
+    final contenedor = GetIt.asNewInstance();
+    configurarDependencias(contenedor);
+    expect(
+      identical(contenedor<ObtenerTarjetasPendientes>().lecciones, contenedor<RepositorioLecciones>()),
+      isTrue,
+    );
+  });
+}
+```
+
+```flutter solucion para="m7l5-features"
+import 'package:get_it/get_it.dart';
+
+abstract class RepositorioLecciones {
+  Set<String> completadas();
+}
+
+class RepositorioLeccionesEnMemoria implements RepositorioLecciones {
+  @override
+  Set<String> completadas() => {'m7l1', 'm7l2'};
+}
+
+class ObtenerTarjetasPendientes {
+  ObtenerTarjetasPendientes(this.lecciones);
+
+  final RepositorioLecciones lecciones;
+
+  List<String> call() => [for (final id in lecciones.completadas()) 'tarjetas de $id'];
+}
+
+void registrarLecciones(GetIt getIt) {
+  getIt.registerLazySingleton<RepositorioLecciones>(() => RepositorioLeccionesEnMemoria());
+}
+
+void registrarTarjetas(GetIt getIt) {
+  getIt.registerFactory<ObtenerTarjetasPendientes>(() => ObtenerTarjetasPendientes(getIt()));
+}
+
+void configurarDependencias(GetIt getIt) {
+  registrarLecciones(getIt);
+  registrarTarjetas(getIt);
+}
+```
+
+Un detalle del código inicial: `ObtenerTarjetasPendientes(GetIt.I())` dentro de `registrarTarjetas` resolvía el repositorio en el contenedor global aunque el registro estuviera en otro. Con contenedores separados, cada `getIt()` debe referirse al que recibiste.
+
+<Quiz preguntas={[
+  {
+    p: "Anotas una clase nueva con `@injectable`, compilas y al abrir la pantalla falla con \"is not registered inside GetIt\". ¿Qué es lo más probable?",
+    opciones: ["`@injectable` registra singletons y había que usar `@lazySingleton`", "No volviste a ejecutar `build_runner` y el archivo generado no incluye la clase", "injectable no funciona con Cubits"],
+    correcta: 1,
+    explicacion: "Las anotaciones no hacen nada solas: el registro existe solo en el `.config.dart` generado. Sin regenerar, la clase nueva no está."
+  },
+  {
+    p: "¿Cómo registras `Dio`, que no es tuyo y no puedes anotar, con injectable?",
+    opciones: ["Con un `@module` que tiene un getter anotado con `@lazySingleton` que devuelve el `Dio`", "Copiando el código de `Dio` a tu proyecto para anotarlo", "No se puede, hay que usar get_it a mano para todo el proyecto"],
+    correcta: 0,
+    explicacion: "`@module` existe para esto: describes cómo crear objetos de terceros y el generador los registra como cualquier otro."
+  },
+  {
+    p: "En una estructura feature-first, `features/lecciones/domain/completar_leccion.dart` importa `package:flutter/material.dart` para usar `debugPrint`. ¿Qué regla rompe?",
+    opciones: ["Ninguna, Flutter está disponible en todo el proyecto", "`domain` debe ser Dart puro: no importa Flutter, ni `data`, ni `presentation`", "Solo `core` puede importar Flutter"],
+    correcta: 1,
+    explicacion: "El dominio se prueba con `test()` y no debería depender del framework de interfaz. Si necesitas registrar mensajes, inyecta un contrato de registro."
+  },
+  {
+    p: "El barrel `features/lecciones/lecciones.dart` exporta `data/repositorio_lecciones_remoto.dart`. ¿Cuál es el problema?",
+    opciones: ["Ninguno, así es más cómodo importar", "Otras features pueden empezar a depender de la implementación remota en vez del contrato", "Dart no permite exportar clases que implementan interfaces"],
+    correcta: 1,
+    explicacion: "El barrel define la superficie pública de la feature. Si incluye `data`, el contrato deja de proteger a los demás de los cambios de implementación."
+  },
+  {
+    p: "Alguien ejecuta `flutter run --dart-define=ENTORNO=produccion` y tu `main` hace `const nombre = String.fromEnvironment('ENTORNO', defaultValue: 'dev')`. ¿Qué conviene que pase?",
+    opciones: ["Que la app arranque en dev, porque es el valor por defecto", "Que la conversión a `Entorno` lance un error porque 'produccion' no es un entorno conocido", "Que se use prod porque el nombre se parece"],
+    correcta: 1,
+    explicacion: "El valor por defecto solo aplica si no pasas la variable. Un nombre desconocido es un error de configuración, y es mejor que falle al arrancar que publicar con datos de muestra."
+  }
+]} />

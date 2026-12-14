@@ -1,0 +1,1138 @@
+---
+titulo: Pruebas de integración
+resumen: Probar la app completa en un dispositivo real con integration_test, recorrer flujos de varias pantallas con datos falsos inyectados y escribir pruebas de extremo a extremo que no fallen por azar.
+minutos: 35
+tarjetas:
+  - id: m10-integracion-binding
+    frente: "¿Qué hace `IntegrationTestWidgetsFlutterBinding.ensureInitialized()` y dónde va?"
+    reverso: "Crea el binding de integración (tiempo real, pintado en el dispositivo, resultados enviados a la herramienta). Va como primera línea de `main`, antes de cualquier `testWidgets`."
+  - id: m10-integracion-web
+    frente: "¿Cómo corres una prueba de `integration_test/` en Chrome?"
+    reverso: "Con `flutter drive --driver=test_driver/integration_test.dart --target=integration_test/x_test.dart -d chrome` y chromedriver corriendo. `flutter test integration_test` no admite dispositivos web."
+  - id: m10-integracion-estado-global
+    frente: "Una prueba de flujo pasa sola y falla después de otra. ¿Qué buscas primero?"
+    reverso: "Estado global que sobrevive entre pruebas: un `GoRouter` en una variable de nivel superior, un singleton, get_it sin `reset`, `SharedPreferences` sin `setMockInitialValues`."
+  - id: m10-integracion-espera
+    frente: "¿Por qué `pump(const Duration(seconds: 2))` es una mala espera en una prueba de extremo a extremo?"
+    reverso: "Porque adivina cuánto tarda. Si el servidor tarda más, falla; si tarda menos, desperdicia tiempo. Espera una condición: bombea en pasos cortos hasta que aparezca el widget, con un máximo."
+  - id: m10-integracion-robot
+    frente: "¿Qué es un robot (u objeto de página) en una prueba de flujo?"
+    reverso: "Una clase que envuelve al `WidgetTester` con acciones del usuario (`abrirModulo`, `completarLeccion`) y comprobaciones. Si cambia un widget, se arregla el robot y no cada prueba."
+---
+
+Las pruebas de widget de la lección 3 pintan una pantalla aislada en un entorno simulado: superficie de 800 × 600, reloj falso, sin plugins ni sistema operativo. Son rápidas y cubren casi todo. Lo que no cubren es la app entera funcionando en un dispositivo: que el arranque en `main` registre bien las dependencias, que el plugin de `shared_preferences` guarde de verdad en Android, que el teclado no tape el botón de enviar en un teléfono pequeño. Para eso están las pruebas de integración. En esta lección ves el paquete `integration_test`, qué conviene probar con él y, sobre todo, cómo escribir pruebas de flujos completos que no se rompan por azar. Los ejercicios recorren flujos de varias pantallas con go_router y un repositorio falso, que es lo más cercano a una prueba de integración que se puede ejecutar en el campus.
+
+## El paquete integration_test
+
+`integration_test` viene con el SDK de Flutter: no se descarga de pub, se declara apuntando al SDK.
+
+```yaml
+# pubspec.yaml
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  integration_test:
+    sdk: flutter
+```
+
+Las pruebas viven en su propia carpeta, `integration_test/`, al lado de `test/`. Se escriben con la misma API que ya conoces (`testWidgets`, `find`, `tester.tap`) y una línea más al principio:
+
+```dart
+// integration_test/completar_leccion_test.dart
+// No ejecutable en el campus: necesita un dispositivo.
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:integration_test/integration_test.dart';
+import 'package:ruta_flutter/app/app.dart';
+import 'package:ruta_flutter/features/ruta/data/fuente_contenido_memoria.dart';
+
+void main() {
+  IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+
+  testWidgets('completar una lección actualiza la ruta', (tester) async {
+    await tester.pumpWidget(AppAcademia(fuente: FuenteContenidoMemoria.demo()));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('modulo-10')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Completar lección'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('4 de 6 lecciones'), findsOneWidget);
+  });
+}
+```
+
+### Qué cambia el binding
+
+El binding es el objeto que conecta el framework con el motor (lo viste con `WidgetsFlutterBinding.ensureInitialized()` en el módulo 8). En `flutter test`, `testWidgets` crea un `AutomatedTestWidgetsFlutterBinding`: reloj falso, superficie simulada, nada de plataforma real. `IntegrationTestWidgetsFlutterBinding` es un binding "en vivo":
+
+- El tiempo es real. `tester.pump(const Duration(seconds: 1))` espera un segundo de verdad.
+- La app se pinta en la pantalla del dispositivo, con sus fuentes, su tamaño y sus plugins.
+- Al terminar, envía los resultados a la herramienta que lanzó la prueba (`flutter test`, `flutter drive` o la instrumentación nativa de Android e iOS).
+
+Va como **primera línea de `main`**. `testWidgets` llama por dentro a `TestWidgetsFlutterBinding.ensureInitialized()`, que crea el binding automático si todavía no hay uno; si el de integración no existe antes, ya no hay manera de cambiarlo.
+
+### Cómo se ejecutan
+
+| Dónde | Comando |
+|---|---|
+| Un emulador, un teléfono conectado o el escritorio | `flutter test integration_test` (o `flutter test integration_test/completar_leccion_test.dart -d windows`) |
+| Chrome | `flutter drive --driver=test_driver/integration_test.dart --target=integration_test/completar_leccion_test.dart -d chrome` |
+
+`flutter test integration_test` compila la app para el dispositivo elegido, la instala, ejecuta las pruebas y muestra los resultados como cualquier `flutter test`. Es lento (compilar e instalar lleva de decenas de segundos a minutos), por eso estas pruebas son pocas.
+
+Para la web, `flutter test` rechaza el dispositivo con `Web devices are not supported for integration tests yet.` y hay que usar `flutter drive`, que necesita dos piezas más: el archivo del driver y chromedriver corriendo en el puerto 4444 (`chromedriver --port=4444`, de la misma versión que tu Chrome).
+
+```dart
+// test_driver/integration_test.dart
+import 'package:integration_test/integration_test_driver.dart';
+
+Future<void> main() => integrationDriver();
+```
+
+<Nota tipo="dato">
+En este campus no hay dispositivos ni chromedriver, así que ningún ejemplo con `integration_test` se ha ejecutado aquí. En tu proyecto, `flutter test integration_test -d windows` funciona sin emulador si tienes el escritorio de Windows activado, y es la forma más rápida de probar el paquete.
+</Nota>
+
+## Qué cubre una prueba de integración
+
+| Prueba de widget | Prueba de integración |
+|---|---|
+| Una pantalla o un flujo con dependencias falsas | La app arrancando desde su `main` (o casi) |
+| Superficie de 800 × 600 y fuente Ahem | La pantalla, las fuentes y la densidad reales del dispositivo |
+| Plugins simulados (`setMockInitialValues`) o ausentes | Plugins reales: almacenamiento, permisos, cámara, notificaciones |
+| Reloj falso: `pump` avanza el tiempo al instante | Tiempo real |
+| Milisegundos por prueba | Minutos por ejecución |
+
+Lo que solo atrapa una prueba de integración: un plugin que no está configurado para una plataforma (`MissingPluginException`), un registro de dependencias que falta en el `main` real, el rendimiento al desplazar una lista larga en un teléfono de gama baja, un permiso del sistema. Lo que **no** necesita una prueba de integración: la regla de negocio de completar una lección (prueba unitaria del caso de uso) o que el botón se desactive sin texto (prueba de widget). Una buena suite tiene muchas unitarias, bastantes de widget y un puñado de integración que recorren los caminos críticos: arrancar, iniciar sesión, completar la acción principal de la app.
+
+## Flujos completos con datos falsos
+
+Una prueba de integración con el servidor real es una prueba de dos sistemas a la vez: si el servidor está caído o alguien borró los datos de prueba, tu app "falla" sin haber cambiado. La forma habitual es probar la app completa pero con la capa de datos sustituida, igual que en el módulo 7: la app recibe su repositorio (o su contenedor de get_it) desde fuera, y la prueba le pasa uno en memoria con datos conocidos.
+
+```dart
+// El main real
+void main() => runApp(AppAcademia(repositorio: RepositorioRutaApi(dio)));
+
+// La prueba de flujo
+await tester.pumpWidget(AppAcademia(repositorio: RepositorioFalso()));
+```
+
+Con eso, la prueba recorre varias pantallas con go_router (navegación real, no simulada) y el resultado depende solo de tu código. Esa misma prueba sirve como prueba de widget en `test/` y, con la línea del binding, como prueba de integración en `integration_test/`.
+
+El primer ejercicio es un error clásico que solo aparece al recorrer el flujo entero: cada pantalla por separado funciona.
+
+```flutter ejercicio id="m10l5-flujo" titulo="Volver con datos frescos"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+// El flujo: la Ruta lista los módulos, tocas uno, pulsas "Completar lección"
+// y vuelves. Al volver, la lista sigue mostrando el progreso viejo porque
+// PantallaRuta solo carga en initState. Haz que recargue al volver del módulo.
+
+class Modulo {
+  const Modulo({required this.numero, required this.titulo, required this.completadas, required this.total});
+
+  final int numero;
+  final String titulo;
+  final int completadas;
+  final int total;
+}
+
+abstract interface class RepositorioRuta {
+  Future<List<Modulo>> obtenerModulos();
+  Future<void> completarLeccion(int numero);
+}
+
+class AppAcademia extends StatefulWidget {
+  const AppAcademia({super.key, required this.repositorio});
+
+  final RepositorioRuta repositorio;
+
+  @override
+  State<AppAcademia> createState() => _AppAcademiaState();
+}
+
+class _AppAcademiaState extends State<AppAcademia> {
+  late final GoRouter _router = GoRouter(
+    routes: [
+      GoRoute(
+        path: '/',
+        builder: (context, state) => PantallaRuta(repositorio: widget.repositorio),
+        routes: [
+          GoRoute(
+            path: 'modulo/:numero',
+            builder: (context, state) => PantallaModulo(
+              repositorio: widget.repositorio,
+              numero: int.parse(state.pathParameters['numero']!),
+            ),
+          ),
+        ],
+      ),
+    ],
+  );
+
+  @override
+  void dispose() {
+    _router.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => MaterialApp.router(routerConfig: _router);
+}
+
+class PantallaRuta extends StatefulWidget {
+  const PantallaRuta({super.key, required this.repositorio});
+
+  final RepositorioRuta repositorio;
+
+  @override
+  State<PantallaRuta> createState() => _PantallaRutaState();
+}
+
+class _PantallaRutaState extends State<PantallaRuta> {
+  List<Modulo>? _modulos;
+
+  @override
+  void initState() {
+    super.initState();
+    _cargar();
+  }
+
+  Future<void> _cargar() async {
+    final modulos = await widget.repositorio.obtenerModulos();
+    if (!mounted) return;
+    setState(() => _modulos = modulos);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final modulos = _modulos;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Ruta')),
+      body: modulos == null
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              children: [
+                for (final modulo in modulos)
+                  ListTile(
+                    key: ValueKey('modulo-${modulo.numero}'),
+                    title: Text(modulo.titulo),
+                    subtitle: Text('${modulo.completadas} de ${modulo.total} lecciones'),
+                    onTap: () => context.push('/modulo/${modulo.numero}'),
+                  ),
+              ],
+            ),
+    );
+  }
+}
+
+class PantallaModulo extends StatelessWidget {
+  const PantallaModulo({super.key, required this.repositorio, required this.numero});
+
+  final RepositorioRuta repositorio;
+  final int numero;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text('Módulo $numero')),
+      body: Center(
+        child: FilledButton(
+          onPressed: () async {
+            await repositorio.completarLeccion(numero);
+            if (context.mounted) context.pop();
+          },
+          child: const Text('Completar lección'),
+        ),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m10l5-flujo"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+class RepositorioFalso implements RepositorioRuta {
+  final Map<int, Modulo> modulos = {
+    10: const Modulo(numero: 10, titulo: 'Calidad', completadas: 3, total: 6),
+    11: const Modulo(numero: 11, titulo: 'Rendimiento', completadas: 0, total: 5),
+  };
+  final List<int> completadas = [];
+
+  @override
+  Future<List<Modulo>> obtenerModulos() async => modulos.values.toList();
+
+  @override
+  Future<void> completarLeccion(int numero) async {
+    completadas.add(numero);
+    final m = modulos[numero]!;
+    modulos[numero] = Modulo(numero: m.numero, titulo: m.titulo, completadas: m.completadas + 1, total: m.total);
+  }
+}
+
+Finder progresoDe(int numero, String texto) =>
+    find.descendant(of: find.byKey(ValueKey('modulo-$numero')), matching: find.text(texto));
+
+void main() {
+  testWidgets('completar una lección y volver muestra el progreso nuevo', (tester) async {
+    final repositorio = RepositorioFalso();
+    await tester.pumpWidget(AppAcademia(repositorio: repositorio));
+    await tester.pumpAndSettle();
+    expect(progresoDe(10, '3 de 6 lecciones'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('modulo-10')));
+    await tester.pumpAndSettle();
+    expect(find.text('Módulo 10'), findsOneWidget);
+
+    await tester.tap(find.text('Completar lección'));
+    await tester.pumpAndSettle();
+
+    expect(repositorio.completadas, [10]);
+    expect(find.text('Ruta'), findsOneWidget);
+    expect(progresoDe(10, '4 de 6 lecciones'), findsOneWidget);
+  });
+
+  testWidgets('volver sin completar no cambia nada', (tester) async {
+    final repositorio = RepositorioFalso();
+    await tester.pumpWidget(AppAcademia(repositorio: repositorio));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('modulo-11')));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    expect(repositorio.completadas, isEmpty);
+    expect(progresoDe(11, '0 de 5 lecciones'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m10l5-flujo"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+class Modulo {
+  const Modulo({required this.numero, required this.titulo, required this.completadas, required this.total});
+
+  final int numero;
+  final String titulo;
+  final int completadas;
+  final int total;
+}
+
+abstract interface class RepositorioRuta {
+  Future<List<Modulo>> obtenerModulos();
+  Future<void> completarLeccion(int numero);
+}
+
+class AppAcademia extends StatefulWidget {
+  const AppAcademia({super.key, required this.repositorio});
+
+  final RepositorioRuta repositorio;
+
+  @override
+  State<AppAcademia> createState() => _AppAcademiaState();
+}
+
+class _AppAcademiaState extends State<AppAcademia> {
+  late final GoRouter _router = GoRouter(
+    routes: [
+      GoRoute(
+        path: '/',
+        builder: (context, state) => PantallaRuta(repositorio: widget.repositorio),
+        routes: [
+          GoRoute(
+            path: 'modulo/:numero',
+            builder: (context, state) => PantallaModulo(
+              repositorio: widget.repositorio,
+              numero: int.parse(state.pathParameters['numero']!),
+            ),
+          ),
+        ],
+      ),
+    ],
+  );
+
+  @override
+  void dispose() {
+    _router.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => MaterialApp.router(routerConfig: _router);
+}
+
+class PantallaRuta extends StatefulWidget {
+  const PantallaRuta({super.key, required this.repositorio});
+
+  final RepositorioRuta repositorio;
+
+  @override
+  State<PantallaRuta> createState() => _PantallaRutaState();
+}
+
+class _PantallaRutaState extends State<PantallaRuta> {
+  List<Modulo>? _modulos;
+
+  @override
+  void initState() {
+    super.initState();
+    _cargar();
+  }
+
+  Future<void> _cargar() async {
+    final modulos = await widget.repositorio.obtenerModulos();
+    if (!mounted) return;
+    setState(() => _modulos = modulos);
+  }
+
+  Future<void> _abrir(Modulo modulo) async {
+    await context.push('/modulo/${modulo.numero}');
+    await _cargar();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final modulos = _modulos;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Ruta')),
+      body: modulos == null
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              children: [
+                for (final modulo in modulos)
+                  ListTile(
+                    key: ValueKey('modulo-${modulo.numero}'),
+                    title: Text(modulo.titulo),
+                    subtitle: Text('${modulo.completadas} de ${modulo.total} lecciones'),
+                    onTap: () => _abrir(modulo),
+                  ),
+              ],
+            ),
+    );
+  }
+}
+
+class PantallaModulo extends StatelessWidget {
+  const PantallaModulo({super.key, required this.repositorio, required this.numero});
+
+  final RepositorioRuta repositorio;
+  final int numero;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text('Módulo $numero')),
+      body: Center(
+        child: FilledButton(
+          onPressed: () async {
+            await repositorio.completarLeccion(numero);
+            if (context.mounted) context.pop();
+          },
+          child: const Text('Completar lección'),
+        ),
+      ),
+    );
+  }
+}
+```
+
+`context.push` devuelve un `Future` que se completa cuando la ruta se cierra, así que esperar el `push` y recargar es la forma mínima de arreglarlo. En la app real, con el Cubit del módulo 6, lo natural es que el repositorio avise de los cambios (un `Stream`) o que la pantalla del módulo llame al Cubit de la Ruta. Lo importante aquí es que la prueba que recorre el flujo atrapa el error y las pruebas de cada pantalla por separado no.
+
+## Pruebas frágiles y cómo evitarlas
+
+Una prueba frágil (en inglés, *flaky*) falla a veces sin que el código haya cambiado. Las de extremo a extremo tienen más papeletas porque tocan más cosas: tiempo real, red, estado que sobrevive, animaciones. Una prueba que falla una vez de cada veinte es peor que no tener prueba: el equipo aprende a darle a "reintentar" y deja de leer los fallos, incluidos los de verdad.
+
+Las causas más comunes y su remedio:
+
+| Causa | Remedio |
+|---|---|
+| Estado global entre pruebas (router, singletons, get_it, preferencias) | Crear todo dentro de la app o en `setUp`; `getIt.reset()`, `setMockInitialValues` |
+| Esperas fijas (`pump(seconds: 2)`, `Future.delayed`) | Esperar una condición con un máximo |
+| Servidor real o datos compartidos | Repositorio falso o un servidor de pruebas que la prueba prepara y limpia |
+| Orden entre pruebas (una deja datos que otra usa) | Cada prueba prepara su propio estado desde cero |
+| Buscar por texto que cambia (traducciones, mayúsculas) | Buscar por `Key` en los puntos de interacción |
+| Animaciones infinitas con `pumpAndSettle` | `pump(duración)` o esperar una condición |
+
+### Estado global
+
+Una nota de la lección 3 lo adelantó: los objetos creados fuera de la prueba se comparten entre todas. Un `GoRouter` en una variable de nivel superior es el ejemplo más frecuente, porque así lo muestran muchos tutoriales. El objeto vive mientras viva el proceso, y en `flutter test` todas las pruebas de un archivo comparten proceso. Con dos pruebas se ve enseguida: la primera navega a Ajustes; la segunda vuelve a pintar la app y **empieza en Ajustes**, porque el router recuerda su ubicación. La segunda prueba pasa sola y falla después de la primera.
+
+```flutter ejercicio id="m10l5-router" titulo="Un router por app"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+// El router vive en una variable global y recuerda la última ubicación
+// entre pruebas. Crea el GoRouter dentro del State de AppTienda (y libéralo
+// en dispose) para que cada app empiece en '/'.
+final router = GoRouter(
+  routes: [
+    GoRoute(path: '/', builder: (context, state) => const PantallaInicio()),
+    GoRoute(path: '/ajustes', builder: (context, state) => const PantallaAjustes()),
+  ],
+);
+
+class AppTienda extends StatelessWidget {
+  const AppTienda({super.key});
+
+  @override
+  Widget build(BuildContext context) => MaterialApp.router(routerConfig: router);
+}
+
+class PantallaInicio extends StatelessWidget {
+  const PantallaInicio({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Inicio')),
+      body: Center(
+        child: TextButton(
+          onPressed: () => context.push('/ajustes'),
+          child: const Text('Abrir ajustes'),
+        ),
+      ),
+    );
+  }
+}
+
+class PantallaAjustes extends StatelessWidget {
+  const PantallaAjustes({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(appBar: AppBar(title: const Text('Ajustes')));
+  }
+}
+```
+
+```dart prueba para="m10l5-router"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('desde el inicio se abren los ajustes', (tester) async {
+    await tester.pumpWidget(const AppTienda());
+    await tester.tap(find.text('Abrir ajustes'));
+    await tester.pumpAndSettle();
+    expect(find.text('Ajustes'), findsOneWidget);
+  });
+
+  // Corre después de la anterior, en el mismo proceso.
+  testWidgets('una app nueva empieza en el inicio', (tester) async {
+    await tester.pumpWidget(const AppTienda());
+    await tester.pumpAndSettle();
+    expect(find.text('Inicio'), findsOneWidget, reason: 'la app empezó donde la dejó la prueba anterior');
+  });
+}
+```
+
+```flutter solucion para="m10l5-router"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+class AppTienda extends StatefulWidget {
+  const AppTienda({super.key});
+
+  @override
+  State<AppTienda> createState() => _AppTiendaState();
+}
+
+class _AppTiendaState extends State<AppTienda> {
+  final _router = GoRouter(
+    routes: [
+      GoRoute(path: '/', builder: (context, state) => const PantallaInicio()),
+      GoRoute(path: '/ajustes', builder: (context, state) => const PantallaAjustes()),
+    ],
+  );
+
+  @override
+  void dispose() {
+    _router.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => MaterialApp.router(routerConfig: _router);
+}
+
+class PantallaInicio extends StatelessWidget {
+  const PantallaInicio({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Inicio')),
+      body: Center(
+        child: TextButton(
+          onPressed: () => context.push('/ajustes'),
+          child: const Text('Abrir ajustes'),
+        ),
+      ),
+    );
+  }
+}
+
+class PantallaAjustes extends StatelessWidget {
+  const PantallaAjustes({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(appBar: AppBar(title: const Text('Ajustes')));
+  }
+}
+```
+
+Crear el router en el State tiene otra ventaja: el `redirect` puede leer dependencias que la app recibe por constructor (la sesión, el repositorio), en vez de globales que la prueba no puede sustituir.
+
+### Esperar una condición, no un tiempo
+
+En una prueba de integración el tiempo es real: cargar los módulos puede tardar 300 ms en tu máquina y 3 s en el emulador del CI. Una espera fija (`await tester.pump(const Duration(seconds: 2))`) adivina, y cuando se equivoca la prueba falla o se vuelve lenta para nada.
+
+`pumpAndSettle` tampoco resuelve todos los casos. Bombea fotogramas hasta que no queda ninguno programado, y eso falla de dos maneras: con un indicador de carga sin `value` nunca deja de haber fotogramas y termina con un error de tiempo agotado; y mientras la app espera una respuesta de red sin animar nada, no hay fotogramas pendientes y `pumpAndSettle` vuelve **antes** de que lleguen los datos.
+
+La solución es esperar lo que te importa: bombear en pasos cortos hasta que aparezca el widget, con un máximo para no colgarse.
+
+```flutter ejercicio id="m10l5-esperar" titulo="esperarHasta"
+import 'package:flutter_test/flutter_test.dart';
+
+// En un proyecto real va en test/helpers/ o integration_test/helpers/.
+//
+// esperarHasta debe bombear en pasos de 100 ms hasta que `objetivo`
+// encuentre al menos un widget. Si pasa `maximo` sin encontrarlo, lanza un
+// TestFailure que diga qué se esperaba. Ahora hace una espera fija de 500 ms.
+Future<void> esperarHasta(
+  WidgetTester tester,
+  Finder objetivo, {
+  Duration maximo = const Duration(seconds: 5),
+}) async {
+  await tester.pump(const Duration(milliseconds: 500));
+}
+```
+
+```dart prueba para="m10l5-esperar"
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+/// Muestra un indicador de carga durante [demora] y luego el texto "Listo".
+class Carga extends StatefulWidget {
+  const Carga({super.key, required this.demora});
+
+  final Duration demora;
+
+  @override
+  State<Carga> createState() => _CargaState();
+}
+
+class _CargaState extends State<Carga> {
+  bool _listo = false;
+  late final Timer _timer;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer(widget.demora, () => setState(() => _listo = true));
+  }
+
+  @override
+  void dispose() {
+    _timer.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      Center(child: _listo ? const Text('Listo') : const CircularProgressIndicator());
+}
+
+void main() {
+  testWidgets('espera hasta que aparece el contenido (1,5 s)', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Carga(demora: Duration(milliseconds: 1500))));
+    await esperarHasta(tester, find.text('Listo'));
+    expect(find.text('Listo'), findsOneWidget);
+  });
+
+  testWidgets('no espera de más si el contenido llega pronto', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Carga(demora: Duration(milliseconds: 200))));
+    final inicio = tester.binding.clock.now();
+    await esperarHasta(tester, find.text('Listo'));
+    final espera = tester.binding.clock.now().difference(inicio);
+    expect(espera, lessThan(const Duration(milliseconds: 500)), reason: 'esperó $espera');
+  });
+
+  testWidgets('falla con un mensaje claro si nunca aparece', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Carga(demora: Duration(hours: 1))));
+    Object? error;
+    try {
+      await esperarHasta(tester, find.text('Listo'), maximo: const Duration(seconds: 1));
+    } catch (e) {
+      error = e;
+    }
+    expect(error, isA<TestFailure>(), reason: 'esperarHasta debería lanzar TestFailure al pasar el máximo');
+    await tester.pumpWidget(const SizedBox());
+  });
+}
+```
+
+```flutter solucion para="m10l5-esperar"
+import 'package:flutter_test/flutter_test.dart';
+
+Future<void> esperarHasta(
+  WidgetTester tester,
+  Finder objetivo, {
+  Duration maximo = const Duration(seconds: 5),
+}) async {
+  const paso = Duration(milliseconds: 100);
+  var esperado = Duration.zero;
+  while (objetivo.evaluate().isEmpty) {
+    if (esperado >= maximo) {
+      throw TestFailure('No apareció $objetivo después de $maximo');
+    }
+    await tester.pump(paso);
+    esperado += paso;
+  }
+}
+```
+
+El mismo `esperarHasta` funciona en `flutter test` (cada `pump(paso)` avanza el reloj falso al instante) y en `integration_test` (cada `pump(paso)` espera 100 ms reales). La tercera prueba termina con `pumpWidget(const SizedBox())` para que `Carga` salga del árbol y cancele en `dispose` su timer de una hora; si no, la prueba falla con `A Timer is still pending`, como viste en el módulo 4.
+
+<Nota tipo="cuidado">
+Subir el máximo hasta que la prueba pase en el CI no es arreglarla. Si una carga tarda 20 segundos en el emulador, la prueba te está diciendo algo de tu app (o del emulador). Pon un máximo razonable y, si falla, investiga.
+</Nota>
+
+## Robots: pruebas que se leen como el flujo
+
+Una prueba de flujo con `tap`, `pumpAndSettle` y `find.descendant` en cada paso es larga y frágil a los cambios de interfaz: si el botón "Completar lección" pasa a ser un ícono, hay que tocar cada prueba que lo pulsa. El patrón del **robot** (en web lo llaman *page object*) agrupa las acciones y comprobaciones de una pantalla en una clase:
+
+```dart
+await robot.abrirModulo(10);
+await robot.completarLeccion();
+robot.veProgreso(10, '4 de 6 lecciones');
+```
+
+La prueba dice **qué** hace el usuario y el robot sabe **cómo** se hace con widgets. Si cambia el botón, se arregla una línea del robot.
+
+```flutter ejercicio id="m10l5-robot" titulo="El robot de la Ruta"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+
+// La app ya funciona. Completa RobotRuta para que la prueba se lea como el
+// flujo del usuario:
+// - abrirModulo(numero): toca la fila con ValueKey('modulo-$numero') y espera.
+// - completarLeccion(): pulsa "Completar lección" y espera a volver.
+// - veProgreso(numero, texto): comprueba que la fila de ese módulo muestra el
+//   texto (usa find.descendant); si no, debe fallar con expect.
+
+class RobotRuta {
+  RobotRuta(this.tester);
+
+  final WidgetTester tester;
+
+  Future<void> abrirModulo(int numero) async {}
+
+  Future<void> completarLeccion() async {}
+
+  void veProgreso(int numero, String texto) {}
+}
+
+class Modulo {
+  const Modulo({required this.numero, required this.titulo, required this.completadas, required this.total});
+
+  final int numero;
+  final String titulo;
+  final int completadas;
+  final int total;
+}
+
+abstract interface class RepositorioRuta {
+  Future<List<Modulo>> obtenerModulos();
+  Future<void> completarLeccion(int numero);
+}
+
+class AppAcademia extends StatefulWidget {
+  const AppAcademia({super.key, required this.repositorio});
+
+  final RepositorioRuta repositorio;
+
+  @override
+  State<AppAcademia> createState() => _AppAcademiaState();
+}
+
+class _AppAcademiaState extends State<AppAcademia> {
+  late final GoRouter _router = GoRouter(
+    routes: [
+      GoRoute(
+        path: '/',
+        builder: (context, state) => PantallaRuta(repositorio: widget.repositorio),
+        routes: [
+          GoRoute(
+            path: 'modulo/:numero',
+            builder: (context, state) => PantallaModulo(
+              repositorio: widget.repositorio,
+              numero: int.parse(state.pathParameters['numero']!),
+            ),
+          ),
+        ],
+      ),
+    ],
+  );
+
+  @override
+  void dispose() {
+    _router.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => MaterialApp.router(routerConfig: _router);
+}
+
+class PantallaRuta extends StatefulWidget {
+  const PantallaRuta({super.key, required this.repositorio});
+
+  final RepositorioRuta repositorio;
+
+  @override
+  State<PantallaRuta> createState() => _PantallaRutaState();
+}
+
+class _PantallaRutaState extends State<PantallaRuta> {
+  List<Modulo>? _modulos;
+
+  @override
+  void initState() {
+    super.initState();
+    _cargar();
+  }
+
+  Future<void> _cargar() async {
+    final modulos = await widget.repositorio.obtenerModulos();
+    if (!mounted) return;
+    setState(() => _modulos = modulos);
+  }
+
+  Future<void> _abrir(Modulo modulo) async {
+    await context.push('/modulo/${modulo.numero}');
+    await _cargar();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final modulos = _modulos;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Ruta')),
+      body: modulos == null
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              children: [
+                for (final modulo in modulos)
+                  ListTile(
+                    key: ValueKey('modulo-${modulo.numero}'),
+                    title: Text(modulo.titulo),
+                    subtitle: Text('${modulo.completadas} de ${modulo.total} lecciones'),
+                    onTap: () => _abrir(modulo),
+                  ),
+              ],
+            ),
+    );
+  }
+}
+
+class PantallaModulo extends StatelessWidget {
+  const PantallaModulo({super.key, required this.repositorio, required this.numero});
+
+  final RepositorioRuta repositorio;
+  final int numero;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text('Módulo $numero')),
+      body: Center(
+        child: FilledButton(
+          onPressed: () async {
+            await repositorio.completarLeccion(numero);
+            if (context.mounted) context.pop();
+          },
+          child: const Text('Completar lección'),
+        ),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m10l5-robot"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+class RepositorioFalso implements RepositorioRuta {
+  final Map<int, Modulo> modulos = {
+    10: const Modulo(numero: 10, titulo: 'Calidad', completadas: 3, total: 6),
+    11: const Modulo(numero: 11, titulo: 'Rendimiento', completadas: 0, total: 5),
+  };
+
+  @override
+  Future<List<Modulo>> obtenerModulos() async => modulos.values.toList();
+
+  @override
+  Future<void> completarLeccion(int numero) async {
+    final m = modulos[numero]!;
+    modulos[numero] = Modulo(numero: m.numero, titulo: m.titulo, completadas: m.completadas + 1, total: m.total);
+  }
+}
+
+void main() {
+  testWidgets('completar dos lecciones de módulos distintos', (tester) async {
+    await tester.pumpWidget(AppAcademia(repositorio: RepositorioFalso()));
+    await tester.pumpAndSettle();
+    final robot = RobotRuta(tester);
+
+    await robot.abrirModulo(10);
+    expect(find.text('Módulo 10'), findsOneWidget, reason: 'abrirModulo(10) no abrió el módulo');
+    await robot.completarLeccion();
+    robot.veProgreso(10, '4 de 6 lecciones');
+
+    await robot.abrirModulo(11);
+    await robot.completarLeccion();
+    robot.veProgreso(11, '1 de 5 lecciones');
+    robot.veProgreso(10, '4 de 6 lecciones');
+  });
+
+  testWidgets('veProgreso falla si el texto no está en esa fila', (tester) async {
+    await tester.pumpWidget(AppAcademia(repositorio: RepositorioFalso()));
+    await tester.pumpAndSettle();
+    final robot = RobotRuta(tester);
+
+    // "0 de 5 lecciones" existe, pero en la fila del módulo 11, no en la del 10.
+    expect(() => robot.veProgreso(10, '0 de 5 lecciones'), throwsA(isA<TestFailure>()));
+  });
+}
+```
+
+```flutter solucion para="m10l5-robot"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+
+class RobotRuta {
+  RobotRuta(this.tester);
+
+  final WidgetTester tester;
+
+  Finder _fila(int numero) => find.byKey(ValueKey('modulo-$numero'));
+
+  Future<void> abrirModulo(int numero) async {
+    await tester.tap(_fila(numero));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> completarLeccion() async {
+    await tester.tap(find.text('Completar lección'));
+    await tester.pumpAndSettle();
+  }
+
+  void veProgreso(int numero, String texto) {
+    expect(find.descendant(of: _fila(numero), matching: find.text(texto)), findsOneWidget);
+  }
+}
+
+class Modulo {
+  const Modulo({required this.numero, required this.titulo, required this.completadas, required this.total});
+
+  final int numero;
+  final String titulo;
+  final int completadas;
+  final int total;
+}
+
+abstract interface class RepositorioRuta {
+  Future<List<Modulo>> obtenerModulos();
+  Future<void> completarLeccion(int numero);
+}
+
+class AppAcademia extends StatefulWidget {
+  const AppAcademia({super.key, required this.repositorio});
+
+  final RepositorioRuta repositorio;
+
+  @override
+  State<AppAcademia> createState() => _AppAcademiaState();
+}
+
+class _AppAcademiaState extends State<AppAcademia> {
+  late final GoRouter _router = GoRouter(
+    routes: [
+      GoRoute(
+        path: '/',
+        builder: (context, state) => PantallaRuta(repositorio: widget.repositorio),
+        routes: [
+          GoRoute(
+            path: 'modulo/:numero',
+            builder: (context, state) => PantallaModulo(
+              repositorio: widget.repositorio,
+              numero: int.parse(state.pathParameters['numero']!),
+            ),
+          ),
+        ],
+      ),
+    ],
+  );
+
+  @override
+  void dispose() {
+    _router.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => MaterialApp.router(routerConfig: _router);
+}
+
+class PantallaRuta extends StatefulWidget {
+  const PantallaRuta({super.key, required this.repositorio});
+
+  final RepositorioRuta repositorio;
+
+  @override
+  State<PantallaRuta> createState() => _PantallaRutaState();
+}
+
+class _PantallaRutaState extends State<PantallaRuta> {
+  List<Modulo>? _modulos;
+
+  @override
+  void initState() {
+    super.initState();
+    _cargar();
+  }
+
+  Future<void> _cargar() async {
+    final modulos = await widget.repositorio.obtenerModulos();
+    if (!mounted) return;
+    setState(() => _modulos = modulos);
+  }
+
+  Future<void> _abrir(Modulo modulo) async {
+    await context.push('/modulo/${modulo.numero}');
+    await _cargar();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final modulos = _modulos;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Ruta')),
+      body: modulos == null
+          ? const Center(child: CircularProgressIndicator())
+          : ListView(
+              children: [
+                for (final modulo in modulos)
+                  ListTile(
+                    key: ValueKey('modulo-${modulo.numero}'),
+                    title: Text(modulo.titulo),
+                    subtitle: Text('${modulo.completadas} de ${modulo.total} lecciones'),
+                    onTap: () => _abrir(modulo),
+                  ),
+              ],
+            ),
+    );
+  }
+}
+
+class PantallaModulo extends StatelessWidget {
+  const PantallaModulo({super.key, required this.repositorio, required this.numero});
+
+  final RepositorioRuta repositorio;
+  final int numero;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text('Módulo $numero')),
+      body: Center(
+        child: FilledButton(
+          onPressed: () async {
+            await repositorio.completarLeccion(numero);
+            if (context.mounted) context.pop();
+          },
+          child: const Text('Completar lección'),
+        ),
+      ),
+    );
+  }
+}
+```
+
+En un proyecto, los robots viven en una carpeta compartida (`test/robots/`) y los usan tanto las pruebas de widget como las de `integration_test/`. Con `esperarHasta` dentro de sus métodos en vez de `pumpAndSettle`, el mismo robot sirve en el dispositivo real.
+
+## patrol
+
+`integration_test` corre dentro de la app de Flutter y no puede tocar nada fuera de ella: el diálogo de permisos de Android, una notificación, la configuración del sistema, otra app. **patrol** (de LeanCode) amplía `integration_test` para eso y añade una sintaxis más corta para buscar y tocar. No está instalado en el campus; el ejemplo no se ha ejecutado aquí.
+
+```dart
+// No ejecutable en el campus: patrol no está instalado.
+import 'package:patrol/patrol.dart';
+
+void main() {
+  patrolTest('pide permiso de notificaciones al activar el recordatorio', ($) async {
+    await $.pumpWidgetAndSettle(AppAcademia(repositorio: RepositorioFalso()));
+
+    await $(#recordatorio).tap();                 // busca por Key('recordatorio')
+    // Toca el diálogo nativo del sistema. El objeto cambia según la versión
+    // de patrol: `$.native` en las 3.x, `$.platform.mobile` en las 4.x.
+    await $.native.grantPermissionWhenInUse();
+
+    expect($('Recordatorio activado'), findsOneWidget);
+  });
+}
+```
+
+`$(#clave)` busca por `Key`, `$('texto')` por texto, y las acciones esperan solas a que el widget aparezca, como tu `esperarHasta`. Se ejecuta con su propia herramienta (`patrol test`) y necesita configuración nativa en Android e iOS. Vale la pena cuando tu app depende de permisos o notificaciones; para flujos que no salen de Flutter, `integration_test` con robots basta.
+
+<Quiz preguntas={[
+  {
+    p: "En una prueba de `integration_test/` llamas a `IntegrationTestWidgetsFlutterBinding.ensureInitialized()` dentro del primer `testWidgets`. ¿Qué problema hay?",
+    opciones: ["Ninguno, mientras sea antes del primer `pumpWidget`", "`testWidgets` ya creó el binding automático y el de integración no se puede instalar", "La prueba corre dos veces"],
+    correcta: 1,
+    explicacion: "`testWidgets` llama a `TestWidgetsFlutterBinding.ensureInitialized()`, que crea el binding de pruebas normal si no existe. El de integración tiene que crearse antes, en la primera línea de `main`."
+  },
+  {
+    p: "Quieres comprobar que la regla \"no se puede completar una lección dos veces\" funciona. ¿Qué tipo de prueba escribes?",
+    opciones: ["Una de integración en un emulador", "Una unitaria del caso de uso", "Un golden de la pantalla"],
+    correcta: 1,
+    explicacion: "Es lógica de dominio: una prueba unitaria la cubre en milisegundos. Las de integración se reservan para lo que solo falla con la app y la plataforma reales."
+  },
+  {
+    p: "Una prueba hace `await tester.pump(const Duration(seconds: 3))` para esperar la carga. En el CI falla una de cada diez veces. ¿Qué haces?",
+    opciones: ["Subir la espera a 10 segundos", "Esperar hasta que aparezca el contenido, con un máximo", "Marcar la prueba como `skip`"],
+    correcta: 1,
+    explicacion: "La espera fija adivina cuánto tarda la carga. Esperar la condición termina en cuanto el contenido aparece y falla con un mensaje claro si no llega."
+  },
+  {
+    p: "Dos pruebas de flujo pasan por separado y la segunda falla cuando corren juntas. La app usa `final router = GoRouter(...)` en el nivel superior. ¿Por qué?",
+    opciones: ["go_router no admite pruebas", "El router sobrevive entre pruebas y la segunda empieza donde terminó la primera", "Falta `pumpAndSettle` en la primera"],
+    correcta: 1,
+    explicacion: "Las pruebas de un archivo comparten proceso. Un router global conserva su ubicación; creado en el State de la app, cada prueba empieza en su ruta inicial."
+  },
+  {
+    p: "¿Qué puede hacer patrol que `integration_test` solo no puede?",
+    opciones: ["Ejecutar pruebas en Chrome", "Interactuar con diálogos nativos del sistema, como los permisos", "Usar `find.byKey`"],
+    correcta: 1,
+    explicacion: "`integration_test` solo ve los widgets de Flutter. patrol añade acceso a la interfaz nativa: permisos, notificaciones, configuración."
+  }
+]} />

@@ -86,11 +86,12 @@ export function capture(
   timeoutMs: number,
   maxOutputBytes: number,
   shell = false,
+  env?: NodeJS.ProcessEnv,
 ): Promise<Captured> {
   return new Promise((resolve) => {
     const started = Date.now();
     // shell: Windows can only start .bat files (flutter.bat) through cmd.
-    const child = spawn(exe, args, { cwd, detached: !isWindows, windowsHide: true, shell });
+    const child = spawn(exe, args, { cwd, detached: !isWindows, windowsHide: true, shell, env: env ?? process.env });
     let stdout = '';
     let stderr = '';
     let truncated = false;

@@ -1,0 +1,870 @@
+---
+titulo: Del diseño web a Flutter
+resumen: Lees el DESIGN.md de esta academia y lo traduces a un ThemeData con un ColorScheme propio y una ThemeExtension, haces el inventario de pantallas y estados de la app y decides qué copiar de la web y qué resolver de forma nativa.
+minutos: 35
+tarjetas:
+  - id: m12-colorscheme-propio
+    frente: "Tu diseño ya tiene colores exactos para claro y oscuro. ¿Usas `ColorScheme.fromSeed` o el constructor `ColorScheme(...)`?"
+    reverso: "El constructor. `fromSeed` genera una paleta a partir de una semilla y cambia los tonos; con tokens ya decididos, los asignas a los roles (`primary`, `surface`, `onSurface`...) y te quedan exactos en los dos modos."
+  - id: m12-outline-vs-variant
+    frente: "¿Por qué el token `--line` del campus va a `outlineVariant` y no a `outline`?"
+    reverso: "`outlineVariant` es para separadores decorativos y `--line` tiene poco contraste con el papel. `outline` lo usan bordes de campos y botones, que necesitan al menos 3:1 con el fondo; ahí va un color más oscuro, como `--ink-soft`."
+  - id: m12-radio-material3
+    frente: "En Material 3, ¿qué forma tienen por defecto `FilledButton` y `Card`, y cómo las igualas a un diseño de 4 y 8 px?"
+    reverso: "`FilledButton` es una píldora (`StadiumBorder`) y `Card` tiene 12 px de radio. Se cambian en el tema: `filledButtonTheme` con `RoundedRectangleBorder` de 4 px y `cardTheme: CardThemeData(shape: ...)` de 8 px."
+  - id: m12-extension-lerp
+    frente: "¿Qué pasa si tu `ThemeExtension.lerp` devuelve `this`?"
+    reverso: "Compila y funciona, pero al cambiar de claro a oscuro tus tokens saltan de golpe mientras los colores de Material se interpolan durante la transición. `lerp` debe interpolar cada campo con `Color.lerp` y `lerpDouble`."
+  - id: m12-estados-pantalla
+    frente: "¿Qué cuatro estados tiene que dibujar cada pantalla que carga datos?"
+    reverso: "Cargando, vacío, error (con una acción para reintentar) y con datos. Un `sealed class` con un `switch` sin `default` obliga a dibujar los cuatro."
+---
+
+Llegaste al final de la ruta con una app a medio camino: `labs/ruta_flutter` tiene la Ruta adaptable, go_router con pestañas, un Repaso con Cubit y SM-2, capas con get_it, contenido desde una API con caché, animaciones, pruebas y CI. En este módulo la conviertes en la academia completa, la misma que estás usando ahora en el navegador. No la inventas: la especificación ya existe y está en este repo. `DESIGN.md` dice cómo se ve, `campus/` dice cómo se comporta y `content/` es lo que muestra. En esta lección traduces el diseño: tokens a un tema, pantallas a una lista con sus estados, y la navegación web a una navegación que se sienta nativa en un teléfono.
+
+## Leer el DESIGN.md como especificación
+
+Abre `DESIGN.md` en la raíz del repo. Tiene cinco partes que te importan, y cada una cae en un lugar distinto de Flutter:
+
+| Parte del DESIGN.md | En la web (`campus/src/index.css`) | En Flutter |
+|---|---|---|
+| Color: 8 tokens en claro y oscuro | Variables CSS en `:root` y `[data-theme='dark']` | `ColorScheme` (lo que Material entiende) y `ThemeExtension` (lo demás) |
+| Tipografía: Plex Sans, Literata, Plex Mono | Fontsource, instaladas en local | Fuentes como assets en `pubspec.yaml` y `TextTheme` |
+| Forma: radio 4 en controles, 8 en paneles | `--radius-sm`, `--radius-md` | Temas por componente (`filledButtonTheme`, `cardTheme`...) |
+| Íconos: Lucide | `lucide-react` | Un paquete de Lucide para Flutter o un set propio de SVG; nunca emojis |
+| Movimiento: cinco animaciones con propósito | Motion y `prefers-reduced-motion` | Animaciones implícitas y `MediaQuery.disableAnimationsOf` (módulo 9) |
+
+Lo primero que notas es que el diseño no habla de Material. Dice "papel", "tinta" y "acento". Tu trabajo es decidir qué rol de Material cumple cada token, y ahí está casi todo el criterio de esta lección.
+
+## Los tokens de color en un ColorScheme
+
+En el lab 5 usaste `ColorScheme.fromSeed(seedColor: Colors.teal)`. Era lo correcto cuando no había diseño: Material genera una paleta armónica a partir de un color. Ahora el diseño ya eligió cada color, en los dos modos, y `fromSeed` no los respeta: `primary` sale de la misma familia que la semilla, no igual a ella (con este acento, `#3F5F90` en vez de `#0A5FB4`), y `surface` sale un blanco azulado (`#F9F9FF`) en vez del papel cálido `#F5F2EA`. Con tokens decididos se usa el constructor `ColorScheme(...)` y se asigna cada uno a su rol.
+
+| Token | Claro | Oscuro | Rol de Material |
+|---|---|---|---|
+| `--paper` | `#F5F2EA` | `#121519` | `surface` y `scaffoldBackgroundColor` |
+| `--paper-raised` | `#FBFAF6` | `#1A1E24` | `surfaceContainerLow`, `surfaceContainer`, `surfaceContainerHigh` (tarjetas, barras, diálogos) |
+| `--ink` | `#1D1C1A` | `#ECE8DF` | `onSurface` |
+| `--ink-soft` | `#55524B` | `#A9A398` | `onSurfaceVariant` y `outline` |
+| `--line` | `#DDD7CA` | `#2B3038` | `outlineVariant` |
+| `--accent` | `#0A5FB4` | `#62B2F2` | `primary` (y `secondary`: el diseño tiene un solo acento) |
+| `--accent-ink` | `#FFFFFF` | `#121519` | `onPrimary` |
+| `--err` | `#B42318` | `#F07167` | `error` |
+| `--ok` | `#1F7A3F` | `#5BC27D` | Ninguno: va a la `ThemeExtension` |
+
+Dos decisiones merecen explicación.
+
+**`--line` no es `outline`.** En Material, `outline` es el borde de un `TextField` o de un `OutlinedButton`: es lo que te dice dónde tocar, y las pautas de accesibilidad piden un contraste de al menos 3:1 con el fondo para esos bordes. `--line` sobre el papel ronda 1,3:1; sirve para el trazo del árbol y los separadores, que son decorativos. Por eso `--line` va a `outlineVariant` (el rol de `Divider`) y `outline` recibe `--ink-soft`. En la web el campus usa `--line` en bordes de botones porque además tienen texto y fondo al pasar el ratón; en Flutter conviene no heredar esa decisión sin pensarla.
+
+**`--accent-ink` no es siempre blanco.** En oscuro el acento es un azul claro (`#62B2F2`) y el texto encima debe ser oscuro. El `index.css` del campus ya lo resuelve con `--accent-ink: #121519` en oscuro. `onPrimary` hereda esa decisión. El diseño no define `onError`; usa el mismo criterio que `onPrimary` (blanco en claro, `#121519` en oscuro) y anótalo en tu `DESIGN.md` de la app.
+
+<Nota tipo="cuidado">
+Si dejas un rol sin asignar, el constructor `ColorScheme(...)` no falla: `primaryContainer` vuelve a `primary` y `surfaceContainerHighest` a `surface`, y algunos componentes que los usan pueden quedar con un color que no elegiste. Revisa las pantallas en los dos modos con componentes reales (un `SegmentedButton`, un `Chip`, un `TextField`), no solo con un `Text`.
+</Nota>
+
+Los tokens se escriben una vez, como constantes con nombre del diseño, y el tema se arma con una función que recibe el brillo:
+
+```dart
+abstract final class Tokens {
+  static const papelClaro = Color(0xFFF5F2EA);
+  static const papelOscuro = Color(0xFF121519);
+  // ... uno por token y modo
+}
+
+ThemeData temaAcademia(Brightness brillo) {
+  final esquema = brillo == Brightness.light ? esquemaClaro : esquemaOscuro;
+  return ThemeData(colorScheme: esquema, scaffoldBackgroundColor: esquema.surface);
+}
+```
+
+En el `MaterialApp`: `theme: temaAcademia(Brightness.light)` y `darkTheme: temaAcademia(Brightness.dark)`. El `themeMode` sigue saliendo de Ajustes, como en el lab 5.
+
+```flutter ejercicio id="m12l1-tema" titulo="Los tokens del campus en un ColorScheme"
+import 'package:flutter/material.dart';
+
+// Hoy el tema sale de una semilla y no respeta el DESIGN.md.
+// Construye temaAcademia(brillo) con el constructor ColorScheme(...)
+// usando la tabla de la lección:
+//   primary y secondary = acento, onPrimary y onSecondary = tinta del acento,
+//   surface = papel, onSurface = tinta, onSurfaceVariant y outline = tinta suave,
+//   outlineVariant = línea, error = err, onError = tinta del acento,
+//   surfaceContainerLow, surfaceContainer y surfaceContainerHigh = papel elevado.
+// scaffoldBackgroundColor también es el papel.
+abstract final class Tokens {
+  static const papelClaro = Color(0xFFF5F2EA);
+  static const papelOscuro = Color(0xFF121519);
+  static const papelElevadoClaro = Color(0xFFFBFAF6);
+  static const papelElevadoOscuro = Color(0xFF1A1E24);
+  static const tintaClaro = Color(0xFF1D1C1A);
+  static const tintaOscuro = Color(0xFFECE8DF);
+  static const tintaSuaveClaro = Color(0xFF55524B);
+  static const tintaSuaveOscuro = Color(0xFFA9A398);
+  static const lineaClaro = Color(0xFFDDD7CA);
+  static const lineaOscuro = Color(0xFF2B3038);
+  static const acentoClaro = Color(0xFF0A5FB4);
+  static const acentoOscuro = Color(0xFF62B2F2);
+  static const tintaAcentoClaro = Color(0xFFFFFFFF);
+  static const tintaAcentoOscuro = Color(0xFF121519);
+  static const errClaro = Color(0xFFB42318);
+  static const errOscuro = Color(0xFFF07167);
+}
+
+ThemeData temaAcademia(Brightness brillo) {
+  return ThemeData(
+    colorScheme: ColorScheme.fromSeed(seedColor: Tokens.acentoClaro, brightness: brillo),
+  );
+}
+```
+
+```dart prueba para="m12l1-tema"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  test('en claro, el papel, la tinta y el acento son los del DESIGN.md', () {
+    final esquema = temaAcademia(Brightness.light).colorScheme;
+    expect(esquema.brightness, Brightness.light);
+    expect(esquema.surface, const Color(0xFFF5F2EA));
+    expect(esquema.onSurface, const Color(0xFF1D1C1A));
+    expect(esquema.primary, const Color(0xFF0A5FB4));
+    expect(esquema.onPrimary, const Color(0xFFFFFFFF));
+    expect(esquema.error, const Color(0xFFB42318));
+  });
+
+  test('en oscuro, el acento es azul claro y el texto encima es oscuro', () {
+    final esquema = temaAcademia(Brightness.dark).colorScheme;
+    expect(esquema.brightness, Brightness.dark);
+    expect(esquema.surface, const Color(0xFF121519));
+    expect(esquema.onSurface, const Color(0xFFECE8DF));
+    expect(esquema.primary, const Color(0xFF62B2F2));
+    expect(esquema.onPrimary, const Color(0xFF121519));
+    expect(esquema.error, const Color(0xFFF07167));
+  });
+
+  test('la línea va a outlineVariant y la tinta suave a outline', () {
+    final claro = temaAcademia(Brightness.light).colorScheme;
+    final oscuro = temaAcademia(Brightness.dark).colorScheme;
+    expect(claro.outlineVariant, const Color(0xFFDDD7CA));
+    expect(claro.outline, const Color(0xFF55524B));
+    expect(oscuro.outlineVariant, const Color(0xFF2B3038));
+    expect(oscuro.onSurfaceVariant, const Color(0xFFA9A398));
+  });
+
+  test('las tarjetas usan el papel elevado y el fondo de pantalla, el papel', () {
+    expect(temaAcademia(Brightness.light).colorScheme.surfaceContainerLow, const Color(0xFFFBFAF6));
+    expect(temaAcademia(Brightness.dark).colorScheme.surfaceContainerLow, const Color(0xFF1A1E24));
+    expect(temaAcademia(Brightness.light).scaffoldBackgroundColor, const Color(0xFFF5F2EA));
+    expect(temaAcademia(Brightness.dark).scaffoldBackgroundColor, const Color(0xFF121519));
+  });
+}
+```
+
+```flutter solucion para="m12l1-tema"
+import 'package:flutter/material.dart';
+
+abstract final class Tokens {
+  static const papelClaro = Color(0xFFF5F2EA);
+  static const papelOscuro = Color(0xFF121519);
+  static const papelElevadoClaro = Color(0xFFFBFAF6);
+  static const papelElevadoOscuro = Color(0xFF1A1E24);
+  static const tintaClaro = Color(0xFF1D1C1A);
+  static const tintaOscuro = Color(0xFFECE8DF);
+  static const tintaSuaveClaro = Color(0xFF55524B);
+  static const tintaSuaveOscuro = Color(0xFFA9A398);
+  static const lineaClaro = Color(0xFFDDD7CA);
+  static const lineaOscuro = Color(0xFF2B3038);
+  static const acentoClaro = Color(0xFF0A5FB4);
+  static const acentoOscuro = Color(0xFF62B2F2);
+  static const tintaAcentoClaro = Color(0xFFFFFFFF);
+  static const tintaAcentoOscuro = Color(0xFF121519);
+  static const errClaro = Color(0xFFB42318);
+  static const errOscuro = Color(0xFFF07167);
+}
+
+ColorScheme _esquema({
+  required Brightness brillo,
+  required Color papel,
+  required Color papelElevado,
+  required Color tinta,
+  required Color tintaSuave,
+  required Color linea,
+  required Color acento,
+  required Color tintaAcento,
+  required Color err,
+}) {
+  return ColorScheme(
+    brightness: brillo,
+    primary: acento,
+    onPrimary: tintaAcento,
+    secondary: acento,
+    onSecondary: tintaAcento,
+    error: err,
+    onError: tintaAcento,
+    surface: papel,
+    onSurface: tinta,
+    onSurfaceVariant: tintaSuave,
+    outline: tintaSuave,
+    outlineVariant: linea,
+    surfaceContainerLow: papelElevado,
+    surfaceContainer: papelElevado,
+    surfaceContainerHigh: papelElevado,
+  );
+}
+
+final _claro = _esquema(
+  brillo: Brightness.light,
+  papel: Tokens.papelClaro,
+  papelElevado: Tokens.papelElevadoClaro,
+  tinta: Tokens.tintaClaro,
+  tintaSuave: Tokens.tintaSuaveClaro,
+  linea: Tokens.lineaClaro,
+  acento: Tokens.acentoClaro,
+  tintaAcento: Tokens.tintaAcentoClaro,
+  err: Tokens.errClaro,
+);
+
+final _oscuro = _esquema(
+  brillo: Brightness.dark,
+  papel: Tokens.papelOscuro,
+  papelElevado: Tokens.papelElevadoOscuro,
+  tinta: Tokens.tintaOscuro,
+  tintaSuave: Tokens.tintaSuaveOscuro,
+  linea: Tokens.lineaOscuro,
+  acento: Tokens.acentoOscuro,
+  tintaAcento: Tokens.tintaAcentoOscuro,
+  err: Tokens.errOscuro,
+);
+
+ThemeData temaAcademia(Brightness brillo) {
+  final esquema = brillo == Brightness.light ? _claro : _oscuro;
+  return ThemeData(colorScheme: esquema, scaffoldBackgroundColor: esquema.surface);
+}
+```
+
+## Forma y tipografía
+
+### Radios: Material 3 no piensa como el DESIGN.md
+
+El diseño dice "radio 4 px en botones y campos, 8 px en paneles; nada en forma de píldora salvo la barra de avance". Material 3 tiene otras ideas por defecto:
+
+| Componente | Material 3 por defecto | DESIGN.md |
+|---|---|---|
+| `FilledButton`, `OutlinedButton`, `TextButton` | Píldora (`StadiumBorder`) | 4 px |
+| `TextField` con `OutlineInputBorder` | 4 px | 4 px (ya coincide) |
+| `Card` | 12 px | 8 px |
+| `AlertDialog` | 28 px | 8 px |
+| Indicador de `NavigationBar` y `NavigationRail` | Píldora | 4 px |
+| `LinearProgressIndicator` | Recto | Píldora (la única) |
+
+Si no tocas nada, la app se ve "a lo Material" y no como la academia. Todo esto va en el tema, no en cada pantalla: un `FilledButton` en Ajustes no debería saber cuánto mide su radio.
+
+```dart
+ThemeData conForma(ThemeData base) {
+  const control = RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(4)));
+  const panel = RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(8)));
+  return base.copyWith(
+    filledButtonTheme: FilledButtonThemeData(style: FilledButton.styleFrom(shape: control)),
+    outlinedButtonTheme: OutlinedButtonThemeData(style: OutlinedButton.styleFrom(shape: control)),
+    cardTheme: const CardThemeData(shape: panel, elevation: 0),
+    dialogTheme: const DialogThemeData(shape: panel),
+    navigationBarTheme: const NavigationBarThemeData(indicatorShape: control),
+  );
+}
+```
+
+`elevation: 0` en las tarjetas sigue otra línea del diseño: "sombra solo en lo que flota sobre la página". Una tarjeta de repaso no flota; un `Drawer` o un buscador, sí.
+
+### Fuentes como assets
+
+El campus instala las fuentes con Fontsource para funcionar sin internet. En Flutter el equivalente son archivos `.ttf` dentro del proyecto, declarados en `pubspec.yaml`. Este fragmento no se puede ejecutar en el campus (no hay archivos de fuente en el proyecto de ejercicios):
+
+```yaml
+flutter:
+  fonts:
+    - family: IBM Plex Sans
+      fonts:
+        - asset: assets/fuentes/IBMPlexSans-Regular.ttf
+        - asset: assets/fuentes/IBMPlexSans-Medium.ttf
+          weight: 500
+        - asset: assets/fuentes/IBMPlexSans-SemiBold.ttf
+          weight: 600
+    - family: Literata
+      fonts:
+        - asset: assets/fuentes/Literata-Variable.ttf
+    - family: IBM Plex Mono
+      fonts:
+        - asset: assets/fuentes/IBMPlexMono-Regular.ttf
+```
+
+Luego `ThemeData(fontFamily: 'IBM Plex Sans')` pone Plex Sans en toda la interfaz. Literata y Plex Mono no son "la fuente de la app", son la de un tipo de contenido (el cuerpo de una lección y el código), así que no van en `fontFamily` sino en estilos con nombre. Las tres familias tienen licencia OFL: incluye su licencia con `LicenseRegistry.addLicense` para que aparezca en `showLicensePage`.
+
+Un paquete como `google_fonts` descarga las fuentes en tiempo de ejecución por defecto. Para una app que, como el campus, debe abrir sin conexión, los assets propios son la opción simple.
+
+```flutter ejercicio id="m12l1-forma" titulo="Radios de 4 y 8 px"
+import 'package:flutter/material.dart';
+
+// El tema ya tiene los colores. Agrega la forma del DESIGN.md:
+//   - FilledButton y OutlinedButton: RoundedRectangleBorder de 4 px.
+//   - Card: RoundedRectangleBorder de 8 px y elevation 0.
+//   - Toda la interfaz con fontFamily 'IBM Plex Sans'.
+ThemeData temaConForma() {
+  return ThemeData(
+    colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF0A5FB4)),
+  );
+}
+
+class Muestra extends StatelessWidget {
+  const Muestra({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Column(
+        children: [
+          FilledButton(onPressed: () {}, child: const Text('Abrir lección')),
+          OutlinedButton(onPressed: () {}, child: const Text('Exportar')),
+          const Card(child: SizedBox(width: 200, height: 80)),
+        ],
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m12l1-forma"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+const radio4 = RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(4)));
+const radio8 = RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(8)));
+
+Material materialDe(WidgetTester tester, Type tipo) {
+  return tester.widget<Material>(
+    find.descendant(of: find.byType(tipo), matching: find.byType(Material)).first,
+  );
+}
+
+void main() {
+  testWidgets('los botones tienen 4 px de radio, no forma de píldora', (tester) async {
+    await tester.pumpWidget(MaterialApp(theme: temaConForma(), home: const Muestra()));
+    expect(materialDe(tester, FilledButton).shape, radio4);
+    expect(materialDe(tester, OutlinedButton).shape, isA<RoundedRectangleBorder>());
+    final borde = materialDe(tester, OutlinedButton).shape! as RoundedRectangleBorder;
+    expect(borde.borderRadius, BorderRadius.circular(4));
+  });
+
+  testWidgets('las tarjetas tienen 8 px de radio y no hacen sombra', (tester) async {
+    await tester.pumpWidget(MaterialApp(theme: temaConForma(), home: const Muestra()));
+    final tarjeta = materialDe(tester, Card);
+    expect(tarjeta.shape, radio8);
+    expect(tarjeta.elevation, 0);
+  });
+
+  test('la fuente de la interfaz es IBM Plex Sans', () {
+    expect(temaConForma().textTheme.bodyMedium?.fontFamily, 'IBM Plex Sans');
+  });
+}
+```
+
+```flutter solucion para="m12l1-forma"
+import 'package:flutter/material.dart';
+
+ThemeData temaConForma() {
+  const control = RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(4)));
+  const panel = RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(8)));
+  return ThemeData(
+    colorScheme: ColorScheme.fromSeed(seedColor: const Color(0xFF0A5FB4)),
+    fontFamily: 'IBM Plex Sans',
+    filledButtonTheme: FilledButtonThemeData(style: FilledButton.styleFrom(shape: control)),
+    outlinedButtonTheme: OutlinedButtonThemeData(style: OutlinedButton.styleFrom(shape: control)),
+    cardTheme: const CardThemeData(shape: panel, elevation: 0),
+  );
+}
+
+class Muestra extends StatelessWidget {
+  const Muestra({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Column(
+        children: [
+          FilledButton(onPressed: () {}, child: const Text('Abrir lección')),
+          OutlinedButton(onPressed: () {}, child: const Text('Exportar')),
+          const Card(child: SizedBox(width: 200, height: 80)),
+        ],
+      ),
+    );
+  }
+}
+```
+
+## Lo que Material no cubre: una ThemeExtension
+
+En el módulo 5 colgaste un color de oferta en una `ThemeExtension`. La academia necesita varias cosas así:
+
+- **`ok`**: el verde de respuesta correcta y salida esperada. Material tiene `error`, pero no un rol de éxito.
+- **`fondoAcento`**: el `--accent-wash` del campus, el fondo suave de un botón de calificación al pasar el ratón. En CSS es `color-mix(in srgb, var(--accent) 10%, var(--paper))`; en Flutter, `Color.lerp(papel, acento, 0.1)`. Se calcula con los tokens, no se escribe a mano, y así sigue correcto si cambia el acento.
+- **Estilos de contenido**: el cuerpo de lección en Literata a 17 px con interlineado 1,75 (los valores de `.prose-leccion` en `index.css`) y el código en Plex Mono.
+- **Radios con nombre**: `radioControl` (4) y `radioPanel` (8), para los widgets propios que no son componentes de Material (la cara de una tarjeta de repaso, el bloque de código).
+
+Una extensión con colores y números:
+
+```dart
+import 'dart:ui' show lerpDouble;
+
+class TokensAcademia extends ThemeExtension<TokensAcademia> {
+  const TokensAcademia({required this.ok, required this.radioPanel});
+
+  final Color ok;
+  final double radioPanel;
+
+  @override
+  TokensAcademia copyWith({Color? ok, double? radioPanel}) =>
+      TokensAcademia(ok: ok ?? this.ok, radioPanel: radioPanel ?? this.radioPanel);
+
+  @override
+  TokensAcademia lerp(TokensAcademia? other, double t) {
+    if (other == null) return this;
+    return TokensAcademia(
+      ok: Color.lerp(ok, other.ok, t)!,
+      radioPanel: lerpDouble(radioPanel, other.radioPanel, t)!,
+    );
+  }
+}
+```
+
+`lerp` es el que se olvida. Si devuelves `this`, todo compila, pero al cambiar de tema el `MaterialApp` interpola los colores de Material durante la transición y tus tokens saltan de golpe al final: un botón cambia suave y el verde de al lado parpadea. Cada campo se interpola con su función: `Color.lerp`, `lerpDouble` (de `dart:ui`), `TextStyle.lerp`, `BorderRadius.lerp`.
+
+Para leerla sin repetir `Theme.of(context).extension<TokensAcademia>()!` en cada widget, una extensión de Dart sobre `BuildContext` (módulo 2) la deja en una palabra:
+
+```dart
+extension TokensDelContexto on BuildContext {
+  TokensAcademia get tokens => Theme.of(this).extension<TokensAcademia>()!;
+}
+```
+
+```flutter ejercicio id="m12l1-tokens" titulo="TokensAcademia con copyWith y lerp"
+import 'dart:ui' show lerpDouble;
+
+import 'package:flutter/material.dart';
+
+// 1. Completa copyWith (cambia solo lo que recibe) y lerp (interpola cada
+//    campo con Color.lerp y lerpDouble; si other es null, devuelve this).
+// 2. InsigniaCorrecta pinta un verde fijo y no cambia en modo oscuro.
+//    Haz que use el color ok de la extensión del tema actual.
+class TokensAcademia extends ThemeExtension<TokensAcademia> {
+  const TokensAcademia({
+    required this.ok,
+    required this.fondoAcento,
+    required this.radioControl,
+    required this.radioPanel,
+  });
+
+  final Color ok;
+  final Color fondoAcento;
+  final double radioControl;
+  final double radioPanel;
+
+  static final claro = TokensAcademia(
+    ok: const Color(0xFF1F7A3F),
+    fondoAcento: Color.lerp(const Color(0xFFF5F2EA), const Color(0xFF0A5FB4), 0.1)!,
+    radioControl: 4,
+    radioPanel: 8,
+  );
+
+  static final oscuro = TokensAcademia(
+    ok: const Color(0xFF5BC27D),
+    fondoAcento: Color.lerp(const Color(0xFF121519), const Color(0xFF62B2F2), 0.1)!,
+    radioControl: 4,
+    radioPanel: 8,
+  );
+
+  @override
+  TokensAcademia copyWith({
+    Color? ok,
+    Color? fondoAcento,
+    double? radioControl,
+    double? radioPanel,
+  }) {
+    return this;
+  }
+
+  @override
+  TokensAcademia lerp(TokensAcademia? other, double t) {
+    return this;
+  }
+}
+
+class InsigniaCorrecta extends StatelessWidget {
+  const InsigniaCorrecta({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const SizedBox(
+      width: 24,
+      height: 24,
+      child: ColoredBox(key: Key('insignia'), color: Color(0xFF1F7A3F)),
+    );
+  }
+}
+```
+
+```dart prueba para="m12l1-tokens"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  test('copyWith cambia solo el campo que recibe', () {
+    final copia = TokensAcademia.claro.copyWith(radioPanel: 12);
+    expect(copia.radioPanel, 12);
+    expect(copia.radioControl, 4);
+    expect(copia.ok, const Color(0xFF1F7A3F));
+    expect(copia.fondoAcento, TokensAcademia.claro.fondoAcento);
+  });
+
+  test('lerp a mitad de camino interpola colores y radios', () {
+    final otro = TokensAcademia.oscuro.copyWith(radioPanel: 16);
+    final medio = TokensAcademia.claro.lerp(otro, 0.5);
+    expect(medio.ok, Color.lerp(const Color(0xFF1F7A3F), const Color(0xFF5BC27D), 0.5));
+    expect(medio.radioPanel, 12);
+    expect(medio.radioControl, 4);
+  });
+
+  test('lerp en los extremos devuelve cada tema', () {
+    expect(TokensAcademia.claro.lerp(TokensAcademia.oscuro, 1).ok, const Color(0xFF5BC27D));
+    expect(TokensAcademia.claro.lerp(TokensAcademia.oscuro, 0).ok, const Color(0xFF1F7A3F));
+    expect(TokensAcademia.claro.lerp(null, 0.5).ok, const Color(0xFF1F7A3F));
+  });
+
+  testWidgets('la insignia usa el verde del modo oscuro', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: ThemeData(extensions: [TokensAcademia.claro]),
+        darkTheme: ThemeData(brightness: Brightness.dark, extensions: [TokensAcademia.oscuro]),
+        themeMode: ThemeMode.dark,
+        home: const Center(child: InsigniaCorrecta()),
+      ),
+    );
+    final caja = tester.widget<ColoredBox>(find.byKey(const Key('insignia')));
+    expect(caja.color, const Color(0xFF5BC27D));
+  });
+}
+```
+
+```flutter solucion para="m12l1-tokens"
+import 'dart:ui' show lerpDouble;
+
+import 'package:flutter/material.dart';
+
+class TokensAcademia extends ThemeExtension<TokensAcademia> {
+  const TokensAcademia({
+    required this.ok,
+    required this.fondoAcento,
+    required this.radioControl,
+    required this.radioPanel,
+  });
+
+  final Color ok;
+  final Color fondoAcento;
+  final double radioControl;
+  final double radioPanel;
+
+  static final claro = TokensAcademia(
+    ok: const Color(0xFF1F7A3F),
+    fondoAcento: Color.lerp(const Color(0xFFF5F2EA), const Color(0xFF0A5FB4), 0.1)!,
+    radioControl: 4,
+    radioPanel: 8,
+  );
+
+  static final oscuro = TokensAcademia(
+    ok: const Color(0xFF5BC27D),
+    fondoAcento: Color.lerp(const Color(0xFF121519), const Color(0xFF62B2F2), 0.1)!,
+    radioControl: 4,
+    radioPanel: 8,
+  );
+
+  @override
+  TokensAcademia copyWith({
+    Color? ok,
+    Color? fondoAcento,
+    double? radioControl,
+    double? radioPanel,
+  }) {
+    return TokensAcademia(
+      ok: ok ?? this.ok,
+      fondoAcento: fondoAcento ?? this.fondoAcento,
+      radioControl: radioControl ?? this.radioControl,
+      radioPanel: radioPanel ?? this.radioPanel,
+    );
+  }
+
+  @override
+  TokensAcademia lerp(TokensAcademia? other, double t) {
+    if (other == null) return this;
+    return TokensAcademia(
+      ok: Color.lerp(ok, other.ok, t)!,
+      fondoAcento: Color.lerp(fondoAcento, other.fondoAcento, t)!,
+      radioControl: lerpDouble(radioControl, other.radioControl, t)!,
+      radioPanel: lerpDouble(radioPanel, other.radioPanel, t)!,
+    );
+  }
+}
+
+class InsigniaCorrecta extends StatelessWidget {
+  const InsigniaCorrecta({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final tokens = Theme.of(context).extension<TokensAcademia>()!;
+    return SizedBox(
+      width: 24,
+      height: 24,
+      child: ColoredBox(key: const Key('insignia'), color: tokens.ok),
+    );
+  }
+}
+```
+
+## Inventario de pantallas y estados
+
+Antes de escribir una pantalla, haz la lista completa. La sacas de `campus/src/pages/` y de la sección "Pantallas" de `docs/superpowers/specs/2026-12-14-academia-design.md`:
+
+| Pantalla | Qué muestra | Vacío | Cargando | Error |
+|---|---|---|---|---|
+| Inicio | Siguiente lección, racha, tarjetas para hoy, avance por módulo | Sin progreso: "Empezar la primera lección". Sin lecciones publicadas: "No hay rutas todavía" | Índice del contenido | No se pudo leer el contenido |
+| Ruta | Árbol de módulos y lecciones con su avance | Módulo sin lecciones: "En preparación" | Índice | Igual que Inicio |
+| Lección | Cuerpo, ejercicios, quiz y "Completar" | No aplica | El cuerpo de esa lección | Lección no encontrada (enlace viejo) |
+| Repaso | Una tarjeta, voltear, cuatro calificaciones | Sin tarjetas desbloqueadas, o sin pendientes hoy (dos mensajes distintos) | Progreso guardado | No se pudo leer el progreso |
+| Laboratorios | Lista con criterios marcados (`3/9`) | Ningún laboratorio publicado | Índice | Igual que Inicio |
+| Ajustes | Tema, exportar e importar progreso | No aplica | No aplica | Archivo importado que no es un progreso válido |
+
+Fíjate en el Repaso: el campus distingue "todavía no tienes tarjetas" (no completaste ninguna lección) de "no tienes pendientes hoy" (las repasaste todas). Son dos mensajes y dos acciones distintas: uno te manda a la siguiente lección, el otro te dice cuántas tienes en total. Una app que pinta "No hay tarjetas" en los dos casos pierde información que la web ya da.
+
+En el módulo 6 viste estados sellados en un Cubit. La misma idea sirve para cualquier pantalla: un tipo con un caso por estado y un `switch` sin `default`, para que el compilador te avise si te falta uno.
+
+<Nota tipo="clave">
+El estado vacío no es un error ni un caso raro: es la primera pantalla que ve todo usuario nuevo. Diséñalo con un texto que diga qué pasa y una acción que lo resuelva, como hace el campus ("Cada lección trae unas cuantas tarjetas y se agregan aquí cuando la marcas como completada" y un botón a la lección).
+</Nota>
+
+```flutter ejercicio id="m12l1-estados" titulo="Los cuatro estados de Laboratorios"
+import 'package:flutter/material.dart';
+
+// EstadoPantalla tiene cuatro casos. ListaLaboratorios solo dibuja Listo.
+// Usa un switch sin default para dibujar los cuatro:
+//   Cargando  -> CircularProgressIndicator
+//   Vacio     -> el texto 'Todavía no hay laboratorios publicados'
+//   ConError  -> el mensaje y un FilledButton 'Reintentar' que llama a onReintentar
+//   Listo     -> un ListTile por laboratorio con su título
+sealed class EstadoPantalla<T> {
+  const EstadoPantalla();
+}
+
+final class Cargando<T> extends EstadoPantalla<T> {
+  const Cargando();
+}
+
+final class Vacio<T> extends EstadoPantalla<T> {
+  const Vacio();
+}
+
+final class ConError<T> extends EstadoPantalla<T> {
+  const ConError(this.mensaje);
+  final String mensaje;
+}
+
+final class Listo<T> extends EstadoPantalla<T> {
+  const Listo(this.datos);
+  final T datos;
+}
+
+class ListaLaboratorios extends StatelessWidget {
+  const ListaLaboratorios({super.key, required this.estado, required this.onReintentar});
+
+  final EstadoPantalla<List<String>> estado;
+  final VoidCallback onReintentar;
+
+  @override
+  Widget build(BuildContext context) {
+    final estado = this.estado;
+    if (estado is Listo<List<String>>) {
+      return ListView(
+        children: [for (final titulo in estado.datos) ListTile(title: Text(titulo))],
+      );
+    }
+    return const SizedBox.shrink();
+  }
+}
+```
+
+```dart prueba para="m12l1-estados"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget app(EstadoPantalla<List<String>> estado, {VoidCallback? onReintentar}) {
+  return MaterialApp(
+    home: Scaffold(
+      body: ListaLaboratorios(estado: estado, onReintentar: onReintentar ?? () {}),
+    ),
+  );
+}
+
+void main() {
+  testWidgets('mientras carga muestra un indicador', (tester) async {
+    await tester.pumpWidget(app(const Cargando()));
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+  });
+
+  testWidgets('sin laboratorios lo dice con un texto', (tester) async {
+    await tester.pumpWidget(app(const Vacio()));
+    expect(find.text('Todavía no hay laboratorios publicados'), findsOneWidget);
+  });
+
+  testWidgets('con error muestra el mensaje y Reintentar llama a onReintentar', (tester) async {
+    var reintentos = 0;
+    await tester.pumpWidget(
+      app(const ConError('No se pudo leer el contenido'), onReintentar: () => reintentos++),
+    );
+    expect(find.text('No se pudo leer el contenido'), findsOneWidget);
+    await tester.tap(find.widgetWithText(FilledButton, 'Reintentar'));
+    expect(reintentos, 1);
+  });
+
+  testWidgets('con datos muestra un elemento por laboratorio', (tester) async {
+    await tester.pumpWidget(app(const Listo(['La Ruta en Flutter', 'El Repaso con Cubit'])));
+    expect(find.byType(ListTile), findsNWidgets(2));
+    expect(find.text('El Repaso con Cubit'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m12l1-estados"
+import 'package:flutter/material.dart';
+
+sealed class EstadoPantalla<T> {
+  const EstadoPantalla();
+}
+
+final class Cargando<T> extends EstadoPantalla<T> {
+  const Cargando();
+}
+
+final class Vacio<T> extends EstadoPantalla<T> {
+  const Vacio();
+}
+
+final class ConError<T> extends EstadoPantalla<T> {
+  const ConError(this.mensaje);
+  final String mensaje;
+}
+
+final class Listo<T> extends EstadoPantalla<T> {
+  const Listo(this.datos);
+  final T datos;
+}
+
+class ListaLaboratorios extends StatelessWidget {
+  const ListaLaboratorios({super.key, required this.estado, required this.onReintentar});
+
+  final EstadoPantalla<List<String>> estado;
+  final VoidCallback onReintentar;
+
+  @override
+  Widget build(BuildContext context) {
+    return switch (estado) {
+      Cargando() => const Center(child: CircularProgressIndicator()),
+      Vacio() => const Center(child: Text('Todavía no hay laboratorios publicados')),
+      ConError(:final mensaje) => Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(mensaje),
+              const SizedBox(height: 12),
+              FilledButton(onPressed: onReintentar, child: const Text('Reintentar')),
+            ],
+          ),
+        ),
+      Listo(:final datos) => ListView(
+          children: [for (final titulo in datos) ListTile(title: Text(titulo))],
+        ),
+    };
+  }
+}
+```
+
+## Navegación adaptable
+
+El campus tiene una barra lateral plegable desde 1024 px y, por debajo, una cabecera con un botón que abre un drawer. Es la solución habitual en la web, donde no hay una barra de navegación del sistema. En un teléfono, esconder las cinco secciones detrás de un menú hamburguesa es peor que mostrarlas: Inicio, Ruta, Repaso, Laboratorios y Ajustes caben en una `NavigationBar`, y el pulgar llega a todas.
+
+En el lab 5 usaste un solo corte en 720 px. Para la app final usa las clases de ancho de Material 3 del módulo 9:
+
+| Ancho | Navegación | Equivale en el campus a |
+|---|---|---|
+| Menos de 600 px | `NavigationBar` abajo con las cinco secciones | Cabecera y drawer |
+| De 600 a 839 px | `NavigationRail` con íconos y etiquetas | Barra lateral plegada (solo íconos) |
+| 840 px o más | `NavigationRail(extended: true)` | Barra lateral abierta |
+
+La barra lateral del campus muestra un número junto a Repaso con las tarjetas pendientes. En Flutter es un `Badge` sobre el ícono del destino:
+
+```dart
+NavigationDestination(
+  icon: Badge.count(count: pendientes, isLabelVisible: pendientes > 0, child: const Icon(Icons.layers_outlined)),
+  label: 'Repaso',
+)
+```
+
+La Lección no es una sección de la barra: es una ruta hija de Ruta (`/ruta/:modulo/:leccion`), como el detalle del módulo en el lab 5. En el teléfono ocupa toda la pantalla con un botón de volver; en escritorio puede mostrar el índice de la lección en un panel a la derecha, donde el campus pone las notas al margen.
+
+## Qué no copiar de la web y qué hacer nativo
+
+Rehacer la academia no es portar el HTML. Algunas cosas del campus existen porque es una web; otras son decisiones de diseño que se mantienen.
+
+**Se mantiene:** los tokens, las tipografías, los radios, el motivo del árbol en la Ruta, los textos de los estados vacíos, el algoritmo de repaso y el formato del progreso (lo verás en la lección 3: así puedes importar en la app el JSON que exportas desde el campus).
+
+**Cambia por algo nativo:**
+
+- **El drawer móvil** pasa a `NavigationBar`, como acabas de ver.
+- **Los estados de hover** (`hover:bg-raised`) no existen en una pantalla táctil. Los componentes de Material ya muestran la respuesta al toque y, con ratón, el hover; no los dibujes a mano.
+- **Los atajos de teclado del Repaso** (Espacio para voltear, 1 a 4 para calificar) se conservan en escritorio con `CallbackShortcuts` y un `Focus` (módulo 9). En el teléfono no estorban, pero los botones son lo principal.
+- **`prefers-reduced-motion`** pasa a `MediaQuery.disableAnimationsOf(context)`: el volteo de la tarjeta y el trazo del árbol pasan a cambios instantáneos.
+- **`localStorage`** pasa a `shared_preferences` (o a un archivo, si el progreso crece). El modo "runner apagado" del campus no tiene sentido en el teléfono: la app es dueña de su progreso.
+- **Exportar e importar** con una descarga del navegador pasa a la hoja de compartir del sistema y a un selector de archivos. Esos paquetes no están instalados en el campus; en la lección 3 dejarás lista la parte comprobable, el JSON.
+
+**Se replantea:** los ejercicios ejecutables. En la web, el botón Ejecutar manda el código a un runner local que corre `dart run` y `flutter test`. Un teléfono no tiene el SDK de Dart. Las opciones honestas son mostrar el código con su solución y la salida esperada, sin ejecutar; o, en escritorio, conectarse al mismo runner del campus en `127.0.0.1`. Decídelo en un ADR antes de escribir la pantalla de Lección, porque cambia el dominio (una lección con ejercicios ejecutables o solo legibles).
+
+<Quiz preguntas={[
+  {
+    p: "Tienes los colores exactos de claro y oscuro en un DESIGN.md. ¿Cómo construyes el `ColorScheme`?",
+    opciones: ["`ColorScheme.fromSeed(seedColor: acento)` en los dos modos", "El constructor `ColorScheme(...)` asignando cada token a su rol, uno por modo", "`ThemeData(primaryColor: acento)` y dejar que Material calcule el resto"],
+    correcta: 1,
+    explicacion: "`fromSeed` genera tonos a partir de la semilla y no respeta los valores exactos. Con tokens decididos, el constructor los deja tal cual en cada rol."
+  },
+  {
+    p: "¿Por qué el token `--line` (`#DDD7CA` sobre papel `#F5F2EA`) no debería ser el `outline` del tema?",
+    opciones: ["Porque `outline` solo admite colores oscuros", "Porque `outline` es el borde de campos y botones, que necesita contraste de 3:1, y `--line` es decorativo", "Porque Material ignora `outline` en modo claro"],
+    correcta: 1,
+    explicacion: "Los bordes que indican dónde tocar necesitan contraste suficiente. `--line` va a `outlineVariant`, el rol de los separadores."
+  },
+  {
+    p: "Tu `ThemeExtension` devuelve `this` en `lerp`. ¿Qué ves al cambiar de claro a oscuro?",
+    opciones: ["Un error en tiempo de ejecución", "Los colores de Material cambian suave y los de tu extensión saltan de golpe", "Nada cambia en modo oscuro"],
+    correcta: 1,
+    explicacion: "Compila y al final de la transición aplica el tema nuevo, pero durante la animación tus tokens no se interpolan."
+  },
+  {
+    p: "En el teléfono, ¿qué reemplaza al drawer que el campus abre con el botón de menú?",
+    opciones: ["Un `Drawer` igual, para que se vea como la web", "Una `NavigationBar` abajo con las cinco secciones", "Pestañas en la parte de arriba con `TabBar`"],
+    correcta: 1,
+    explicacion: "Cinco destinos caben en una `NavigationBar`, a la vista y al alcance del pulgar. El drawer existe en la web porque no hay barra de navegación del sistema."
+  },
+  {
+    p: "El Repaso no tiene tarjetas que mostrar. ¿Qué debe decir la pantalla?",
+    opciones: ["Siempre \"No hay tarjetas\"", "Depende: si no hay tarjetas desbloqueadas, invita a completar una lección; si las repasaste todas, dice cuántas tienes en total", "Nada: se oculta la pestaña de Repaso"],
+    correcta: 1,
+    explicacion: "Son dos estados vacíos distintos, con acciones distintas. El campus ya los separa y la app no debería perder esa información."
+  }
+]} />

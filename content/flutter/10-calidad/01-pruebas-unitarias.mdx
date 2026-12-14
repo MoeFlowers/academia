@@ -1,0 +1,1124 @@
+---
+titulo: Pruebas unitarias
+resumen: Qué probar y a qué nivel, test, group y setUp, los matchers que más usarás, pruebas asíncronas, falsos frente a mocks y cómo elegir casos límite que atrapen errores de verdad. Aquí escribes tú las pruebas.
+minutos: 35
+tarjetas:
+  - id: m10-piramide
+    frente: "¿Qué tres niveles tiene la pirámide de pruebas en Flutter y cuál debe tener más pruebas?"
+    reverso: "Unitarias (Dart puro, milisegundos), de widget (`flutter_test`, sin dispositivo) y de integración (app completa en un dispositivo). La base, las unitarias, es la más numerosa porque son rápidas y señalan el fallo con precisión."
+  - id: m10-throwsa-closure
+    frente: "¿Por qué `expect(dividir(1, 0), throwsA(...))` no funciona si `dividir` es síncrona?"
+    reverso: "Porque `dividir(1, 0)` se evalúa y lanza antes de que `expect` exista. Pasa una función: `expect(() => dividir(1, 0), throwsA(isA<DivisionPorCero>()))`. Con un `Future` sí puedes pasarlo directo."
+  - id: m10-closeto
+    frente: "¿Por qué `expect(0.1 + 0.2, 0.3)` falla y qué usas?"
+    reverso: "Porque el resultado es `0.30000000000000004`. Con `double` compara con tolerancia: `expect(valor, closeTo(0.3, 0.0001))`."
+  - id: m10-emitsdone
+    frente: "¿Qué no comprueba `emitsInOrder([3, 2, 1, 0])` y cómo lo arreglas?"
+    reverso: "Que el stream termine ahí: si después emite `-1`, la prueba pasa igual. Agrega `emitsDone` al final: `emitsInOrder([3, 2, 1, 0, emitsDone])`."
+  - id: m10-setup-por-prueba
+    frente: "¿Cuántas veces corre `setUp` y cuántas `setUpAll` en un grupo con 5 pruebas?"
+    reverso: "`setUp` corre 5 veces, antes de cada prueba (cada una recibe objetos nuevos). `setUpAll` corre una sola vez, antes de la primera; úsalo para lo caro y que nadie modifica."
+  - id: m10-mutantes
+    frente: "¿Cómo sabes si tus pruebas atrapan errores y no solo pasan?"
+    reverso: "Introduce un error a propósito en el código (un `>` en vez de `>=`, un límite cambiado) y córrelas: al menos una debe fallar. Si todas pasan, te falta un caso. Es la idea de las pruebas de mutación."
+---
+
+En los módulos 4 a 9 leíste muchas pruebas: abrías "Ver la prueba que se aplica" para saber qué se esperaba de tu código. En este módulo se invierten los papeles: el código ya funciona y tú escribes las pruebas que lo demuestran. Escribir una prueba que pase es fácil; lo difícil es escribir una que **falle cuando el código se rompe**. Esta lección cubre la parte que no depende de Flutter: qué probar y a qué nivel, la API de `package:test` (que `flutter_test` incluye), los matchers, las pruebas asíncronas y cómo elegir casos que atrapen errores reales. Las dos lecciones siguientes la aplican a Cubits y a widgets.
+
+## La pirámide: qué probar y a qué nivel
+
+Flutter distingue tres niveles de prueba:
+
+| Nivel | Qué ejercita | Cuánto tarda | Cuántas tener |
+|---|---|---|---|
+| Unitaria | Una función o clase de Dart: un validador, un Cubit, un repositorio con su fuente simulada | Milisegundos | Muchas |
+| De widget | Un widget o una pantalla, montado con `pumpWidget`, sin dispositivo ni emulador | Decenas a cientos de milisegundos | Bastantes |
+| De integración | La app completa en un dispositivo o emulador, con plugins reales | Segundos o minutos por prueba | Pocas, los flujos críticos |
+
+Se dibuja como una pirámide porque la base debe ser la más ancha. Una prueba unitaria que falla te dice exactamente qué función se rompió; una de integración que falla te dice que "algo" en el flujo de compra no funciona, y tarda un minuto en decírtelo. Las de integración las verás en la lección 05 de este módulo.
+
+¿Qué merece una prueba unitaria? Todo lo que **toma decisiones**:
+
+- Validadores y cálculos: límites, redondeos, casos vacíos.
+- Cubits: qué estados emiten ante cada respuesta del repositorio (lección 02).
+- Repositorios: cómo traducen una `DioException` en una falla del dominio, cuándo leen de la caché (módulos 7 y 8).
+- Conversión de datos: `fromJson` con campos que faltan.
+
+Lo que no conviene probar: getters que solo devuelven un campo, el propio Flutter (que `Text` muestre texto ya está probado) y detalles privados que cambiarán en la próxima refactorización. Prueba el comportamiento que ve quien usa la clase, no cómo está hecha por dentro.
+
+## Anatomía de una prueba
+
+```dart
+import 'package:flutter_test/flutter_test.dart';
+
+double conIva(double precio) => precio * 1.16;
+
+void main() {
+  group('conIva', () {
+    test('agrega el 16 % al precio', () {
+      expect(conIva(100), closeTo(116, 0.001));
+    });
+
+    test('un precio de cero sigue en cero', () {
+      expect(conIva(0), 0);
+    });
+  });
+}
+```
+
+- `test(descripcion, cuerpo)` declara una prueba. Falla si el cuerpo lanza cualquier excepción; `expect` lanza una `TestFailure` cuando el valor no cumple el matcher.
+- `group(descripcion, cuerpo)` agrupa pruebas. Las descripciones se concatenan: en el informe verás `conIva agrega el 16 % al precio`.
+- `expect(valor, matcher)`: si pasas un valor en vez de un matcher (`expect(x, 0)`), se usa `equals(0)`.
+
+El nombre de una prueba es lo primero que lees cuando falla, meses después. Escribe el **comportamiento**, no el método: "rechaza un usuario de 16 caracteres" te dice qué se rompió; "test validarUsuario 3" te obliga a abrir el código. Una buena regla es que la frase `<grupo> <prueba>` se lea como una especificación.
+
+## Cómo funcionan los ejercicios de este módulo
+
+En un proyecto real escribirías `expect(totalPedido(20), ...)` llamando a la función directamente, en un archivo de `test/`. En el campus todo vive en un solo archivo (`lib/ejercicio.dart`), y además queremos comprobar algo que una prueba normal no puede: que **tus pruebas detectan errores**. Por eso los ejercicios tienen esta forma:
+
+```dart
+// El código bajo prueba (correcto):
+double totalPedido(double subtotal) => subtotal >= 50 ? subtotal : subtotal + 5;
+
+// Tus pruebas, dentro de una función que recibe la versión a probar:
+void pruebasDelAlumno(double Function(double subtotal) calcular) {
+  test('suma 5 de envío a un pedido de 20', () {
+    expect(calcular(20), closeTo(25, 0.001));
+  });
+}
+```
+
+La prueba oculta del ejercicio hace dos cosas con tu función:
+
+1. La llama con la versión correcta (`pruebasDelAlumno(totalPedido)`) dentro de un grupo llamado "con la versión correcta". Esas pruebas aparecen en el informe con sus nombres y **todas deben pasar**. Si una falla, ves el error de siempre.
+2. La llama con varias versiones que tienen un error inyectado (un `>` en lugar de `>=`, un envío de 6 en vez de 5). Para cada una corre tus pruebas aparte y exige que **al menos una falle**. Si todas pasan con la versión equivocada, el informe dice qué error no detectaste.
+
+Las versiones con errores se llaman **mutantes**, y la técnica, pruebas de mutación. Es la forma más honesta de medir una batería de pruebas: el porcentaje de líneas cubiertas dice qué código se ejecutó, los mutantes dicen si alguien se habría enterado de que estaba mal.
+
+Para correr tus pruebas sin que sus fallos esperados cuenten como fallos, la prueba oculta usa una herramienta al final del archivo (`correrAparte`) que declara tus pruebas en un grupo propio y las ejecuta una por una con la API interna de `test_api`, que es lo que `flutter test` hace por dentro. Puedes leerla, pero no la necesitas en tu proyecto. Dos detalles de esta forma de trabajar:
+
+- Tu archivo importa `package:flutter_test/flutter_test.dart` desde `lib/`. En un proyecto real eso no se hace: `flutter_test` es una dependencia de desarrollo y las pruebas viven en `test/`.
+- Usa siempre el parámetro (`calcular`, `repasar`, `crearCatalogo`) y no la función de arriba por su nombre. Si escribes `totalPedido(20)` dentro de tus pruebas, siempre probarás la versión correcta y ningún mutante será detectado.
+
+```flutter ejercicio id="m10l1-envio" titulo="Tu primera prueba que atrapa un error"
+import 'package:flutter_test/flutter_test.dart';
+
+/// Envío de 5 para pedidos de menos de 50. Desde 50, el envío es gratis.
+double totalPedido(double subtotal) => subtotal >= 50 ? subtotal : subtotal + 5;
+
+// Ya hay una prueba, y atrapa algunos errores, pero no todos.
+// Pulsa Probar y mira qué error no detecta. Luego agrega la prueba
+// que falta: ¿qué pasa justo en el límite?
+void pruebasDelAlumno(double Function(double subtotal) calcular) {
+  group('totalPedido', () {
+    test('suma 5 de envío a un pedido de 20', () {
+      expect(calcular(20), closeTo(25, 0.001));
+    });
+  });
+}
+```
+
+```dart prueba para="m10l1-envio"
+// ignore_for_file: implementation_imports, depend_on_referenced_packages
+import 'package:flutter_test/flutter_test.dart';
+import 'package:test_api/scaffolding.dart' show registerException;
+import 'package:test_api/src/backend/declarer.dart';
+import 'package:test_api/src/backend/group.dart';
+import 'package:test_api/src/backend/runtime.dart';
+import 'package:test_api/src/backend/suite.dart';
+import 'package:test_api/src/backend/suite_platform.dart';
+import 'package:test_api/src/backend/test.dart' as api;
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  group('con la versión correcta', () {
+    pruebasDelAlumno(totalPedido);
+  });
+
+  final mutantes = <String, double Function(double)>{
+    'el envío gratis empieza por encima de 50, no en 50': (s) => s > 50 ? s : s + 5,
+    'el envío cuesta 6 en vez de 5': (s) => s >= 50 ? s : s + 6,
+    'nunca cobra envío': (s) => s,
+  };
+  mutantes.forEach((error, version) {
+    test('tus pruebas detectan: $error', () async {
+      await exigirQueAlgunaFalle(() => pruebasDelAlumno(version));
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Herramienta del campus. Declara tus pruebas en un grupo aparte y las corre
+// una por una, sin que sus fallos cuenten como fallos de este archivo. Es lo
+// que hace flutter test por dentro (API interna de test_api); en tu proyecto
+// no la necesitas.
+// ---------------------------------------------------------------------------
+
+Future<void> exigirQueAlgunaFalle(void Function() declarar) async {
+  final (:pasan, :fallan) = await correrAparte(declarar);
+  if (pasan + fallan == 0) fail('pruebasDelAlumno no declara ninguna prueba.');
+  if (fallan == 0) {
+    final cuantas = pasan == 1 ? 'Tu única prueba pasa' : 'Tus $pasan pruebas pasan';
+    fail('$cuantas también con esta versión equivocada. Falta una prueba que la detecte.');
+  }
+}
+
+Future<({int pasan, int fallan})> correrAparte(void Function() declarar) async {
+  final declarer = Declarer()..declare(declarar);
+  final raiz = declarer.build();
+  final suite = Suite(raiz, SuitePlatform(Runtime.vm));
+  var pasan = 0, fallan = 0;
+  final reportar = reportTestException;
+  // Los fallos aquí son esperados: se registran sin imprimir el informe.
+  reportTestException = (detalles, _) => registerException(detalles.exception, detalles.stack ?? StackTrace.empty);
+
+  Future<void> correr(Group grupo, List<Group> padres) async {
+    final ruta = [...padres, grupo];
+    if (grupo.setUpAll case final antes?) {
+      final vivo = antes.load(suite, groups: ruta);
+      await vivo.run();
+      if (vivo.state.result.isFailing) {
+        fallan++;
+        return;
+      }
+    }
+    for (final entrada in grupo.entries) {
+      if (entrada is Group) {
+        await correr(entrada, ruta);
+      } else if (entrada is api.Test) {
+        final vivo = entrada.load(suite, groups: ruta);
+        await vivo.run();
+        vivo.state.result.isFailing ? fallan++ : pasan++;
+      }
+    }
+    if (grupo.tearDownAll case final despues?) await despues.load(suite, groups: ruta).run();
+  }
+
+  try {
+    await correr(raiz, const []);
+  } finally {
+    reportTestException = reportar;
+  }
+  return (pasan: pasan, fallan: fallan);
+}
+```
+
+```flutter solucion para="m10l1-envio"
+import 'package:flutter_test/flutter_test.dart';
+
+double totalPedido(double subtotal) => subtotal >= 50 ? subtotal : subtotal + 5;
+
+void pruebasDelAlumno(double Function(double subtotal) calcular) {
+  group('totalPedido', () {
+    test('suma 5 de envío a un pedido de 20', () {
+      expect(calcular(20), closeTo(25, 0.001));
+    });
+
+    test('cobra envío a un pedido de 49.99', () {
+      expect(calcular(49.99), closeTo(54.99, 0.001));
+    });
+
+    test('el envío es gratis con un pedido de 50 justos', () {
+      expect(calcular(50), closeTo(50, 0.001));
+    });
+  });
+}
+```
+
+Fíjate en lo que pasó: la prueba de 20 parecía suficiente, y lo era para dos de los tres mutantes. El tercero solo se ve **en el límite**. La mayoría de los errores de una condición viven ahí.
+
+## Matchers
+
+Un matcher describe lo que esperas y, cuando no se cumple, explica por qué. Los que más usarás:
+
+| Matcher | Pasa si... |
+|---|---|
+| `equals(x)` (o `x` directo) | `valor == x`. Con listas, mapas y conjuntos compara el contenido. |
+| `isA<T>()` | `valor is T`. Se encadena con `.having(...)` para revisar un campo. |
+| `isNull`, `isNotNull`, `isTrue`, `isFalse` | Lo que dicen. |
+| `closeTo(x, delta)` | El número está a menos de `delta` de `x`. Para `double`. |
+| `contains(x)` | Una lista o un `String` contiene `x`. |
+| `hasLength(n)`, `isEmpty`, `isNotEmpty` | Longitud de una colección o un `String`. |
+| `greaterThan(n)`, `lessThanOrEqualTo(n)` | Comparaciones. |
+| `throwsA(m)` | La función (o el `Future`) lanza algo que cumple `m`. |
+| `completion(m)` | El `Future` termina con un valor que cumple `m`. |
+| `emits(m)`, `emitsInOrder([...])`, `emitsDone`, `emitsError(m)` | Lo que emite un `Stream`. |
+
+### Doubles: closeTo
+
+```
+Expected: <0.3>
+  Actual: <0.30000000000000004>
+```
+
+Esa es la salida real de `expect(0.1 + 0.2, 0.3)`. Los `double` son binarios y `0.1` no tiene representación exacta. Cualquier cálculo con precios, porcentajes o promedios se compara con `closeTo`. (En una app que maneja dinero, lo correcto es guardar centavos en un `int`, y entonces sí puedes usar `equals`.)
+
+### Excepciones: throwsA con una función
+
+```dart
+expect(() => validarIsbn(''), throwsA(isA<IsbnVacio>()));
+```
+
+El primer argumento es una **función**. Si escribes `expect(validarIsbn(''), ...)`, Dart evalúa `validarIsbn('')` antes de llamar a `expect`, la excepción sale y la prueba falla por "excepción no capturada", no por el matcher. Cuando lanza el tipo equivocado, el mensaje lo dice:
+
+```
+Expected: throws <Instance of 'LibroNoEncontrado'>
+  Actual: <Closure: () => Never>
+   Which: threw _Exception:<Exception: x>
+          which is not an instance of 'LibroNoEncontrado'
+```
+
+`isA<T>().having(...)` revisa además un campo de la excepción o de cualquier objeto:
+
+```dart
+expect(
+  () => buscar('999'),
+  throwsA(isA<LibroNoEncontrado>().having((e) => e.isbn, 'isbn', '999')),
+);
+```
+
+<Nota tipo="cuidado">
+`throwsA(isA<Exception>())` casi nunca es lo que quieres: también pasa si el código lanza un error que no tiene nada que ver (un `FormatException` por un JSON mal armado). Pide el tipo concreto que tu código promete lanzar. Lo mismo con `isNotNull` cuando podrías comprobar el valor exacto: un matcher vago deja pasar mutantes.
+</Nota>
+
+## Casos límite
+
+Los errores no se reparten al azar: se acumulan en los bordes. Antes de escribir pruebas, haz la lista de bordes de la función:
+
+- **Límites numéricos**: el valor justo en el límite, uno por debajo y uno por encima. Si la regla es "entre 3 y 15", prueba 2, 3, 15 y 16.
+- **Vacíos**: `''`, `[]`, `{}`, `0`, y en `String`, solo espacios.
+- **Formato**: mayúsculas, acentos, espacios al principio y al final.
+- **Orden de las reglas**: si una entrada rompe dos reglas a la vez, ¿qué mensaje gana?
+
+Una prueba por borde, con un nombre que diga cuál es. No metas todos los casos en un solo `test` con diez `expect`: el primero que falle oculta a los demás y el nombre ya no describe nada.
+
+```flutter ejercicio id="m10l1-usuario" titulo="Pruebas para un validador"
+import 'package:flutter_test/flutter_test.dart';
+
+/// Valida el nombre de usuario de la academia.
+///
+/// - Ignora los espacios al principio y al final.
+/// - Vacío (o solo espacios): 'Escribe un usuario'.
+/// - Menos de 3 o más de 15 caracteres: 'Entre 3 y 15 caracteres'.
+/// - Solo minúsculas sin acentos, números y _, empezando con una letra;
+///   si no: 'Usa minúsculas, números y _, y empieza con una letra'.
+/// - Si es válido, devuelve null.
+String? validarUsuario(String entrada) {
+  final usuario = entrada.trim();
+  if (usuario.isEmpty) return 'Escribe un usuario';
+  if (usuario.length < 3 || usuario.length > 15) return 'Entre 3 y 15 caracteres';
+  if (!RegExp(r'^[a-z][a-z0-9_]*$').hasMatch(usuario)) {
+    return 'Usa minúsculas, números y _, y empieza con una letra';
+  }
+  return null;
+}
+
+// Escribe las pruebas de validarUsuario. Hay cinco mutantes: cada uno rompe
+// una regla de la lista de arriba en su caso límite. Usa `validar`, no
+// validarUsuario.
+void pruebasDelAlumno(String? Function(String entrada) validar) {
+  group('validarUsuario', () {
+    test('acepta un usuario normal', () {
+      expect(validar('lector_7'), isNull);
+    });
+  });
+}
+```
+
+```dart prueba para="m10l1-usuario"
+// ignore_for_file: implementation_imports, depend_on_referenced_packages
+import 'package:flutter_test/flutter_test.dart';
+import 'package:test_api/scaffolding.dart' show registerException;
+import 'package:test_api/src/backend/declarer.dart';
+import 'package:test_api/src/backend/group.dart';
+import 'package:test_api/src/backend/runtime.dart';
+import 'package:test_api/src/backend/suite.dart';
+import 'package:test_api/src/backend/suite_platform.dart';
+import 'package:test_api/src/backend/test.dart' as api;
+import 'package:ejercicio/ejercicio.dart';
+
+const vacio = 'Escribe un usuario';
+const largo = 'Entre 3 y 15 caracteres';
+const formato = 'Usa minúsculas, números y _, y empieza con una letra';
+
+/// Una versión del validador con reglas configurables, para crear mutantes.
+String? Function(String) validador({
+  bool recorta = true,
+  bool vacioAntesDeRecortar = false,
+  int minimo = 3,
+  int maximo = 15,
+  String patron = r'^[a-z][a-z0-9_]*$',
+}) {
+  return (entrada) {
+    if (vacioAntesDeRecortar && entrada.isEmpty) return vacio;
+    final usuario = recorta ? entrada.trim() : entrada;
+    if (!vacioAntesDeRecortar && usuario.isEmpty) return vacio;
+    if (usuario.length < minimo || usuario.length > maximo) return largo;
+    if (!RegExp(patron).hasMatch(usuario)) return formato;
+    return null;
+  };
+}
+
+void main() {
+  group('con la versión correcta', () {
+    pruebasDelAlumno(validarUsuario);
+  });
+
+  final mutantes = <String, String? Function(String)>{
+    'acepta 16 caracteres': validador(maximo: 16),
+    'rechaza un usuario de 3 caracteres': validador(minimo: 4),
+    'acepta un usuario que empieza con un número': validador(patron: r'^[a-z0-9_]+$'),
+    'no ignora los espacios al principio y al final': validador(recorta: false),
+    'con solo espacios dice "Entre 3 y 15 caracteres"': validador(vacioAntesDeRecortar: true),
+  };
+  mutantes.forEach((error, version) {
+    test('tus pruebas detectan: $error', () async {
+      await exigirQueAlgunaFalle(() => pruebasDelAlumno(version));
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Herramienta del campus. Declara tus pruebas en un grupo aparte y las corre
+// una por una, sin que sus fallos cuenten como fallos de este archivo. Es lo
+// que hace flutter test por dentro (API interna de test_api); en tu proyecto
+// no la necesitas.
+// ---------------------------------------------------------------------------
+
+Future<void> exigirQueAlgunaFalle(void Function() declarar) async {
+  final (:pasan, :fallan) = await correrAparte(declarar);
+  if (pasan + fallan == 0) fail('pruebasDelAlumno no declara ninguna prueba.');
+  if (fallan == 0) {
+    final cuantas = pasan == 1 ? 'Tu única prueba pasa' : 'Tus $pasan pruebas pasan';
+    fail('$cuantas también con esta versión equivocada. Falta una prueba que la detecte.');
+  }
+}
+
+Future<({int pasan, int fallan})> correrAparte(void Function() declarar) async {
+  final declarer = Declarer()..declare(declarar);
+  final raiz = declarer.build();
+  final suite = Suite(raiz, SuitePlatform(Runtime.vm));
+  var pasan = 0, fallan = 0;
+  final reportar = reportTestException;
+  // Los fallos aquí son esperados: se registran sin imprimir el informe.
+  reportTestException = (detalles, _) => registerException(detalles.exception, detalles.stack ?? StackTrace.empty);
+
+  Future<void> correr(Group grupo, List<Group> padres) async {
+    final ruta = [...padres, grupo];
+    if (grupo.setUpAll case final antes?) {
+      final vivo = antes.load(suite, groups: ruta);
+      await vivo.run();
+      if (vivo.state.result.isFailing) {
+        fallan++;
+        return;
+      }
+    }
+    for (final entrada in grupo.entries) {
+      if (entrada is Group) {
+        await correr(entrada, ruta);
+      } else if (entrada is api.Test) {
+        final vivo = entrada.load(suite, groups: ruta);
+        await vivo.run();
+        vivo.state.result.isFailing ? fallan++ : pasan++;
+      }
+    }
+    if (grupo.tearDownAll case final despues?) await despues.load(suite, groups: ruta).run();
+  }
+
+  try {
+    await correr(raiz, const []);
+  } finally {
+    reportTestException = reportar;
+  }
+  return (pasan: pasan, fallan: fallan);
+}
+```
+
+```flutter solucion para="m10l1-usuario"
+import 'package:flutter_test/flutter_test.dart';
+
+String? validarUsuario(String entrada) {
+  final usuario = entrada.trim();
+  if (usuario.isEmpty) return 'Escribe un usuario';
+  if (usuario.length < 3 || usuario.length > 15) return 'Entre 3 y 15 caracteres';
+  if (!RegExp(r'^[a-z][a-z0-9_]*$').hasMatch(usuario)) {
+    return 'Usa minúsculas, números y _, y empieza con una letra';
+  }
+  return null;
+}
+
+void pruebasDelAlumno(String? Function(String entrada) validar) {
+  const largo = 'Entre 3 y 15 caracteres';
+  const formato = 'Usa minúsculas, números y _, y empieza con una letra';
+
+  group('validarUsuario', () {
+    test('acepta un usuario normal', () {
+      expect(validar('lector_7'), isNull);
+    });
+
+    test('pide un usuario si está vacío', () {
+      expect(validar(''), 'Escribe un usuario');
+    });
+
+    test('pide un usuario si solo hay espacios', () {
+      expect(validar('   '), 'Escribe un usuario');
+    });
+
+    test('ignora los espacios al principio y al final', () {
+      expect(validar('  ana  '), isNull);
+    });
+
+    test('acepta 3 caracteres', () {
+      expect(validar('ana'), isNull);
+    });
+
+    test('rechaza 2 caracteres', () {
+      expect(validar('an'), largo);
+    });
+
+    test('acepta 15 caracteres', () {
+      expect(validar('a' * 15), isNull);
+    });
+
+    test('rechaza 16 caracteres', () {
+      expect(validar('a' * 16), largo);
+    });
+
+    test('rechaza un usuario que empieza con un número', () {
+      expect(validar('7lector'), formato);
+    });
+
+    test('rechaza mayúsculas', () {
+      expect(validar('Lector'), formato);
+    });
+  });
+}
+```
+
+Cada mutante corresponde a un borde de la lista: 15 y 16, 2 y 3, el primer carácter, los espacios y el orden de las reglas (¿qué mensaje gana con `'   '`?). Si escribiste "acepta un usuario normal" diez veces con usuarios distintos, todas pasan con todos los mutantes: muchas pruebas no es lo mismo que buenas pruebas.
+
+## setUp, tearDown y setUpAll
+
+Cuando varias pruebas necesitan el mismo objeto, no lo crees una sola vez para todas: una prueba que lo modifica contamina a las siguientes, y el resultado depende del orden. `setUp` corre **antes de cada prueba** del grupo donde se declara:
+
+```dart
+void main() {
+  late Carrito carrito;
+
+  setUp(() {
+    carrito = Carrito(); // uno nuevo para cada prueba
+  });
+
+  tearDown(() {
+    carrito.vaciar(); // después de cada prueba, aunque haya fallado
+  });
+
+  test('empieza vacío', () => expect(carrito.libros, isEmpty));
+
+  test('agrega un libro', () {
+    carrito.agregar('El faro de papel');
+    expect(carrito.libros, ['El faro de papel']);
+  });
+}
+```
+
+| Función | Cuándo corre |
+|---|---|
+| `setUp` | Antes de cada prueba del grupo (y de sus subgrupos). |
+| `tearDown` | Después de cada prueba, también si falló. Cierra streams, Cubits, controladores. |
+| `setUpAll` | Una vez, antes de la primera prueba del grupo. Para lo caro y que nadie modifica, o para `registerFallbackValue` de mocktail (lección 02). |
+| `tearDownAll` | Una vez, después de la última. |
+
+Los `setUp` de un grupo externo corren antes que los del interno; los `tearDown`, al revés. Dentro de una prueba también puedes registrar limpieza con `addTearDown(() => controlador.close())`, justo al lado de donde creas el recurso: es la misma regla del módulo 4 (escribe la línea que cierra en el momento en que abres).
+
+## Pruebas asíncronas
+
+Un cuerpo de prueba puede ser `async`: `test` espera el `Future` antes de dar la prueba por terminada.
+
+```dart
+test('carga el título', () async {
+  final titulo = await catalogo.titulo('978-1');
+  expect(titulo, 'El faro de papel');
+});
+```
+
+Para `Future`s y `Stream`s hay matchers que esperan por ti. Con ellos usa `await expectLater(...)`:
+
+```dart
+test('el título llega', () async {
+  await expectLater(catalogo.titulo('978-1'), completion('El faro de papel'));
+});
+
+test('un ISBN que no existe lanza LibroNoEncontrado', () async {
+  // Con un Future se pasa el Future, no una función: el error llega después.
+  await expectLater(catalogo.titulo('000'), throwsA(isA<LibroNoEncontrado>()));
+});
+
+test('cuenta de 3 a 0 y termina', () async {
+  await expectLater(catalogo.cuentaRegresiva(3), emitsInOrder([3, 2, 1, 0, emitsDone]));
+});
+```
+
+`expect` con un matcher asíncrono también hace esperar a la prueba, pero no te devuelve un `Future`: el código que escribas después corre **antes** de que el matcher termine. `expectLater` devuelve el `Future` y con `await` controlas el orden. Úsalo siempre con `completion`, `throwsA` sobre un `Future` y los `emits...`.
+
+`emitsInOrder` comprueba los eventos que listas y nada más. Si el stream emite uno de más al final, pasa igual. Para exigir que termine, agrega `emitsDone`. El mensaje cuando falta un evento es claro:
+
+```
+Expected: should do the following in order:
+          * emit an event that <3>
+          * emit an event that <2>
+          * emit an event that <1>
+          * emit an event that <0>
+  Actual: <Instance of '_MultiStream<int>'>
+   Which: emitted * 3
+                  * 2
+                  * 1
+                  x Stream closed.
+            which didn't emit an event that <0>
+```
+
+```flutter ejercicio id="m10l1-catalogo" titulo="Pruebas asíncronas de un catálogo"
+import 'package:flutter_test/flutter_test.dart';
+
+class LibroNoEncontrado implements Exception {
+  const LibroNoEncontrado(this.isbn);
+  final String isbn;
+}
+
+class Catalogo {
+  final _titulos = {'978-1': 'El faro de papel', '978-2': 'Mapas del sur'};
+
+  /// Simula una consulta: espera unos milisegundos y devuelve el título.
+  /// Si el ISBN no existe, lanza LibroNoEncontrado.
+  Future<String> titulo(String isbn) async {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    final titulo = _titulos[isbn];
+    if (titulo == null) throw LibroNoEncontrado(isbn);
+    return titulo;
+  }
+
+  /// Emite desde `desde` hasta 0, de uno en uno, y se cierra.
+  Stream<int> cuentaRegresiva(int desde) async* {
+    for (var i = desde; i >= 0; i--) {
+      yield i;
+    }
+  }
+}
+
+// Escribe las pruebas de titulo y cuentaRegresiva. Hay cinco mutantes.
+// Usa completion, throwsA con isA y emitsInOrder. Recuerda await expectLater.
+void pruebasDelAlumno(Catalogo Function() crearCatalogo) {
+  late Catalogo catalogo;
+
+  setUp(() {
+    catalogo = crearCatalogo();
+  });
+
+  // Tus pruebas aquí. Dentro de ellas usa `catalogo`.
+}
+```
+
+```dart prueba para="m10l1-catalogo"
+// ignore_for_file: implementation_imports, depend_on_referenced_packages
+import 'package:flutter_test/flutter_test.dart';
+import 'package:test_api/scaffolding.dart' show registerException;
+import 'package:test_api/src/backend/declarer.dart';
+import 'package:test_api/src/backend/group.dart';
+import 'package:test_api/src/backend/runtime.dart';
+import 'package:test_api/src/backend/suite.dart';
+import 'package:test_api/src/backend/suite_platform.dart';
+import 'package:test_api/src/backend/test.dart' as api;
+import 'package:ejercicio/ejercicio.dart';
+
+class ExcepcionGenerica extends Catalogo {
+  @override
+  Future<String> titulo(String isbn) async {
+    if (isbn == '978-1') return 'El faro de papel';
+    if (isbn == '978-2') return 'Mapas del sur';
+    throw Exception('No existe $isbn');
+  }
+}
+
+class DevuelveVacio extends Catalogo {
+  @override
+  Future<String> titulo(String isbn) async {
+    return const {'978-1': 'El faro de papel', '978-2': 'Mapas del sur'}[isbn] ?? '';
+  }
+}
+
+class SiempreElPrimero extends Catalogo {
+  @override
+  Future<String> titulo(String isbn) async {
+    if (isbn == '978-1' || isbn == '978-2') return 'El faro de papel';
+    throw LibroNoEncontrado(isbn);
+  }
+}
+
+class CuentaSinCero extends Catalogo {
+  @override
+  Stream<int> cuentaRegresiva(int desde) async* {
+    for (var i = desde; i > 0; i--) {
+      yield i;
+    }
+  }
+}
+
+class CuentaDeMas extends Catalogo {
+  @override
+  Stream<int> cuentaRegresiva(int desde) async* {
+    for (var i = desde; i >= -1; i--) {
+      yield i;
+    }
+  }
+}
+
+void main() {
+  group('con la versión correcta', () {
+    pruebasDelAlumno(Catalogo.new);
+  });
+
+  final mutantes = <String, Catalogo Function()>{
+    'lanza una Exception genérica en vez de LibroNoEncontrado': ExcepcionGenerica.new,
+    'devuelve un título vacío en vez de lanzar': DevuelveVacio.new,
+    'devuelve siempre el título del primer libro': SiempreElPrimero.new,
+    'la cuenta regresiva no llega a 0': CuentaSinCero.new,
+    'la cuenta regresiva emite un -1 después del 0': CuentaDeMas.new,
+  };
+  mutantes.forEach((error, crear) {
+    test('tus pruebas detectan: $error', () async {
+      await exigirQueAlgunaFalle(() => pruebasDelAlumno(crear));
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Herramienta del campus. Declara tus pruebas en un grupo aparte y las corre
+// una por una, sin que sus fallos cuenten como fallos de este archivo. Es lo
+// que hace flutter test por dentro (API interna de test_api); en tu proyecto
+// no la necesitas.
+// ---------------------------------------------------------------------------
+
+Future<void> exigirQueAlgunaFalle(void Function() declarar) async {
+  final (:pasan, :fallan) = await correrAparte(declarar);
+  if (pasan + fallan == 0) fail('pruebasDelAlumno no declara ninguna prueba.');
+  if (fallan == 0) {
+    final cuantas = pasan == 1 ? 'Tu única prueba pasa' : 'Tus $pasan pruebas pasan';
+    fail('$cuantas también con esta versión equivocada. Falta una prueba que la detecte.');
+  }
+}
+
+Future<({int pasan, int fallan})> correrAparte(void Function() declarar) async {
+  final declarer = Declarer()..declare(declarar);
+  final raiz = declarer.build();
+  final suite = Suite(raiz, SuitePlatform(Runtime.vm));
+  var pasan = 0, fallan = 0;
+  final reportar = reportTestException;
+  // Los fallos aquí son esperados: se registran sin imprimir el informe.
+  reportTestException = (detalles, _) => registerException(detalles.exception, detalles.stack ?? StackTrace.empty);
+
+  Future<void> correr(Group grupo, List<Group> padres) async {
+    final ruta = [...padres, grupo];
+    if (grupo.setUpAll case final antes?) {
+      final vivo = antes.load(suite, groups: ruta);
+      await vivo.run();
+      if (vivo.state.result.isFailing) {
+        fallan++;
+        return;
+      }
+    }
+    for (final entrada in grupo.entries) {
+      if (entrada is Group) {
+        await correr(entrada, ruta);
+      } else if (entrada is api.Test) {
+        final vivo = entrada.load(suite, groups: ruta);
+        await vivo.run();
+        vivo.state.result.isFailing ? fallan++ : pasan++;
+      }
+    }
+    if (grupo.tearDownAll case final despues?) await despues.load(suite, groups: ruta).run();
+  }
+
+  try {
+    await correr(raiz, const []);
+  } finally {
+    reportTestException = reportar;
+  }
+  return (pasan: pasan, fallan: fallan);
+}
+```
+
+```flutter solucion para="m10l1-catalogo"
+import 'package:flutter_test/flutter_test.dart';
+
+class LibroNoEncontrado implements Exception {
+  const LibroNoEncontrado(this.isbn);
+  final String isbn;
+}
+
+class Catalogo {
+  final _titulos = {'978-1': 'El faro de papel', '978-2': 'Mapas del sur'};
+
+  Future<String> titulo(String isbn) async {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    final titulo = _titulos[isbn];
+    if (titulo == null) throw LibroNoEncontrado(isbn);
+    return titulo;
+  }
+
+  Stream<int> cuentaRegresiva(int desde) async* {
+    for (var i = desde; i >= 0; i--) {
+      yield i;
+    }
+  }
+}
+
+void pruebasDelAlumno(Catalogo Function() crearCatalogo) {
+  late Catalogo catalogo;
+
+  setUp(() {
+    catalogo = crearCatalogo();
+  });
+
+  group('titulo', () {
+    test('devuelve el título de cada ISBN', () async {
+      await expectLater(catalogo.titulo('978-1'), completion('El faro de papel'));
+      await expectLater(catalogo.titulo('978-2'), completion('Mapas del sur'));
+    });
+
+    test('un ISBN que no existe lanza LibroNoEncontrado con ese ISBN', () async {
+      await expectLater(
+        catalogo.titulo('000'),
+        throwsA(isA<LibroNoEncontrado>().having((e) => e.isbn, 'isbn', '000')),
+      );
+    });
+  });
+
+  group('cuentaRegresiva', () {
+    test('emite de 3 a 0 y termina', () async {
+      await expectLater(catalogo.cuentaRegresiva(3), emitsInOrder([3, 2, 1, 0, emitsDone]));
+    });
+  });
+}
+```
+
+## Falsos escritos a mano frente a mocks
+
+En el módulo 7 probaste Cubits con un `RepositorioFalso` escrito a mano y con un mock de mocktail. Vale la pena fijar cuándo usar cada uno, porque elegir mal produce pruebas frágiles:
+
+| | Falso a mano | Mock (mocktail) |
+|---|---|---|
+| Qué es | Una implementación real y simple del contrato, casi siempre en memoria | Un objeto que responde lo que le configuras en cada prueba y anota cada llamada |
+| Comportamiento | Coherente: si guardas y luego lees, lees lo guardado | Ninguno salvo el configurado: si no dices qué devolver, falla |
+| Bueno para | Lógica que encadena varias operaciones; reutilizarlo en muchas pruebas y en demos | Respuestas puntuales (este error, esta lista); comprobar qué se llamó y qué no |
+| Riesgo | Que se aleje del comportamiento real si nadie lo mantiene | Pruebas que verifican cada llamada interna y se rompen con cualquier refactorización |
+
+```dart
+abstract interface class RepositorioPrestamos {
+  Future<void> prestar(String libro);
+  Future<List<String>> prestamos();
+}
+
+// Falso a mano: coherente y reutilizable.
+class RepositorioPrestamosEnMemoria implements RepositorioPrestamos {
+  final _prestamos = <String>[];
+  int guardados = 0; // contador para comprobar llamadas, si hace falta
+
+  @override
+  Future<void> prestar(String libro) async {
+    guardados++;
+    _prestamos.add(libro);
+  }
+
+  @override
+  Future<List<String>> prestamos() async => List.unmodifiable(_prestamos);
+}
+```
+
+La regla práctica: comprueba **resultados** (el estado final, lo que quedó guardado) siempre que puedas, y **llamadas** (`verify`) solo cuando la llamada es el comportamiento que importa: que se envió el pedido, que no se llamó a la red porque había caché. La lección 02 recorre mocktail a fondo.
+
+<Nota tipo="clave">
+Una prueba que nunca has visto fallar no demuestra nada. Cuando escribas una, rompe el código a propósito un momento (cambia un `>=` por `>`, borra una línea) y comprueba que falla con un mensaje que entiendes. Es exactamente lo que hacen los mutantes de estos ejercicios, y cuesta diez segundos.
+</Nota>
+
+## Proyecto: las pruebas del repaso espaciado
+
+El campus que estás usando decide cuándo vuelves a ver cada tarjeta de repaso con el algoritmo SM-2 (está en `campus/src/lib/srs.ts`). Cada tarjeta guarda tres números: la **facilidad** (empieza en 2.5), el **intervalo** en días y cuántas **repeticiones** seguidas acertaste. Al repasar eliges una nota: 0 (otra vez), 3 (difícil), 4 (bien) o 5 (fácil). Abajo está traducido a Dart, sin las fechas. Es el tipo de lógica que pide pruebas: pocas líneas, muchas decisiones, y un error en ella no se nota hasta semanas después.
+
+```flutter ejercicio id="m10l1-sm2" titulo="Pruebas para el algoritmo SM-2"
+import 'dart:math';
+
+import 'package:flutter_test/flutter_test.dart';
+
+class Repaso {
+  const Repaso({this.facilidad = 2.5, this.intervalo = 0, this.repeticiones = 0});
+
+  final double facilidad;
+  final int intervalo;
+  final int repeticiones;
+
+  @override
+  String toString() => 'Repaso($facilidad, $intervalo días, $repeticiones rep.)';
+}
+
+/// Reglas de SM-2 (nota: 0 otra vez, 3 difícil, 4 bien, 5 fácil):
+/// - Nota menor que 3: repeticiones vuelve a 0, intervalo a 1 día,
+///   la facilidad no cambia.
+/// - Si no, q = 5 - nota y la facilidad nueva es
+///   facilidad + (0.1 - q * (0.08 + q * 0.02)), nunca menor que 1.3.
+///   (Con 5 sube 0.1; con 4 no cambia; con 3 baja 0.14.)
+/// - Repeticiones sube 1. Intervalo: 1 día en la primera, 6 en la segunda
+///   y desde la tercera, intervalo anterior * facilidad ANTERIOR, redondeado.
+Repaso repasar(Repaso tarjeta, int nota) {
+  if (nota < 3) {
+    return Repaso(facilidad: tarjeta.facilidad, intervalo: 1, repeticiones: 0);
+  }
+  final q = 5 - nota;
+  final facilidad = max(1.3, tarjeta.facilidad + (0.1 - q * (0.08 + q * 0.02)));
+  final repeticiones = tarjeta.repeticiones + 1;
+  final intervalo = switch (repeticiones) {
+    1 => 1,
+    2 => 6,
+    _ => (tarjeta.intervalo * tarjeta.facilidad).round(),
+  };
+  return Repaso(facilidad: facilidad, intervalo: intervalo, repeticiones: repeticiones);
+}
+
+// Escribe las pruebas de repasar. Hay cuatro mutantes, cada uno rompe una
+// regla. Compara la facilidad con closeTo.
+void pruebasDelAlumno(Repaso Function(Repaso tarjeta, int nota) repasar) {
+  group('repasar', () {
+    test('la primera vez con "bien" programa el repaso para mañana', () {
+      final r = repasar(const Repaso(), 4);
+      expect(r.intervalo, 1);
+      expect(r.repeticiones, 1);
+    });
+  });
+}
+```
+
+```dart prueba para="m10l1-sm2"
+// ignore_for_file: implementation_imports, depend_on_referenced_packages
+import 'dart:math';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:test_api/scaffolding.dart' show registerException;
+import 'package:test_api/src/backend/declarer.dart';
+import 'package:test_api/src/backend/group.dart';
+import 'package:test_api/src/backend/runtime.dart';
+import 'package:test_api/src/backend/suite.dart';
+import 'package:test_api/src/backend/suite_platform.dart';
+import 'package:test_api/src/backend/test.dart' as api;
+import 'package:ejercicio/ejercicio.dart';
+
+/// SM-2 con cuatro interruptores, uno por mutante.
+Repaso Function(Repaso, int) sm2({
+  bool reiniciaRepeticiones = true,
+  bool conMinimo = true,
+  bool usaFacilidadNueva = false,
+  bool trunca = false,
+}) {
+  return (tarjeta, nota) {
+    if (nota < 3) {
+      return Repaso(
+        facilidad: tarjeta.facilidad,
+        intervalo: 1,
+        repeticiones: reiniciaRepeticiones ? 0 : tarjeta.repeticiones,
+      );
+    }
+    final q = 5 - nota;
+    final cruda = tarjeta.facilidad + (0.1 - q * (0.08 + q * 0.02));
+    final facilidad = conMinimo ? max(1.3, cruda) : cruda;
+    final repeticiones = tarjeta.repeticiones + 1;
+    final producto = tarjeta.intervalo * (usaFacilidadNueva ? facilidad : tarjeta.facilidad);
+    final intervalo = switch (repeticiones) {
+      1 => 1,
+      2 => 6,
+      _ => trunca ? producto.floor() : producto.round(),
+    };
+    return Repaso(facilidad: facilidad, intervalo: intervalo, repeticiones: repeticiones);
+  };
+}
+
+void main() {
+  group('con la versión correcta', () {
+    pruebasDelAlumno(repasar);
+  });
+
+  final mutantes = <String, Repaso Function(Repaso, int)>{
+    '"otra vez" no reinicia las repeticiones': sm2(reiniciaRepeticiones: false),
+    'la facilidad puede bajar de 1.3': sm2(conMinimo: false),
+    'desde la tercera repetición multiplica por la facilidad nueva': sm2(usaFacilidadNueva: true),
+    'el intervalo se trunca en vez de redondearse': sm2(trunca: true),
+  };
+  mutantes.forEach((error, version) {
+    test('tus pruebas detectan: $error', () async {
+      await exigirQueAlgunaFalle(() => pruebasDelAlumno(version));
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Herramienta del campus. Declara tus pruebas en un grupo aparte y las corre
+// una por una, sin que sus fallos cuenten como fallos de este archivo. Es lo
+// que hace flutter test por dentro (API interna de test_api); en tu proyecto
+// no la necesitas.
+// ---------------------------------------------------------------------------
+
+Future<void> exigirQueAlgunaFalle(void Function() declarar) async {
+  final (:pasan, :fallan) = await correrAparte(declarar);
+  if (pasan + fallan == 0) fail('pruebasDelAlumno no declara ninguna prueba.');
+  if (fallan == 0) {
+    final cuantas = pasan == 1 ? 'Tu única prueba pasa' : 'Tus $pasan pruebas pasan';
+    fail('$cuantas también con esta versión equivocada. Falta una prueba que la detecte.');
+  }
+}
+
+Future<({int pasan, int fallan})> correrAparte(void Function() declarar) async {
+  final declarer = Declarer()..declare(declarar);
+  final raiz = declarer.build();
+  final suite = Suite(raiz, SuitePlatform(Runtime.vm));
+  var pasan = 0, fallan = 0;
+  final reportar = reportTestException;
+  // Los fallos aquí son esperados: se registran sin imprimir el informe.
+  reportTestException = (detalles, _) => registerException(detalles.exception, detalles.stack ?? StackTrace.empty);
+
+  Future<void> correr(Group grupo, List<Group> padres) async {
+    final ruta = [...padres, grupo];
+    if (grupo.setUpAll case final antes?) {
+      final vivo = antes.load(suite, groups: ruta);
+      await vivo.run();
+      if (vivo.state.result.isFailing) {
+        fallan++;
+        return;
+      }
+    }
+    for (final entrada in grupo.entries) {
+      if (entrada is Group) {
+        await correr(entrada, ruta);
+      } else if (entrada is api.Test) {
+        final vivo = entrada.load(suite, groups: ruta);
+        await vivo.run();
+        vivo.state.result.isFailing ? fallan++ : pasan++;
+      }
+    }
+    if (grupo.tearDownAll case final despues?) await despues.load(suite, groups: ruta).run();
+  }
+
+  try {
+    await correr(raiz, const []);
+  } finally {
+    reportTestException = reportar;
+  }
+  return (pasan: pasan, fallan: fallan);
+}
+```
+
+```flutter solucion para="m10l1-sm2"
+import 'dart:math';
+
+import 'package:flutter_test/flutter_test.dart';
+
+class Repaso {
+  const Repaso({this.facilidad = 2.5, this.intervalo = 0, this.repeticiones = 0});
+
+  final double facilidad;
+  final int intervalo;
+  final int repeticiones;
+
+  @override
+  String toString() => 'Repaso($facilidad, $intervalo días, $repeticiones rep.)';
+}
+
+Repaso repasar(Repaso tarjeta, int nota) {
+  if (nota < 3) {
+    return Repaso(facilidad: tarjeta.facilidad, intervalo: 1, repeticiones: 0);
+  }
+  final q = 5 - nota;
+  final facilidad = max(1.3, tarjeta.facilidad + (0.1 - q * (0.08 + q * 0.02)));
+  final repeticiones = tarjeta.repeticiones + 1;
+  final intervalo = switch (repeticiones) {
+    1 => 1,
+    2 => 6,
+    _ => (tarjeta.intervalo * tarjeta.facilidad).round(),
+  };
+  return Repaso(facilidad: facilidad, intervalo: intervalo, repeticiones: repeticiones);
+}
+
+void pruebasDelAlumno(Repaso Function(Repaso tarjeta, int nota) repasar) {
+  group('repasar', () {
+    test('la primera vez con "bien" programa el repaso para mañana', () {
+      final r = repasar(const Repaso(), 4);
+      expect(r.intervalo, 1);
+      expect(r.repeticiones, 1);
+    });
+
+    test('la segunda repetición programa el repaso a 6 días', () {
+      final r = repasar(const Repaso(intervalo: 1, repeticiones: 1), 4);
+      expect(r.intervalo, 6);
+    });
+
+    test('"otra vez" reinicia las repeticiones y vuelve a 1 día', () {
+      final r = repasar(const Repaso(facilidad: 2.6, intervalo: 15, repeticiones: 3), 0);
+      expect(r.repeticiones, 0);
+      expect(r.intervalo, 1);
+      expect(r.facilidad, closeTo(2.6, 0.0001));
+    });
+
+    test('"fácil" sube la facilidad 0.1 y "difícil" la baja 0.14', () {
+      expect(repasar(const Repaso(), 5).facilidad, closeTo(2.6, 0.0001));
+      expect(repasar(const Repaso(), 3).facilidad, closeTo(2.36, 0.0001));
+    });
+
+    test('la facilidad nunca baja de 1.3', () {
+      final r = repasar(const Repaso(facilidad: 1.35), 3);
+      expect(r.facilidad, closeTo(1.3, 0.0001));
+    });
+
+    test('desde la tercera multiplica por la facilidad anterior', () {
+      // 6 * 2.5 = 15. Con la facilidad nueva (2.6) daría 16.
+      final r = repasar(const Repaso(intervalo: 6, repeticiones: 2), 5);
+      expect(r.intervalo, 15);
+    });
+
+    test('redondea el intervalo: 15 * 2.5 = 37.5 pasa a 38', () {
+      final r = repasar(const Repaso(intervalo: 15, repeticiones: 3), 4);
+      expect(r.intervalo, 38);
+    });
+  });
+}
+```
+
+Los dos últimos mutantes son los que enseñan más. Para atrapar "multiplica por la facilidad nueva" necesitas una nota que **cambie** la facilidad (con 4 no cambia y ambas versiones dan lo mismo). Para atrapar el truncado necesitas un producto con parte decimal de 0.5 o más (6 × 2.5 = 15 exacto no sirve). Elegir los datos de la prueba es la mitad del trabajo.
+
+<Quiz preguntas={[
+  {
+    p: "Tienes una función síncrona `parsearPrecio(String)` que lanza `FormatException` con texto inválido. ¿Qué prueba es correcta?",
+    opciones: ["`expect(parsearPrecio('abc'), throwsA(isA<FormatException>()))`", "`expect(() => parsearPrecio('abc'), throwsA(isA<FormatException>()))`", "`expect(parsearPrecio('abc'), isA<FormatException>())`"],
+    correcta: 1,
+    explicacion: "Con una función síncrona, `expect` necesita una función que llamar. En la primera opción la excepción sale al evaluar el argumento, antes de que `expect` pueda capturarla."
+  },
+  {
+    p: "Una regla dice \"el préstamo dura entre 1 y 30 días\". ¿Qué conjunto de casos atrapa más errores?",
+    opciones: ["5, 10 y 20", "0, 1, 30 y 31", "1000 y -1000"],
+    correcta: 1,
+    explicacion: "Los errores de comparación (`<` por `<=`) viven en el borde. Los valores justo en el límite y uno más allá los delatan; los valores del medio pasan con casi cualquier versión."
+  },
+  {
+    p: "Un grupo tiene `setUp(() => carrito = Carrito())` y tres pruebas. ¿Cuántos carritos se crean?",
+    opciones: ["Uno, compartido por las tres", "Tres, uno antes de cada prueba", "Ninguno hasta que una prueba lo pida"],
+    correcta: 1,
+    explicacion: "`setUp` corre antes de cada prueba, así que ninguna ve los cambios de otra. Para algo que se crea una sola vez está `setUpAll`."
+  },
+  {
+    p: "`await expectLater(stream, emitsInOrder([1, 2, 3]))` pasa, pero el stream en realidad emite 1, 2, 3, 4. ¿Por qué?",
+    opciones: ["`emitsInOrder` ignora el último evento", "`emitsInOrder` solo comprueba los eventos listados; para exigir el final hay que agregar `emitsDone`", "Porque falta `async` en la prueba"],
+    correcta: 1,
+    explicacion: "El matcher consume los eventos que pide y no mira el resto. `emitsDone` al final exige que el stream se cierre justo ahí."
+  },
+  {
+    p: "Todas tus pruebas pasan con el código correcto y también con una versión donde cambiaste `>=` por `>`. ¿Qué significa?",
+    opciones: ["Que las pruebas están bien, porque pasan", "Que ninguna prueba ejercita el valor del límite: falta un caso", "Que el cambio no importa en la práctica"],
+    correcta: 1,
+    explicacion: "Si un cambio de comportamiento no hace fallar ninguna prueba, nadie se enteraría de ese error en producción. Falta la prueba con el valor exacto del límite."
+  }
+]} />

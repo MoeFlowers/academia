@@ -1,0 +1,648 @@
+---
+titulo: Casos de uso
+resumen: Una clase por acción del negocio (CompletarLeccion, ObtenerTarjetasPendientes), cuándo aportan y cuándo son ceremonia, por qué las reglas viven en el dominio y no en el widget ni en el repositorio, y cómo probarlas sin Flutter.
+minutos: 30
+tarjetas:
+  - id: m7-caso-de-uso
+    frente: "¿Qué es un caso de uso en la capa de dominio?"
+    reverso: "Una clase que representa una sola acción del negocio (`CompletarLeccion`), recibe sus repositorios por constructor y expone un método `call`. Contiene las reglas de esa acción."
+  - id: m7-metodo-call
+    frente: "¿Para qué sirve definir `call` en un caso de uso?"
+    reverso: "Para invocar el objeto como una función: `completarLeccion('l1')` en vez de `completarLeccion.ejecutar('l1')`. Dart llama a `call` cuando usas paréntesis sobre una instancia."
+  - id: m7-caso-de-uso-ceremonia
+    frente: "¿Cuándo un caso de uso es ceremonia vacía?"
+    reverso: "Cuando solo reenvía la llamada al repositorio (`return repo.obtenerTodas();`) sin regla, sin combinar repositorios y sin reutilizarse. Ahí el Cubit puede usar el repositorio directamente."
+  - id: m7-regla-donde-vive
+    frente: "¿Por qué una regla de negocio no va en el repositorio?"
+    reverso: "Porque el repositorio se reemplaza por un falso en las pruebas y la regla desaparecería con él. Su trabajo es guardar y leer; decidir qué está permitido es del dominio."
+  - id: m7-probar-sin-flutter
+    frente: "¿Qué necesitas para probar un caso de uso?"
+    reverso: "Solo Dart: el caso de uso, un repositorio falso y `package:test` (o `flutter_test`). Sin widgets, sin `pump`, sin plataforma; cada prueba tarda milisegundos."
+---
+
+Con repositorios, el Cubit recibe datos limpios del dominio. Falta una pieza: las **reglas**. "Una lección se puede completar solo si la anterior está completada", "hoy tocan las tarjetas cuya fecha de repaso ya llegó, como máximo veinte", "con tres cursos hay descuento". Si esas decisiones viven en el widget o en el Cubit, cada pantalla tiene su copia; si viven en el repositorio, desaparecen cuando una prueba lo reemplaza por un falso. Esta lección presenta los casos de uso, el lugar del dominio donde viven las reglas, y también el criterio para no escribirlos cuando no aportan nada.
+
+## Una clase, una acción
+
+Un caso de uso es una clase del dominio con un nombre de verbo y un solo método público:
+
+```dart
+class CompletarLeccion {
+  const CompletarLeccion(this._repositorio);
+
+  final RepositorioLecciones _repositorio;
+
+  Future<Resultado<Leccion>> call(String id) async {
+    // reglas + llamadas al repositorio
+  }
+}
+```
+
+- **Nombre de verbo**: `CompletarLeccion`, `ObtenerTarjetasPendientes`, `InscribirseEnCurso`. Al leer la carpeta `dominio/casos_de_uso/` ves lo que la app sabe hacer.
+- **Dependencias por constructor**, con el tipo del contrato. Lo mismo que en la lección 1.
+- **Método `call`**: Dart lo invoca cuando usas paréntesis sobre el objeto. El Cubit escribe `await _completarLeccion('l1')`, como si fuera una función.
+
+El Cubit pasa a depender de casos de uso en vez de repositorios:
+
+```dart
+class LeccionCubit extends Cubit<EstadoLeccion> {
+  LeccionCubit(this._completarLeccion) : super(const LeccionInicial());
+
+  final CompletarLeccion _completarLeccion;
+
+  Future<void> completar(String id) async {
+    final resultado = await _completarLeccion(id);
+    switch (resultado) {
+      case Ok(:final valor):
+        emit(LeccionCompletada(valor));
+      case Fallo(falla: LeccionBloqueada()):
+        emit(const LeccionError('Termina antes la lección anterior.'));
+      case Fallo():
+        emit(const LeccionError('No se pudo completar la lección.'));
+    }
+  }
+}
+```
+
+El Cubit ya no decide si la lección se puede completar: pregunta y traduce la respuesta a un estado. La regla está en un solo sitio y cualquier otro punto de la app (un botón en la lista, un atajo en la pantalla de repaso) usa el mismo caso de uso.
+
+## Dónde vive cada cosa
+
+La pregunta útil es "¿qué pasa si cambio esto?":
+
+| Tipo de decisión | Ejemplo | Dónde |
+|---|---|---|
+| Regla del negocio | No se completa una lección bloqueada | Caso de uso (o la entidad, si solo mira sus propios campos) |
+| De dónde vienen los datos | Red primero, caché si falla | Repositorio |
+| Formato del servidor | `duration_s` en segundos | DTO, en la capa de datos |
+| Cuándo mostrar qué | Indicador mientras carga, mensaje de error | Cubit |
+| Cómo se ve | Colores, textos, disposición | Widget |
+
+Dos trampas habituales:
+
+- **La regla en el widget**: `onPressed: () { if (leccion.orden > 1 && !anterior.completada) ... }`. Funciona hasta que hay dos botones que completan lecciones y solo uno tiene el `if`.
+- **La regla en el repositorio**: `marcarCompletada` comprueba que la anterior esté hecha. Parece cómodo, pero en las pruebas reemplazas el repositorio por un falso y la regla deja de existir: pruebas que pasan con un comportamiento que la app real no tiene. Además, el repositorio real tendría que conocer el orden de las lecciones solo para validar.
+
+<Nota tipo="clave">
+Una regla que solo mira los campos de una entidad puede ser un método de la entidad (`leccion.estaVencida(ahora)`). Cuando necesita datos de un repositorio, combinar varias entidades o coordinar varias operaciones, es un caso de uso. En los dos casos, es dominio: Dart puro.
+</Nota>
+
+## Tu primer caso de uso
+
+La prueba de este ejercicio es una prueba unitaria: `test()`, sin `pumpWidget`. El archivo del caso de uso no importa nada, ni siquiera Flutter. En un proyecto real lo probarías con `package:test` y `dart test`; aquí el campus usa `flutter_test`, que expone la misma función `test`.
+
+```flutter ejercicio id="m7l3-completar" titulo="CompletarLeccion"
+// Dominio puro: este archivo no importa Flutter ni ningún paquete.
+class Leccion {
+  const Leccion({required this.id, required this.orden, required this.titulo, this.completada = false});
+
+  final String id;
+  final int orden;
+  final String titulo;
+  final bool completada;
+
+  Leccion copyWith({bool? completada}) =>
+      Leccion(id: id, orden: orden, titulo: titulo, completada: completada ?? this.completada);
+}
+
+sealed class Falla {
+  const Falla();
+}
+
+final class LeccionNoEncontrada extends Falla {
+  const LeccionNoEncontrada();
+}
+
+final class LeccionBloqueada extends Falla {
+  const LeccionBloqueada();
+}
+
+sealed class Resultado<T> {
+  const Resultado();
+}
+
+final class Ok<T> extends Resultado<T> {
+  const Ok(this.valor);
+  final T valor;
+}
+
+final class Fallo<T> extends Resultado<T> {
+  const Fallo(this.falla);
+  final Falla falla;
+}
+
+abstract interface class RepositorioLecciones {
+  Future<List<Leccion>> obtenerTodas();
+  Future<void> guardar(Leccion leccion);
+}
+
+// Implementa las reglas de CompletarLeccion, en este orden:
+// 1. Si no hay una lección con ese id: Fallo(LeccionNoEncontrada()).
+// 2. Si ya estaba completada: Ok con ella, sin llamar a guardar.
+// 3. Si no es la de orden 1 y la de orden anterior no está completada:
+//    Fallo(LeccionBloqueada()), sin guardar.
+// 4. Si no: guarda la lección con completada: true y devuelve Ok con ella.
+class CompletarLeccion {
+  const CompletarLeccion(this._repositorio);
+
+  final RepositorioLecciones _repositorio;
+
+  Future<Resultado<Leccion>> call(String id) async {
+    final todas = await _repositorio.obtenerTodas();
+    final leccion = todas.firstWhere((l) => l.id == id).copyWith(completada: true);
+    await _repositorio.guardar(leccion);
+    return Ok(leccion);
+  }
+}
+```
+
+```dart prueba para="m7l3-completar"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+class RepositorioFalso implements RepositorioLecciones {
+  RepositorioFalso(this.lecciones);
+
+  final List<Leccion> lecciones;
+  final List<Leccion> guardadas = [];
+
+  @override
+  Future<List<Leccion>> obtenerTodas() async => lecciones;
+
+  @override
+  Future<void> guardar(Leccion leccion) async => guardadas.add(leccion);
+}
+
+RepositorioFalso repositorio() => RepositorioFalso([
+      const Leccion(id: 'l1', orden: 1, titulo: 'Variables', completada: true),
+      const Leccion(id: 'l2', orden: 2, titulo: 'Funciones'),
+      const Leccion(id: 'l3', orden: 3, titulo: 'Clases'),
+    ]);
+
+void main() {
+  test('completa una lección cuya anterior está hecha', () async {
+    final repo = repositorio();
+    final resultado = await CompletarLeccion(repo)('l2');
+
+    expect(resultado, isA<Ok<Leccion>>());
+    expect((resultado as Ok<Leccion>).valor.completada, isTrue);
+    expect(repo.guardadas.map((l) => l.id), ['l2']);
+  });
+
+  test('no completa una lección bloqueada', () async {
+    final repo = repositorio();
+    final resultado = await CompletarLeccion(repo)('l3');
+
+    expect(resultado, isA<Fallo<Leccion>>());
+    expect((resultado as Fallo<Leccion>).falla, isA<LeccionBloqueada>());
+    expect(repo.guardadas, isEmpty, reason: 'una lección bloqueada no se guarda');
+  });
+
+  test('una lección ya completada no se vuelve a guardar', () async {
+    final repo = repositorio();
+    final resultado = await CompletarLeccion(repo)('l1');
+
+    expect(resultado, isA<Ok<Leccion>>());
+    expect(repo.guardadas, isEmpty);
+  });
+
+  test('un id desconocido devuelve LeccionNoEncontrada', () async {
+    final resultado = await CompletarLeccion(repositorio())('l9');
+
+    expect(resultado, isA<Fallo<Leccion>>());
+    expect((resultado as Fallo<Leccion>).falla, isA<LeccionNoEncontrada>());
+  });
+
+  test('la primera lección siempre se puede completar', () async {
+    final repo = RepositorioFalso([const Leccion(id: 'l1', orden: 1, titulo: 'Variables')]);
+    final resultado = await CompletarLeccion(repo)('l1');
+
+    expect(resultado, isA<Ok<Leccion>>());
+    expect(repo.guardadas, hasLength(1));
+  });
+}
+```
+
+```flutter solucion para="m7l3-completar"
+class Leccion {
+  const Leccion({required this.id, required this.orden, required this.titulo, this.completada = false});
+
+  final String id;
+  final int orden;
+  final String titulo;
+  final bool completada;
+
+  Leccion copyWith({bool? completada}) =>
+      Leccion(id: id, orden: orden, titulo: titulo, completada: completada ?? this.completada);
+}
+
+sealed class Falla {
+  const Falla();
+}
+
+final class LeccionNoEncontrada extends Falla {
+  const LeccionNoEncontrada();
+}
+
+final class LeccionBloqueada extends Falla {
+  const LeccionBloqueada();
+}
+
+sealed class Resultado<T> {
+  const Resultado();
+}
+
+final class Ok<T> extends Resultado<T> {
+  const Ok(this.valor);
+  final T valor;
+}
+
+final class Fallo<T> extends Resultado<T> {
+  const Fallo(this.falla);
+  final Falla falla;
+}
+
+abstract interface class RepositorioLecciones {
+  Future<List<Leccion>> obtenerTodas();
+  Future<void> guardar(Leccion leccion);
+}
+
+class CompletarLeccion {
+  const CompletarLeccion(this._repositorio);
+
+  final RepositorioLecciones _repositorio;
+
+  Future<Resultado<Leccion>> call(String id) async {
+    final todas = await _repositorio.obtenerTodas();
+    final encontradas = todas.where((l) => l.id == id);
+    if (encontradas.isEmpty) return const Fallo(LeccionNoEncontrada());
+
+    final leccion = encontradas.first;
+    if (leccion.completada) return Ok(leccion);
+
+    if (leccion.orden > 1) {
+      final anterior = todas.where((l) => l.orden == leccion.orden - 1);
+      if (anterior.isEmpty || !anterior.first.completada) {
+        return const Fallo(LeccionBloqueada());
+      }
+    }
+
+    final completada = leccion.copyWith(completada: true);
+    await _repositorio.guardar(completada);
+    return Ok(completada);
+  }
+}
+```
+
+El código inicial usaba `firstWhere` sin `orElse`: con un id desconocido lanza un `StateError` ("Bad state: No element"). Es un `Error`, la señal de un bug, y aquí el bug era no contemplar el caso. Con `where` más `isEmpty` el caso queda explícito y se convierte en una falla del dominio.
+
+Mira lo que **no** hay en esta prueba: ni `pumpWidget`, ni `MaterialApp`, ni `await tester.pump()`. Cinco pruebas que cubren todas las ramas de la regla y corren en milisegundos. Para cubrir lo mismo con una prueba de widgets tendrías que montar la pantalla, tocar botones y leer textos, y cada cambio de diseño las rompería.
+
+## Casos de uso que dependen del tiempo
+
+`ObtenerTarjetasPendientes` decide qué tarjetas de repaso tocan hoy. Depende de la fecha actual, así que recibe un `Reloj` como en la lección 1. Como no usa ni un paquete, este ejercicio corre con `dart run`, sin Flutter.
+
+```dart ejercicio id="m7l3-pendientes" titulo="ObtenerTarjetasPendientes" esperado="Cubit\nStream\nconst vs final\nTotal con límite 3: 3\nTotal sin límite: 4"
+class Tarjeta {
+  const Tarjeta(this.id, this.frente, this.proximoRepaso);
+
+  final String id;
+  final String frente;
+  final DateTime proximoRepaso;
+}
+
+abstract interface class RepositorioTarjetas {
+  Future<List<Tarjeta>> obtenerTodas();
+}
+
+abstract interface class Reloj {
+  DateTime ahora();
+}
+
+// Implementa call: devuelve las tarjetas cuyo proximoRepaso ya llegó
+// (anterior o igual a reloj.ahora()), de la más atrasada a la más reciente,
+// y como máximo `limite` tarjetas.
+class ObtenerTarjetasPendientes {
+  const ObtenerTarjetasPendientes(this._repositorio, this._reloj, {this.limite = 20});
+
+  final RepositorioTarjetas _repositorio;
+  final Reloj _reloj;
+  final int limite;
+
+  Future<List<Tarjeta>> call() async {
+    return [];
+  }
+}
+
+// ---------- Falsos para probarlo ----------
+class RepositorioFalso implements RepositorioTarjetas {
+  RepositorioFalso(this.tarjetas);
+
+  final List<Tarjeta> tarjetas;
+
+  @override
+  Future<List<Tarjeta>> obtenerTodas() async => tarjetas;
+}
+
+class RelojFijo implements Reloj {
+  RelojFijo(this.momento);
+
+  final DateTime momento;
+
+  @override
+  DateTime ahora() => momento;
+}
+
+Future<void> main() async {
+  final hoy = DateTime(2027, 3, 10, 9);
+  final repo = RepositorioFalso([
+    Tarjeta('a', 'const vs final', hoy.subtract(const Duration(days: 1))),
+    Tarjeta('b', 'Future', hoy.add(const Duration(days: 2))),
+    Tarjeta('c', 'Cubit', hoy.subtract(const Duration(days: 5))),
+    Tarjeta('d', 'mounted', hoy),
+    Tarjeta('e', 'Stream', hoy.subtract(const Duration(days: 3))),
+  ]);
+
+  final conLimite = await ObtenerTarjetasPendientes(repo, RelojFijo(hoy), limite: 3)();
+  for (final tarjeta in conLimite) {
+    print(tarjeta.frente);
+  }
+  print('Total con límite 3: ${conLimite.length}');
+
+  final sinLimite = await ObtenerTarjetasPendientes(repo, RelojFijo(hoy))();
+  print('Total sin límite: ${sinLimite.length}');
+}
+```
+
+```dart solucion para="m7l3-pendientes"
+class Tarjeta {
+  const Tarjeta(this.id, this.frente, this.proximoRepaso);
+
+  final String id;
+  final String frente;
+  final DateTime proximoRepaso;
+}
+
+abstract interface class RepositorioTarjetas {
+  Future<List<Tarjeta>> obtenerTodas();
+}
+
+abstract interface class Reloj {
+  DateTime ahora();
+}
+
+class ObtenerTarjetasPendientes {
+  const ObtenerTarjetasPendientes(this._repositorio, this._reloj, {this.limite = 20});
+
+  final RepositorioTarjetas _repositorio;
+  final Reloj _reloj;
+  final int limite;
+
+  Future<List<Tarjeta>> call() async {
+    final ahora = _reloj.ahora();
+    final todas = await _repositorio.obtenerTodas();
+    final pendientes = todas.where((t) => !t.proximoRepaso.isAfter(ahora)).toList()
+      ..sort((a, b) => a.proximoRepaso.compareTo(b.proximoRepaso));
+    return pendientes.take(limite).toList();
+  }
+}
+
+class RepositorioFalso implements RepositorioTarjetas {
+  RepositorioFalso(this.tarjetas);
+
+  final List<Tarjeta> tarjetas;
+
+  @override
+  Future<List<Tarjeta>> obtenerTodas() async => tarjetas;
+}
+
+class RelojFijo implements Reloj {
+  RelojFijo(this.momento);
+
+  final DateTime momento;
+
+  @override
+  DateTime ahora() => momento;
+}
+
+Future<void> main() async {
+  final hoy = DateTime(2027, 3, 10, 9);
+  final repo = RepositorioFalso([
+    Tarjeta('a', 'const vs final', hoy.subtract(const Duration(days: 1))),
+    Tarjeta('b', 'Future', hoy.add(const Duration(days: 2))),
+    Tarjeta('c', 'Cubit', hoy.subtract(const Duration(days: 5))),
+    Tarjeta('d', 'mounted', hoy),
+    Tarjeta('e', 'Stream', hoy.subtract(const Duration(days: 3))),
+  ]);
+
+  final conLimite = await ObtenerTarjetasPendientes(repo, RelojFijo(hoy), limite: 3)();
+  for (final tarjeta in conLimite) {
+    print(tarjeta.frente);
+  }
+  print('Total con límite 3: ${conLimite.length}');
+
+  final sinLimite = await ObtenerTarjetasPendientes(repo, RelojFijo(hoy))();
+  print('Total sin límite: ${sinLimite.length}');
+}
+```
+
+`!t.proximoRepaso.isAfter(ahora)` expresa "anterior o igual" en una sola comparación; con `isBefore` dejarías fuera la tarjeta que vence justo ahora (la `d`). Fíjate también en `ObtenerTarjetasPendientes(...)()`: el primer par de paréntesis crea el objeto y el segundo llama a `call`.
+
+¿Por qué esta regla no va en el repositorio, como un `obtenerPendientes(DateTime ahora, int limite)`? Podría, si la consulta fuera cara y la base de datos filtrara mejor. Pero entonces el límite de veinte y el orden "más atrasada primero" quedarían en una consulta SQL o en un endpoint, fuera del alcance de una prueba unitaria. Empieza con la regla en el dominio y baja el filtro al repositorio solo si medir te dice que hace falta (el módulo 11 trata el rendimiento).
+
+## Cuándo un caso de uso es ceremonia
+
+Este caso de uso no aporta nada:
+
+```dart
+class ObtenerLecciones {
+  const ObtenerLecciones(this._repositorio);
+
+  final RepositorioLecciones _repositorio;
+
+  Future<Resultado<List<Leccion>>> call() => _repositorio.obtenerTodas();
+}
+```
+
+Es un archivo más, una clase más que registrar en get_it y un salto más al leer el código, sin una sola decisión dentro. Algunas guías de arquitectura limpia piden un caso de uso por cada operación "para ser consistentes"; en la práctica, en apps Flutter de tamaño medio es habitual que el Cubit use el repositorio directamente cuando no hay regla.
+
+Escribe un caso de uso cuando se cumpla al menos una de estas condiciones:
+
+- **Hay una regla de negocio** (bloqueos, límites, descuentos, validaciones que no son de formato).
+- **Coordina varios repositorios** (completar una lección y sumar puntos en el perfil).
+- **Se reutiliza** desde varios Cubits o pantallas.
+- **Depende del tiempo o del azar** y quieres probar esa lógica aislada.
+
+Si no se cumple ninguna, no lo escribas. Si más adelante aparece la regla, crear el caso de uso es un cambio pequeño: el Cubit cambia de dependencia y nada más.
+
+<Nota tipo="cuidado">
+La consistencia a ciegas genera carpetas llenas de clases de tres líneas que nadie lee, y esconde las pocas que sí tienen reglas. Un equipo que acuerda "caso de uso solo si hay decisión" encuentra las reglas del negocio mirando una sola carpeta.
+</Nota>
+
+## Sacar una regla del widget
+
+La refactorización más común en una app que creció sin capas: una regla escrita en el `build` o en un `onPressed`, que hay que mover al dominio para reutilizarla y probarla.
+
+```flutter ejercicio id="m7l3-mover-regla" titulo="Mover la regla al dominio"
+import 'package:flutter/material.dart';
+
+// ---------- Dominio ----------
+// Caso de uso sin repositorio: la regla solo necesita los datos que recibe.
+class CalcularTotalInscripcion {
+  const CalcularTotalInscripcion();
+
+  // Mueve aquí la regla que hoy vive en ResumenInscripcion.build:
+  // - Cada curso cuesta 20.
+  // - Con 3 cursos o más, 15 % de descuento sobre el subtotal.
+  // - El cupón 'BIENVENIDA' resta 5 después del porcentaje.
+  // - El total nunca es negativo.
+  double call({required int cursos, String? cupon}) => 0;
+}
+
+// ---------- Presentación ----------
+// El widget ya recibe el caso de uso, pero no lo usa: la regla sigue aquí.
+// Reemplaza el cálculo por una llamada a calcular(...).
+class ResumenInscripcion extends StatelessWidget {
+  const ResumenInscripcion({
+    super.key,
+    required this.cursos,
+    this.cupon,
+    this.calcular = const CalcularTotalInscripcion(),
+  });
+
+  final int cursos;
+  final String? cupon;
+  final CalcularTotalInscripcion calcular;
+
+  @override
+  Widget build(BuildContext context) {
+    var total = cursos * 20.0;
+    if (cursos >= 3) total = total * 0.85;
+    if (cupon == 'BIENVENIDA') total = total - 5;
+    if (total < 0) total = 0;
+    return Text('Total: ${total.toStringAsFixed(2)}');
+  }
+}
+```
+
+```dart prueba para="m7l3-mover-regla"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+class CalculoFijo implements CalcularTotalInscripcion {
+  const CalculoFijo();
+
+  @override
+  double call({required int cursos, String? cupon}) => 42;
+}
+
+void main() {
+  group('CalcularTotalInscripcion (sin widgets)', () {
+    const calcular = CalcularTotalInscripcion();
+
+    test('un curso cuesta 20', () {
+      expect(calcular(cursos: 1), 20);
+    });
+
+    test('con 3 cursos hay 15 % de descuento', () {
+      expect(calcular(cursos: 3), closeTo(51, 0.001));
+    });
+
+    test('el cupón resta 5 después del porcentaje', () {
+      expect(calcular(cursos: 3, cupon: 'BIENVENIDA'), closeTo(46, 0.001));
+    });
+
+    test('un cupón desconocido no descuenta', () {
+      expect(calcular(cursos: 2, cupon: 'OTRO'), 40);
+    });
+
+    test('el total nunca es negativo', () {
+      expect(calcular(cursos: 0, cupon: 'BIENVENIDA'), 0);
+    });
+  });
+
+  testWidgets('el resumen muestra el total calculado', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: ResumenInscripcion(cursos: 3)));
+    expect(find.text('Total: 51.00'), findsOneWidget);
+  });
+
+  testWidgets('el resumen delega en el caso de uso que recibe', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: ResumenInscripcion(cursos: 3, calcular: CalculoFijo())),
+    );
+    expect(find.text('Total: 42.00'), findsOneWidget,
+        reason: 'el widget no debe calcular por su cuenta');
+  });
+}
+```
+
+```flutter solucion para="m7l3-mover-regla"
+import 'package:flutter/material.dart';
+
+// ---------- Dominio ----------
+class CalcularTotalInscripcion {
+  const CalcularTotalInscripcion();
+
+  static const precioPorCurso = 20.0;
+  static const cuponBienvenida = 'BIENVENIDA';
+
+  double call({required int cursos, String? cupon}) {
+    var total = cursos * precioPorCurso;
+    if (cursos >= 3) total *= 0.85;
+    if (cupon == cuponBienvenida) total -= 5;
+    return total < 0 ? 0 : total;
+  }
+}
+
+// ---------- Presentación ----------
+class ResumenInscripcion extends StatelessWidget {
+  const ResumenInscripcion({
+    super.key,
+    required this.cursos,
+    this.cupon,
+    this.calcular = const CalcularTotalInscripcion(),
+  });
+
+  final int cursos;
+  final String? cupon;
+  final CalcularTotalInscripcion calcular;
+
+  @override
+  Widget build(BuildContext context) {
+    final total = calcular(cursos: cursos, cupon: cupon);
+    return Text('Total: ${total.toStringAsFixed(2)}');
+  }
+}
+```
+
+La prueba hace dos cosas distintas. El grupo de `test()` comprueba la regla sin montar nada. Las dos `testWidgets` comprueban solo que el widget muestra lo que el caso de uso calcula, y la segunda le pasa un `CalculoFijo` que siempre devuelve 42: si el widget sigue calculando por su cuenta, mostraría 51 y la prueba lo detecta. Cada prueba verifica una responsabilidad, y cuando cambie el precio solo cambiarán las pruebas del dominio.
+
+Las pruebas de la regla usan `closeTo` porque las operaciones con `double` no siempre son exactas: `0.1 + 0.2` da `0.30000000000000004`. `60 * 0.85` sí da `51.0` justo, pero una prueba no debería depender de esa suerte. En un sistema que cobra de verdad, los montos se guardan en céntimos con `int` para evitarlo; aquí basta con saber que el problema existe.
+
+<Quiz preguntas={[
+  {
+    p: "Un `onPressed` comprueba que la lección anterior esté completada antes de llamar al Cubit. Otra pantalla también completa lecciones. ¿Qué haces?",
+    opciones: ["Copiar el mismo `if` en la otra pantalla", "Mover la regla a un caso de uso `CompletarLeccion` que usen las dos", "Mover la regla al repositorio real"],
+    correcta: 1,
+    explicacion: "Una regla de negocio en el dominio se escribe y se prueba una vez. En el repositorio desaparecería al usar un falso en las pruebas."
+  },
+  {
+    p: "¿Cuál de estos casos de uso es ceremonia vacía?",
+    opciones: ["`ObtenerLecciones` que solo devuelve `repo.obtenerTodas()`", "`ObtenerTarjetasPendientes` que filtra por fecha y limita a 20", "`CompletarLeccion` que valida el bloqueo y guarda"],
+    correcta: 0,
+    explicacion: "Si solo reenvía la llamada, no contiene ninguna decisión. El Cubit puede usar el repositorio directamente."
+  },
+  {
+    p: "Con `final completar = CompletarLeccion(repo);`, ¿cómo lo invocas?",
+    opciones: ["`completar.call('l1')` es la única forma", "`await completar('l1');`", "`CompletarLeccion.call('l1')`"],
+    correcta: 1,
+    explicacion: "Una clase con método `call` se puede usar como función. `completar.call('l1')` también funciona, pero no es la única forma."
+  },
+  {
+    p: "Para probar `ObtenerTarjetasPendientes`, ¿qué necesitas?",
+    opciones: ["Montar la pantalla de repaso con `pumpWidget`", "Un repositorio falso, un reloj fijo y una prueba con `test()`", "Un emulador, porque depende de la fecha del sistema"],
+    correcta: 1,
+    explicacion: "El caso de uso es Dart puro y recibe el reloj por constructor. La prueba controla la fecha y los datos sin tocar Flutter."
+  }
+]} />

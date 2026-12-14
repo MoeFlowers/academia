@@ -1,0 +1,796 @@
+---
+titulo: get_it como raíz de composición
+resumen: Qué es un service locator, en qué se diferencia de la inyección por constructor, cómo registrar singletons, perezosos, factories y dependencias asíncronas con get_it 9, y cómo sustituirlas en las pruebas sin tocar los widgets.
+minutos: 35
+tarjetas:
+  - id: m7-getit-donde
+    frente: "¿Dónde debería aparecer `GetIt.I` (o `getIt`) en una app con capas?"
+    reverso: "Solo en la raíz de composición: `configurarDependencias()`, `main` y el punto donde se crea cada pantalla (el `create` de su `BlocProvider`). Las clases y los widgets reciben sus dependencias por constructor o por `context.read`."
+  - id: m7-getit-tres-registros
+    frente: "¿Qué diferencia hay entre `registerSingleton`, `registerLazySingleton` y `registerFactory`?"
+    reverso: "`registerSingleton` recibe una instancia ya creada y siempre devuelve esa. `registerLazySingleton` recibe una función y crea la instancia la primera vez que alguien la pide; después devuelve la misma. `registerFactory` llama a la función en cada `get` y devuelve un objeto nuevo."
+  - id: m7-getit-interfaz
+    frente: "Registras `getIt.registerLazySingleton(() => RepositorioLeccionesEnMemoria())` y luego `getIt<RepositorioLecciones>()` falla con \"is not registered\". ¿Por qué?"
+    reverso: "Sin el tipo entre `<>`, Dart infiere `T` como la clase concreta, y get_it la guarda con esa clave. Registra por la interfaz: `registerLazySingleton<RepositorioLecciones>(() => ...)`."
+  - id: m7-getit-cubit-factory
+    frente: "¿Por qué un Cubit se registra con `registerFactory` y no como singleton?"
+    reverso: "Porque `BlocProvider(create: ...)` cierra el Cubit cuando la pantalla sale del árbol. Si fuera singleton, la próxima vez que abras la pantalla recibirías el mismo Cubit ya cerrado y `emit` lanzaría \"Cannot emit new states after calling close\"."
+  - id: m7-getit-reset
+    frente: "¿Qué hace `await getIt.reset()` en una prueba y qué no hace?"
+    reverso: "Borra todos los registros (y llama a sus funciones `dispose`), así cada prueba empieza limpia. No vuelve `allowReassignment` a `false`: si lo encendiste, apágalo tú."
+  - id: m7-getit-allready
+    frente: "Registraste `SharedPreferences` con `registerSingletonAsync`. ¿Qué haces antes de `runApp`?"
+    reverso: "`await getIt.allReady();`. Si pides la instancia antes de que termine su función asíncrona, get_it lanza \"You tried to access an instance of SharedPreferences that is not ready yet\"."
+---
+
+En las lecciones anteriores separaste la app en capas y cada clase recibe por constructor lo que necesita: el Cubit recibe un caso de uso, el caso de uso recibe un repositorio, el repositorio recibe un cliente HTTP. Falta una pieza: alguien tiene que crear todos esos objetos, en el orden correcto, y entregarlos. Ese lugar se llama **raíz de composición**. Esta lección muestra cómo usar `get_it` para organizarla, y sobre todo dónde no usarlo, porque la misma herramienta que ordena `main` puede esconder dependencias por toda la app si la llamas desde cualquier sitio.
+
+## Quién crea los objetos
+
+Con inyección por constructor, cada clase declara lo que necesita y no sabe de dónde viene:
+
+```dart
+class CompletarLeccion {
+  CompletarLeccion(this._repositorio);
+
+  final RepositorioLecciones _repositorio;
+
+  Future<void> call(String id) => _repositorio.marcarCompletada(id);
+}
+```
+
+Alguien tiene que hacer el `new`. Sin ninguna herramienta, ese alguien es `main`:
+
+```dart
+void main() {
+  final cliente = ClienteHttp(baseUrl: 'https://api.academia.test');
+  final repositorio = RepositorioLeccionesRemoto(cliente);
+  final completar = CompletarLeccion(repositorio);
+  final obtenerTarjetas = ObtenerTarjetas(repositorio);
+
+  runApp(AppAcademia(completar: completar, obtenerTarjetas: obtenerTarjetas));
+}
+```
+
+Esto es inyección por constructor pura y funciona. Los problemas aparecen al crecer: con veinte repositorios y treinta casos de uso, `main` es una lista larga que hay que mantener en orden, y `AppAcademia` recibe parámetros que solo pasa hacia abajo hasta la pantalla que de verdad los usa. Además, algunas cosas deben vivir una sola vez (el cliente HTTP) y otras deben crearse nuevas cada vez (un Cubit por pantalla).
+
+## Service locator: un registro global
+
+`get_it` es un **service locator**: un objeto global donde registras cómo se crea cada tipo y al que luego le pides instancias por tipo.
+
+```dart
+import 'package:get_it/get_it.dart';
+
+final getIt = GetIt.instance;
+
+void configurarDependencias() {
+  getIt.registerLazySingleton<ClienteHttp>(() => ClienteHttp(baseUrl: 'https://api.academia.test'));
+  getIt.registerLazySingleton<RepositorioLecciones>(() => RepositorioLeccionesRemoto(getIt()));
+  getIt.registerFactory<CompletarLeccion>(() => CompletarLeccion(getIt()));
+}
+```
+
+`GetIt.instance` y `GetIt.I` son el mismo objeto (`identical(GetIt.I, GetIt.instance)` es `true`); la convención es guardarlo en una variable `getIt` de nivel superior. Para pedir una instancia hay dos formas equivalentes: `getIt.get<RepositorioLecciones>()` y `getIt<RepositorioLecciones>()`, porque `GetIt` tiene un método `call`. Dentro de un constructor puedes escribir solo `getIt()`: Dart infiere el tipo por el parámetro que estás rellenando.
+
+Fíjate en que las clases no cambiaron: `CompletarLeccion` sigue recibiendo el repositorio por constructor y no sabe que `get_it` existe. Lo único que cambió es quién hace el `new`.
+
+### El mismo paquete, dos usos muy distintos
+
+Un service locator se puede usar de dos maneras:
+
+```dart
+// Mal: el widget busca su dependencia en el registro global.
+class BotonCompletar extends StatelessWidget {
+  const BotonCompletar({super.key, required this.id});
+
+  final String id;
+
+  @override
+  Widget build(BuildContext context) {
+    return FilledButton(
+      onPressed: () => GetIt.I<CompletarLeccion>()(id),
+      child: const Text('Completar'),
+    );
+  }
+}
+```
+
+El constructor de `BotonCompletar` dice que solo necesita un `id`. Es mentira: también necesita que alguien haya registrado `CompletarLeccion` antes de pintarlo. Para probar este widget tienes que configurar el registro global, aunque sea un botón. Y si cien widgets hacen lo mismo, cambiar de herramienta de inyección significa tocar cien archivos.
+
+La regla de esta lección: **get_it solo en la raíz de composición**. Eso incluye `configurarDependencias()`, `main` y el punto donde nace cada pantalla, que en una app con Cubit es el `create` del `BlocProvider`. De ahí hacia abajo, las dependencias viajan por constructor o por `context.read`, como en el módulo 6.
+
+<Nota tipo="clave">
+Si quitas `get_it` del proyecto, solo debería romperse la carpeta donde configuras las dependencias y el par de líneas que crean los Cubits de cada pantalla. Si se rompen widgets, repositorios o casos de uso, `get_it` se coló donde no debía.
+</Nota>
+
+## Tres formas de registrar
+
+| Método | Cuándo se crea | Qué devuelve cada `get` | Úsalo para |
+|---|---|---|---|
+| `registerSingleton<T>(instancia)` | Antes de registrarlo: lo creas tú | Siempre la misma | Objetos baratos que ya tienes a mano |
+| `registerLazySingleton<T>(() => ...)` | La primera vez que alguien lo pide | Siempre la misma | Repositorios, clientes HTTP, fuentes de datos |
+| `registerFactory<T>(() => ...)` | En cada `get` | Una nueva | Cubits, casos de uso con estado, objetos de corta vida |
+
+```dart
+getIt.registerSingleton<Reloj>(Reloj());
+getIt.registerLazySingleton<RepositorioLecciones>(() => RepositorioLeccionesEnMemoria());
+getIt.registerFactory<LeccionesCubit>(() => LeccionesCubit(getIt()));
+```
+
+El perezoso es el más común: no paga el costo de crear algo que esta ejecución quizá no use, y mientras tanto el orden de registro deja de importar, porque la función solo corre cuando alguien pide el objeto y para entonces todo está registrado.
+
+### Registra por la interfaz
+
+Este es el error más frecuente con get_it:
+
+```dart
+getIt.registerLazySingleton(() => RepositorioLeccionesEnMemoria());
+
+getIt<RepositorioLecciones>(); // falla
+```
+
+```
+Bad state: GetIt: Object/factory with type RepositorioLecciones is not registered inside GetIt.
+(Did you accidentally do GetIt sl=GetIt.instance(); instead of GetIt sl=GetIt.instance;
+Did you forget to register it?)
+```
+
+Sí lo registraste, pero sin escribir el tipo, y Dart infirió `T` como `RepositorioLeccionesEnMemoria`. get_it guarda cada registro con su tipo como clave, y la interfaz no está. Escribe siempre el tipo con el que lo vas a pedir:
+
+```dart
+getIt.registerLazySingleton<RepositorioLecciones>(() => RepositorioLeccionesEnMemoria());
+```
+
+Registrar por la interfaz es lo que permite cambiar la implementación (en memoria, remota, falsa) tocando una sola línea, que era el objetivo de los contratos de la lección 2.
+
+```flutter ejercicio id="m7l4-configurar" titulo="configurarDependencias()"
+import 'package:get_it/get_it.dart';
+
+abstract class RepositorioLecciones {
+  List<String> titulos();
+}
+
+class RepositorioLeccionesEnMemoria implements RepositorioLecciones {
+  @override
+  List<String> titulos() => ['Capas', 'Repositorios', 'Casos de uso', 'get_it'];
+}
+
+class Reloj {
+  DateTime ahora() => DateTime.now();
+}
+
+class CompletarLeccion {
+  CompletarLeccion(this.repositorio, this.reloj);
+
+  final RepositorioLecciones repositorio;
+  final Reloj reloj;
+}
+
+final getIt = GetIt.instance;
+
+// Completa configurarDependencias():
+// - Reloj como singleton: la instancia se crea al registrarlo.
+// - RepositorioLecciones como singleton perezoso, registrado por la interfaz
+//   y resuelto con RepositorioLeccionesEnMemoria.
+// - CompletarLeccion como factory que pide sus dos dependencias a getIt.
+void configurarDependencias() {}
+```
+
+```dart prueba para="m7l4-configurar"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:get_it/get_it.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  setUp(() async {
+    await getIt.reset();
+    configurarDependencias();
+  });
+
+  test('el repositorio se pide por la interfaz', () {
+    expect(getIt<RepositorioLecciones>(), isA<RepositorioLeccionesEnMemoria>());
+  });
+
+  test('el repositorio es perezoso y único', () {
+    expect(getIt.checkLazySingletonInstanceExists<RepositorioLecciones>(), isFalse,
+        reason: 'no debería crearse hasta que alguien lo pida');
+    final primero = getIt<RepositorioLecciones>();
+    expect(identical(primero, getIt<RepositorioLecciones>()), isTrue);
+  });
+
+  test('el reloj es un singleton normal', () {
+    final registro = getIt.findFirstObjectRegistration<Reloj>();
+    expect(registro?.registrationType, ObjectRegistrationType.constant);
+  });
+
+  test('cada CompletarLeccion es nuevo pero comparte repositorio y reloj', () {
+    final a = getIt<CompletarLeccion>();
+    final b = getIt<CompletarLeccion>();
+    expect(identical(a, b), isFalse);
+    expect(identical(a.repositorio, b.repositorio), isTrue);
+    expect(identical(a.reloj, getIt<Reloj>()), isTrue);
+  });
+}
+```
+
+```flutter solucion para="m7l4-configurar"
+import 'package:get_it/get_it.dart';
+
+abstract class RepositorioLecciones {
+  List<String> titulos();
+}
+
+class RepositorioLeccionesEnMemoria implements RepositorioLecciones {
+  @override
+  List<String> titulos() => ['Capas', 'Repositorios', 'Casos de uso', 'get_it'];
+}
+
+class Reloj {
+  DateTime ahora() => DateTime.now();
+}
+
+class CompletarLeccion {
+  CompletarLeccion(this.repositorio, this.reloj);
+
+  final RepositorioLecciones repositorio;
+  final Reloj reloj;
+}
+
+final getIt = GetIt.instance;
+
+void configurarDependencias() {
+  getIt.registerSingleton<Reloj>(Reloj());
+  getIt.registerLazySingleton<RepositorioLecciones>(() => RepositorioLeccionesEnMemoria());
+  getIt.registerFactory<CompletarLeccion>(() => CompletarLeccion(getIt(), getIt()));
+}
+```
+
+La prueba empieza con `await getIt.reset()`. Como el registro es global, sin ese `reset` la segunda prueba volvería a llamar a `configurarDependencias()` sobre los registros de la primera. Más abajo verás qué error da eso.
+
+## Factories con parámetros
+
+A veces el objeto necesita un dato que solo se conoce al pedirlo, como el id de la lección que el usuario tocó. `registerFactoryParam<T, P1, P2>` recibe una función con hasta dos parámetros; si solo usas uno, el segundo tipo es `void`:
+
+```dart
+getIt.registerFactoryParam<DetalleLeccionCubit, String, void>(
+  (id, _) => DetalleLeccionCubit(id, getIt()),
+);
+
+final cubit = getIt<DetalleLeccionCubit>(param1: 'm7l4');
+```
+
+`param1` y `param2` son `dynamic` en `get`: si pasas un `int` donde registraste un `String`, el compilador no te avisa y el error aparece al ejecutar. Por eso conviene que la llamada con parámetros viva en un solo lugar, el `create` del `BlocProvider` de esa pantalla.
+
+```flutter ejercicio id="m7l4-param" titulo="Un Cubit por lección"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:get_it/get_it.dart';
+
+abstract class RepositorioLecciones {
+  String tituloDe(String id);
+}
+
+class RepositorioLeccionesEnMemoria implements RepositorioLecciones {
+  static const _titulos = {'m7l4': 'get_it', 'm7l5': 'injectable'};
+
+  @override
+  String tituloDe(String id) => _titulos[id] ?? 'Lección desconocida';
+}
+
+class DetalleLeccionCubit extends Cubit<String> {
+  DetalleLeccionCubit(this.id, RepositorioLecciones repositorio) : super(repositorio.tituloDe(id));
+
+  final String id;
+}
+
+final getIt = GetIt.instance;
+
+// Registra DetalleLeccionCubit con registerFactoryParam: el primer parámetro
+// es el id de la lección; el repositorio lo pide a getIt.
+void configurarDependencias() {
+  getIt.registerLazySingleton<RepositorioLecciones>(() => RepositorioLeccionesEnMemoria());
+}
+
+// La pantalla nace aquí: es el único lugar donde se llama a getIt.
+class PantallaDetalle extends StatelessWidget {
+  const PantallaDetalle({super.key, required this.id});
+
+  final String id;
+
+  @override
+  Widget build(BuildContext context) {
+    return BlocProvider(
+      create: (_) => getIt<DetalleLeccionCubit>(param1: id),
+      child: Scaffold(
+        body: BlocBuilder<DetalleLeccionCubit, String>(
+          builder: (context, titulo) => Text(titulo),
+        ),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m7l4-param"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  setUp(() async {
+    await getIt.reset();
+    configurarDependencias();
+  });
+
+  test('el Cubit recibe el id que se pasa en param1', () {
+    final cubit = getIt<DetalleLeccionCubit>(param1: 'm7l5');
+    expect(cubit.id, 'm7l5');
+    expect(cubit.state, 'injectable');
+  });
+
+  test('cada get crea un Cubit nuevo', () {
+    final a = getIt<DetalleLeccionCubit>(param1: 'm7l4');
+    final b = getIt<DetalleLeccionCubit>(param1: 'm7l4');
+    expect(identical(a, b), isFalse);
+  });
+
+  testWidgets('la pantalla muestra el título de su lección', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: PantallaDetalle(id: 'm7l4')));
+    expect(find.text('get_it'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m7l4-param"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:get_it/get_it.dart';
+
+abstract class RepositorioLecciones {
+  String tituloDe(String id);
+}
+
+class RepositorioLeccionesEnMemoria implements RepositorioLecciones {
+  static const _titulos = {'m7l4': 'get_it', 'm7l5': 'injectable'};
+
+  @override
+  String tituloDe(String id) => _titulos[id] ?? 'Lección desconocida';
+}
+
+class DetalleLeccionCubit extends Cubit<String> {
+  DetalleLeccionCubit(this.id, RepositorioLecciones repositorio) : super(repositorio.tituloDe(id));
+
+  final String id;
+}
+
+final getIt = GetIt.instance;
+
+void configurarDependencias() {
+  getIt.registerLazySingleton<RepositorioLecciones>(() => RepositorioLeccionesEnMemoria());
+  getIt.registerFactoryParam<DetalleLeccionCubit, String, void>(
+    (id, _) => DetalleLeccionCubit(id, getIt()),
+  );
+}
+
+class PantallaDetalle extends StatelessWidget {
+  const PantallaDetalle({super.key, required this.id});
+
+  final String id;
+
+  @override
+  Widget build(BuildContext context) {
+    return BlocProvider(
+      create: (_) => getIt<DetalleLeccionCubit>(param1: id),
+      child: Scaffold(
+        body: BlocBuilder<DetalleLeccionCubit, String>(
+          builder: (context, titulo) => Text(titulo),
+        ),
+      ),
+    );
+  }
+}
+```
+
+## get_it y BlocProvider
+
+En el módulo 6 creabas el Cubit dentro de `BlocProvider(create: ...)` pasándole sus dependencias a mano. Con get_it, el `create` las pide al registro:
+
+```dart
+BlocProvider(
+  create: (_) => LeccionesCubit(getIt<ObtenerLecciones>())..cargar(),
+  child: const PantallaLecciones(),
+)
+```
+
+o, si registraste el Cubit como factory, directamente:
+
+```dart
+getIt.registerFactory<LeccionesCubit>(() => LeccionesCubit(getIt()));
+
+BlocProvider(
+  create: (_) => getIt<LeccionesCubit>()..cargar(),
+  child: const PantallaLecciones(),
+)
+```
+
+`PantallaLecciones` y todo lo que cuelga de ella usan `context.read<LeccionesCubit>()` y `BlocBuilder`, igual que antes. No saben que existe get_it.
+
+<Nota tipo="cuidado">
+No registres un Cubit como singleton. `BlocProvider(create: ...)` es dueño del Cubit que crea y lo cierra cuando la pantalla sale del árbol. Con un singleton, la segunda vez que el usuario abra la pantalla recibirá el mismo Cubit, ya cerrado, y el primer `emit` lanzará `Bad state: Cannot emit new states after calling close`. Cubits con `registerFactory`; si de verdad necesitas uno compartido por toda la app, créalo una vez en la raíz y repártelo con `BlocProvider.value`, que no lo cierra.
+</Nota>
+
+## Dependencias asíncronas
+
+Algunas dependencias no se pueden crear de forma síncrona. `SharedPreferences.getInstance()` devuelve un `Future`, y una base de datos local tiene que abrirse antes de usarse. Para eso está `registerSingletonAsync`: recibe una función asíncrona, la ejecuta enseguida y marca la instancia como lista cuando termina.
+
+```dart
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  configurarDependencias();
+  await getIt.allReady();
+  runApp(const AppAcademia());
+}
+
+void configurarDependencias() {
+  getIt.registerSingletonAsync<SharedPreferences>(SharedPreferences.getInstance);
+  getIt.registerSingletonWithDependencies<RepositorioProgreso>(
+    () => RepositorioProgreso(getIt()),
+    dependsOn: [SharedPreferences],
+  );
+}
+```
+
+`allReady()` devuelve un `Future` que se completa cuando todos los singletons asíncronos (y los que dependen de ellos) terminaron. Si pides uno antes, get_it no espera por ti:
+
+```
+Bad state: You tried to access an instance of SharedPreferences that is not ready yet
+```
+
+`registerSingletonWithDependencies` crea el repositorio solo cuando `SharedPreferences` está listo, y también cuenta para `allReady`. Si prefieres no aprender otro método, un `registerLazySingleton` normal sirve igual, siempre que nadie lo pida antes de `allReady`: para entonces `getIt<SharedPreferences>()` ya devuelve la instancia.
+
+Hay también `getAsync<T>()`, que devuelve un `Future<T>` y espera a esa instancia concreta. Es útil en casos puntuales, pero esperar una vez con `allReady` antes de `runApp` deja el resto de la app síncrona, que es más simple. Mientras tanto la app no muestra nada; si la carga tarda, el patrón es mostrar una pantalla de arranque con un `FutureBuilder` sobre `getIt.allReady()`.
+
+```flutter ejercicio id="m7l4-async" titulo="Esperar lo asíncrono"
+import 'package:get_it/get_it.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class ConfiguracionRemota {
+  ConfiguracionRemota(this.leccionesPorDia);
+
+  final int leccionesPorDia;
+
+  static Future<ConfiguracionRemota> cargar() async {
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    return ConfiguracionRemota(2);
+  }
+}
+
+class RepositorioProgreso {
+  RepositorioProgreso(this._preferencias);
+
+  final SharedPreferences _preferencias;
+
+  int completadas() => _preferencias.getInt('completadas') ?? 0;
+}
+
+final getIt = GetIt.instance;
+
+// iniciarDependencias registra dos singletons asíncronos, pero:
+// 1. Falta registrar RepositorioProgreso, que recibe SharedPreferences.
+// 2. Termina sin esperar a que todo esté listo.
+// Arregla las dos cosas.
+Future<void> iniciarDependencias() async {
+  getIt.registerSingletonAsync<SharedPreferences>(SharedPreferences.getInstance);
+  getIt.registerSingletonAsync<ConfiguracionRemota>(ConfiguracionRemota.cargar);
+}
+```
+
+```dart prueba para="m7l4-async"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  setUp(() async {
+    await getIt.reset();
+    SharedPreferences.setMockInitialValues({'completadas': 3});
+  });
+
+  test('al terminar iniciarDependencias todo está listo', () async {
+    await iniciarDependencias();
+    expect(getIt.allReadySync(), isTrue);
+    expect(getIt<ConfiguracionRemota>().leccionesPorDia, 2);
+  });
+
+  test('el repositorio lee el progreso guardado', () async {
+    await iniciarDependencias();
+    expect(getIt<RepositorioProgreso>().completadas(), 3);
+  });
+}
+```
+
+```flutter solucion para="m7l4-async"
+import 'package:get_it/get_it.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class ConfiguracionRemota {
+  ConfiguracionRemota(this.leccionesPorDia);
+
+  final int leccionesPorDia;
+
+  static Future<ConfiguracionRemota> cargar() async {
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+    return ConfiguracionRemota(2);
+  }
+}
+
+class RepositorioProgreso {
+  RepositorioProgreso(this._preferencias);
+
+  final SharedPreferences _preferencias;
+
+  int completadas() => _preferencias.getInt('completadas') ?? 0;
+}
+
+final getIt = GetIt.instance;
+
+Future<void> iniciarDependencias() async {
+  getIt.registerSingletonAsync<SharedPreferences>(SharedPreferences.getInstance);
+  getIt.registerSingletonAsync<ConfiguracionRemota>(ConfiguracionRemota.cargar);
+  getIt.registerSingletonWithDependencies<RepositorioProgreso>(
+    () => RepositorioProgreso(getIt()),
+    dependsOn: [SharedPreferences],
+  );
+  await getIt.allReady();
+}
+```
+
+## get_it en las pruebas
+
+Que el registro sea global tiene un costo en las pruebas: lo que registra una prueba sigue ahí en la siguiente. Si dos pruebas llaman a `configurarDependencias()` sin limpiar, la segunda falla al registrar otra vez el mismo tipo:
+
+```
+Invalid argument(s): Type RepositorioLecciones is already registered inside GetIt.
+```
+
+Hay tres herramientas, y conviene usarlas en este orden de preferencia:
+
+1. **`await getIt.reset()`** en `setUp`. Borra todos los registros, en orden inverso, y llama a las funciones `dispose` que hayas pasado al registrar. Es asíncrono porque esas funciones pueden serlo: espéralo siempre.
+2. **Registrar el falso en lugar del real.** Después de `configurarDependencias()`, quita el registro real con `await getIt.unregister<RepositorioLecciones>()` y registra el falso.
+3. **`getIt.allowReassignment = true`**, que permite registrar otra vez un tipo y reemplaza el anterior. Es cómodo, pero también apaga la protección que te avisa de un registro duplicado por error.
+
+```dart
+setUp(() async {
+  await getIt.reset();
+  configurarDependencias();
+  await getIt.unregister<RepositorioLecciones>();
+  getIt.registerLazySingleton<RepositorioLecciones>(() => RepositorioLeccionesFalso());
+});
+```
+
+<Nota tipo="cuidado">
+`reset()` borra los registros, pero no toca `allowReassignment`. Si una prueba lo pone en `true`, sigue en `true` en todas las siguientes y un registro duplicado de verdad pasará sin aviso. Si lo usas, vuélvelo a `false` en el `tearDown`.
+</Nota>
+
+Fíjate en lo que no cambia: el widget no sabe nada de esto. Lo pintas igual que en producción, y lo único distinto es qué hay registrado detrás. Eso solo funciona si los widgets no llaman a get_it por su cuenta, porque entonces habría que perseguir cada llamada.
+
+Para sustituciones temporales existe también `getIt.pushNewScope()`: lo que registras después tapa los registros anteriores del mismo tipo, y `await getIt.popScope()` los vuelve a destapar. Es útil para una sesión de usuario que nace al iniciar sesión y muere al cerrarla.
+
+```flutter ejercicio id="m7l4-falso" titulo="Sustituir el repositorio en una prueba"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:get_it/get_it.dart';
+
+abstract class RepositorioLecciones {
+  Future<List<String>> titulos();
+}
+
+class RepositorioLeccionesRemoto implements RepositorioLecciones {
+  @override
+  Future<List<String>> titulos() {
+    throw Exception('Sin red: el repositorio remoto no funciona en las pruebas');
+  }
+}
+
+class LeccionesCubit extends Cubit<List<String>?> {
+  LeccionesCubit(this._repositorio) : super(null);
+
+  final RepositorioLecciones _repositorio;
+
+  Future<void> cargar() async => emit(await _repositorio.titulos());
+}
+
+final getIt = GetIt.instance;
+
+void configurarDependencias() {
+  getIt.registerLazySingleton<RepositorioLecciones>(() => RepositorioLeccionesRemoto());
+  getIt.registerFactory<LeccionesCubit>(() => LeccionesCubit(getIt()));
+}
+
+class AppAcademia extends StatelessWidget {
+  const AppAcademia({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      home: BlocProvider(
+        create: (_) => getIt<LeccionesCubit>()..cargar(),
+        child: const PantallaLecciones(),
+      ),
+    );
+  }
+}
+
+class PantallaLecciones extends StatelessWidget {
+  const PantallaLecciones({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: BlocBuilder<LeccionesCubit, List<String>?>(
+        builder: (context, titulos) {
+          if (titulos == null) return const Center(child: CircularProgressIndicator());
+          return ListView(children: [for (final t in titulos) ListTile(title: Text(t))]);
+        },
+      ),
+    );
+  }
+}
+
+// La prueba llama a configurarDependencias() y luego a usarRepositorioFalso.
+// 1. Haz que RepositorioLeccionesFalso devuelva los títulos que recibe.
+// 2. En usarRepositorioFalso, reemplaza el registro de RepositorioLecciones
+//    por un RepositorioLeccionesFalso con esos títulos.
+class RepositorioLeccionesFalso implements RepositorioLecciones {
+  RepositorioLeccionesFalso(this._titulos);
+
+  final List<String> _titulos;
+
+  @override
+  Future<List<String>> titulos() async => [];
+}
+
+Future<void> usarRepositorioFalso(List<String> titulos) async {}
+```
+
+```dart prueba para="m7l4-falso"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  setUp(() async {
+    await getIt.reset();
+    configurarDependencias();
+  });
+
+  test('el falso queda registrado por la interfaz', () async {
+    await usarRepositorioFalso(['get_it']);
+    expect(getIt<RepositorioLecciones>(), isA<RepositorioLeccionesFalso>());
+  });
+
+  testWidgets('la app muestra las lecciones del repositorio falso', (tester) async {
+    await usarRepositorioFalso(['get_it', 'injectable']);
+    await tester.pumpWidget(const AppAcademia());
+    await tester.pump();
+
+    expect(find.text('get_it'), findsOneWidget);
+    expect(find.text('injectable'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m7l4-falso"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:get_it/get_it.dart';
+
+abstract class RepositorioLecciones {
+  Future<List<String>> titulos();
+}
+
+class RepositorioLeccionesRemoto implements RepositorioLecciones {
+  @override
+  Future<List<String>> titulos() {
+    throw Exception('Sin red: el repositorio remoto no funciona en las pruebas');
+  }
+}
+
+class LeccionesCubit extends Cubit<List<String>?> {
+  LeccionesCubit(this._repositorio) : super(null);
+
+  final RepositorioLecciones _repositorio;
+
+  Future<void> cargar() async => emit(await _repositorio.titulos());
+}
+
+final getIt = GetIt.instance;
+
+void configurarDependencias() {
+  getIt.registerLazySingleton<RepositorioLecciones>(() => RepositorioLeccionesRemoto());
+  getIt.registerFactory<LeccionesCubit>(() => LeccionesCubit(getIt()));
+}
+
+class AppAcademia extends StatelessWidget {
+  const AppAcademia({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      home: BlocProvider(
+        create: (_) => getIt<LeccionesCubit>()..cargar(),
+        child: const PantallaLecciones(),
+      ),
+    );
+  }
+}
+
+class PantallaLecciones extends StatelessWidget {
+  const PantallaLecciones({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: BlocBuilder<LeccionesCubit, List<String>?>(
+        builder: (context, titulos) {
+          if (titulos == null) return const Center(child: CircularProgressIndicator());
+          return ListView(children: [for (final t in titulos) ListTile(title: Text(t))]);
+        },
+      ),
+    );
+  }
+}
+
+class RepositorioLeccionesFalso implements RepositorioLecciones {
+  RepositorioLeccionesFalso(this._titulos);
+
+  final List<String> _titulos;
+
+  @override
+  Future<List<String>> titulos() async => _titulos;
+}
+
+Future<void> usarRepositorioFalso(List<String> titulos) async {
+  await getIt.unregister<RepositorioLecciones>();
+  getIt.registerLazySingleton<RepositorioLecciones>(() => RepositorioLeccionesFalso(titulos));
+}
+```
+
+Ni `AppAcademia` ni `PantallaLecciones` cambiaron para la prueba. El `LeccionesCubit` que crea el `BlocProvider` sale de la misma factory de producción, y esa factory pide `RepositorioLecciones` a get_it en el momento de crearlo, cuando el falso ya está registrado.
+
+## Lo que viene
+
+Registrar a mano está bien para decenas de tipos. Cuando son cientos, o cuando quieres que cada clase declare su propio ciclo de vida junto a su código, el paquete `injectable` genera `configurarDependencias()` a partir de anotaciones. Es el tema de la próxima lección, junto con cómo repartir el código en carpetas por feature.
+
+<Quiz preguntas={[
+  {
+    p: "Un widget hace `GetIt.I<CompletarLeccion>()` dentro de su `onPressed`. ¿Cuál es el problema principal?",
+    opciones: ["Es más lento que recibirlo por constructor", "La dependencia queda oculta: el constructor no la declara y cualquier prueba del widget tiene que configurar el registro global", "get_it no funciona dentro de callbacks"],
+    correcta: 1,
+    explicacion: "Funciona, pero el widget miente sobre lo que necesita y queda atado al registro global. Por eso get_it se queda en la raíz de composición."
+  },
+  {
+    p: "Quieres que el repositorio se cree solo la primera vez que alguien lo pida y que después todos reciban el mismo. ¿Qué método usas?",
+    opciones: ["`registerFactory`", "`registerSingleton`", "`registerLazySingleton`"],
+    correcta: 2,
+    explicacion: "`registerSingleton` necesita la instancia ya creada y `registerFactory` crea una nueva en cada `get`. El perezoso crea al primer `get` y la guarda."
+  },
+  {
+    p: "Escribes `getIt.registerLazySingleton(() => RepositorioLeccionesEnMemoria());` y `getIt<RepositorioLecciones>()` falla. ¿Qué arreglo es el correcto?",
+    opciones: ["Pedir `getIt<RepositorioLeccionesEnMemoria>()` en todas partes", "Registrar con el tipo de la interfaz: `registerLazySingleton<RepositorioLecciones>(...)`", "Cambiar a `registerSingleton`"],
+    correcta: 1,
+    explicacion: "get_it usa el tipo genérico como clave. Pedir la clase concreta funcionaría, pero ata a todos a esa implementación y rompe el sentido del contrato."
+  },
+  {
+    p: "Registraste `LeccionesCubit` con `registerLazySingleton` y lo creas en `BlocProvider(create: (_) => getIt<LeccionesCubit>())`. La pantalla funciona la primera vez y falla la segunda. ¿Por qué?",
+    opciones: ["El `BlocProvider` cerró el Cubit al salir y get_it devuelve el mismo, ya cerrado", "get_it no permite pedir dos veces el mismo singleton", "Falta llamar a `allReady`"],
+    correcta: 0,
+    explicacion: "`BlocProvider(create:)` cierra lo que crea. Los Cubits van con `registerFactory` para que cada pantalla tenga uno nuevo."
+  },
+  {
+    p: "Una prueba pone `getIt.allowReassignment = true` y en `tearDown` hace `await getIt.reset()`. ¿Cómo empieza la siguiente prueba?",
+    opciones: ["Sin registros y con `allowReassignment` en `false`", "Sin registros, pero con `allowReassignment` todavía en `true`", "Con los registros de la prueba anterior"],
+    correcta: 1,
+    explicacion: "`reset()` vacía los registros, pero no vuelve la bandera a su valor inicial. Hay que apagarla a mano."
+  }
+]} />

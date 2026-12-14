@@ -1,0 +1,810 @@
+---
+titulo: BlocProvider y BlocBuilder
+resumen: Cómo llega un Cubit a los widgets. BlocProvider con create o con .value y quién lo cierra, context.read, watch y select, BlocBuilder con buildWhen, BlocSelector, dónde va el provider y cómo se arregla "Could not find the correct Provider".
+minutos: 35
+tarjetas:
+  - id: m6-provider-create-value
+    frente: "¿Quién cierra el Cubit en `BlocProvider(create: ...)` y en `BlocProvider.value(value: ...)`?"
+    reverso: "Con `create`, el provider lo crea y lo cierra al salir del árbol. Con `.value`, no lo cierra: lo cierra quien lo creó. Usa `.value` solo para reexponer un Cubit que ya existe."
+  - id: m6-read-watch-select
+    frente: "¿Cuándo usas `context.read`, `context.watch` y `context.select`?"
+    reverso: "`read` en callbacks (`onPressed`): lee sin suscribirse. `watch` en `build`: reconstruye el widget con cada estado nuevo. `select` en `build`: reconstruye solo si cambia el valor que extraes."
+  - id: m6-buildwhen
+    frente: "¿Qué recibe `buildWhen` de un `BlocBuilder` y qué devuelve?"
+    reverso: "El estado anterior y el nuevo, `(previo, actual)`. Si devuelve `false`, el builder no se ejecuta para ese cambio. No se llama para el estado inicial."
+  - id: m6-provider-mismo-context
+    frente: "Creas un `BlocProvider` y en el mismo `build` haces `context.read<MiCubit>()`. ¿Qué pasa y cómo se arregla?"
+    reverso: "`ProviderNotFoundException`: ese `context` es del padre del provider, está por encima. Lee desde un `context` de abajo: un widget hijo propio o un `Builder`."
+  - id: m6-provider-otra-ruta
+    frente: "¿Cómo usa una ruta nueva (`Navigator.push`) un Cubit que se proveyó dentro de la pantalla anterior?"
+    reverso: "Envolviendo la ruta en `BlocProvider.value(value: context.read<MiCubit>(), child: ...)`. Las rutas son hermanas bajo el `Navigator`, no hijas de la pantalla que las abrió."
+---
+
+En las lecciones anteriores escribiste Cubits y los probaste sin interfaz: `emit`, estados inmutables, estados sellados y `blocTest`. Falta lo que hace que sirvan en una app: que un widget encuentre el Cubit, lo muestre y se reconstruya cuando cambia. De eso se encarga `flutter_bloc` con dos piezas, `BlocProvider` para ponerlo en el árbol y `BlocBuilder` (y sus variantes) para leerlo. Al terminar sabrás dónde vive cada Cubit, quién lo cierra y cómo reconstruir solo el trozo de pantalla que cambió, que es la base de todas las pantallas de tu proyecto.
+
+## Un InheritedWidget con esteroides, sin el nombre
+
+En la lección 1 viste que `InheritedWidget` permite que cualquier descendiente encuentre un objeto subiendo por el árbol, como hace `Theme.of(context)`. `flutter_bloc` se apoya en el paquete `provider`, que a su vez está construido sobre `InheritedWidget`. Por eso la búsqueda funciona igual: desde un `BuildContext` se sube hacia la raíz hasta encontrar un provider del tipo pedido. Si no hay ninguno por encima, falla. Recuerda esta dirección (hacia arriba, desde el `context` que usas) porque explica todos los errores de esta lección.
+
+## BlocProvider: poner el Cubit en el árbol
+
+```dart
+BlocProvider(
+  create: (context) => ContadorCubit(),
+  child: const PantallaContador(),
+)
+```
+
+`create` recibe un `BuildContext` y devuelve el Cubit. Tres detalles importan:
+
+- **Es perezoso.** `create` no se ejecuta al montar el provider, sino la primera vez que alguien lee el Cubit. Si necesitas que arranque ya (por ejemplo, para empezar una carga), pasa `lazy: false` o llama al método de carga en la cascada: `create: (_) => CatalogoCubit()..cargar()`.
+- **Se ejecuta una vez.** Aunque el padre se reconstruya cien veces, el provider conserva el mismo Cubit. Es el mismo mecanismo que conserva el State de un StatefulWidget (módulo 4).
+- **El provider es el dueño.** Cuando el `BlocProvider` sale del árbol, llama a `close()` en el Cubit: se cierra su stream y se liberan sus suscripciones. No tienes que acordarte de cerrarlo.
+
+### BlocProvider.value: prestar un Cubit que ya existe
+
+```dart
+BlocProvider.value(
+  value: cubitQueYaExiste,
+  child: const DetalleLibro(),
+)
+```
+
+`.value` no crea nada y, sobre todo, **no cierra** el Cubit al salir del árbol. Se usa cuando el Cubit ya tiene dueño y solo quieres hacerlo visible en otra parte del árbol: el caso típico es una ruta nueva (lo ves más abajo). En las pruebas también es lo habitual: la prueba crea el Cubit, lo presta con `.value` y lo controla desde fuera.
+
+La regla para no equivocarte: **quien crea, cierra**. Si el Cubit nace dentro del provider, usa `create`. Si nació en otro sitio, usa `.value` y deja que lo cierre quien lo creó.
+
+<Nota tipo="cuidado">
+El error contrario es silencioso y hace daño: `BlocProvider(create: (_) => cubitQueYaExiste)`. Compila y funciona hasta que esa pantalla se cierra. Entonces el provider cierra un Cubit que no era suyo, y la pantalla anterior, que seguía usándolo, lanza `Bad state: Cannot emit new states after calling close` en el siguiente `emit`.
+</Nota>
+
+## Leer el Cubit: read, watch y select
+
+`flutter_bloc` reexporta tres extensiones de `provider` sobre `BuildContext`.
+
+```dart
+// En un callback: solo quieres llamar a un método.
+onPressed: () => context.read<ContadorCubit>().incrementar(),
+
+// En build: quieres el estado y reconstruir cuando cambie.
+final valor = context.watch<ContadorCubit>().state;
+
+// En build: solo te importa una parte del estado.
+final total = context.select((CarritoCubit c) => c.state.total);
+```
+
+| Método | Dónde | Se suscribe | Reconstruye |
+|---|---|---|---|
+| `context.read<T>()` | Callbacks, `initState` de hijos, fuera de `build` | No | Nunca |
+| `context.watch<T>()` | Dentro de `build` | Sí | El widget entero, con cada estado nuevo |
+| `context.select((T x) => ...)` | Dentro de `build` | Sí, a un valor | El widget entero, solo si el valor extraído cambia (`==`) |
+
+Si usas `watch` dentro de un `onPressed`, `provider` lo detecta en modo debug y lanza un assert. Este es el mensaje real (recortado):
+
+```
+Tried to listen to a value exposed with provider, from outside of the widget tree.
+This is likely caused by an event handler (like a button's onPressed) that called
+Provider.of without passing `listen: false`.
+```
+
+Al revés, `read` dentro de `build` no lanza nada, pero el widget no se entera de los cambios: muestra el primer valor para siempre. Es un error fácil de cometer y difícil de ver, así que la regla es simple: en `build`, `watch` o `select`; en callbacks, `read`.
+
+## BlocBuilder: reconstruir solo un trozo
+
+`context.watch` reconstruye todo el widget en cuyo `build` lo llamas. Casi siempre prefieres reconstruir solo la parte que depende del estado, y eso hace `BlocBuilder`:
+
+```dart
+BlocBuilder<ContadorCubit, int>(
+  builder: (context, valor) => Text('$valor'),
+)
+```
+
+Busca el Cubit con su tipo (el primer parámetro genérico), se suscribe a su stream y vuelve a llamar a `builder` con cada estado nuevo. El resto de la pantalla no se toca. Si el Cubit no está en el árbol, puedes pasarlo con `bloc: miCubit`, aunque lo normal es dejar que lo busque.
+
+Recuerda de la lección 2 que `emit` ignora un estado igual (`==`) al actual: si emites el mismo estado, `BlocBuilder` no se entera. Por eso los estados con `equatable` evitan reconstrucciones inútiles sin que hagas nada.
+
+### buildWhen
+
+Para filtrar más, `buildWhen` recibe el estado anterior y el nuevo y decide si vale la pena reconstruir:
+
+```dart
+BlocBuilder<CarritoCubit, EstadoCarrito>(
+  buildWhen: (previo, actual) => previo.total != actual.total,
+  builder: (context, estado) => Text('Total: ${estado.total}'),
+)
+```
+
+`buildWhen` no se llama para el estado inicial (el primer `build` siempre ocurre) y solo filtra los cambios del Cubit. Si el padre de `BlocBuilder` se reconstruye, el builder corre igual, como cualquier widget.
+
+### BlocSelector
+
+Cuando la condición es "solo si cambia este valor", `BlocSelector` lo expresa más directo: extraes el valor con `selector` y el `builder` recibe ese valor, no el estado completo.
+
+```dart
+BlocSelector<CarritoCubit, EstadoCarrito, int>(
+  selector: (estado) => estado.total,
+  builder: (context, total) => Text('Total: $total'),
+)
+```
+
+Los tres parámetros genéricos son el Cubit, su estado y el tipo del valor seleccionado. Reconstruye solo cuando el valor nuevo es distinto (`!=`) del anterior. Si seleccionas una lista o un objeto sin `==` propio, cada estado nuevo trae una instancia nueva y siempre reconstruye: selecciona valores simples o clases con `equatable`.
+
+## Dónde va el provider
+
+El provider tiene que estar **por encima de todos los widgets que leen el Cubit** y, aparte de eso, tan abajo como se pueda. Tres situaciones típicas:
+
+- **Estado de una sola pantalla** (un formulario, un catálogo): el provider envuelve esa pantalla. Al salir de ella, el Cubit se cierra y la próxima vez empieza limpio.
+- **Estado de toda la app** (la sesión, el progreso del alumno, el tema): el provider va por encima de `MaterialApp`. Así lo ven todas las rutas.
+- **Una ruta nueva que necesita el Cubit de la pantalla actual**: las rutas que apilas con `Navigator.push` no son hijas de la pantalla que las abre; son hermanas, colgadas del `Navigator`, que vive dentro de `MaterialApp`. Si el provider está dentro de la pantalla, la ruta nueva no lo encuentra. Préstaselo con `.value`:
+
+```dart
+Navigator.of(context).push(
+  MaterialPageRoute<void>(
+    builder: (_) => BlocProvider.value(
+      value: context.read<FavoritosCubit>(),
+      child: const DetalleLibro(),
+    ),
+  ),
+);
+```
+
+El `context` del `read` es el de la pantalla que abre la ruta, que sí tiene el provider encima. La ruta nueva no cierra el Cubit al salir porque usa `.value`.
+
+## Could not find the correct Provider
+
+Es el error más común con `flutter_bloc`, y casi siempre por la misma razón. Esta pantalla lo provoca:
+
+```dart
+class PantallaMala extends StatelessWidget {
+  const PantallaMala({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return BlocProvider(
+      create: (_) => ContadorCubit(),
+      child: Scaffold(
+        body: Text('${context.read<ContadorCubit>().state}'), // falla
+      ),
+    );
+  }
+}
+```
+
+Esta es la salida real al ejecutarla (recortada):
+
+```
+Error: Could not find the correct Provider<ContadorCubit> above this PantallaMala Widget
+
+This happens because you used a `BuildContext` that does not include the provider
+of your choice. There are a few common scenarios:
+- You added a new provider in your `main.dart` and performed a hot-reload.
+  To fix, perform a hot-restart.
+- The provider you are trying to read is in a different route.
+  Providers are "scoped". So if you insert of provider inside a route, then
+  other routes will not be able to access that provider.
+- You used a `BuildContext` that is an ancestor of the provider you are trying to read.
+  Make sure that PantallaMala is under your MultiProvider/Provider<ContadorCubit>.
+  This usually happens when you are creating a provider and trying to read it immediately.
+```
+
+El mensaje enumera las tres causas, y las tres se explican con la dirección de la búsqueda:
+
+1. **Mismo `build`.** El `context` que recibe `build` es el del widget `PantallaMala`, que está **encima** del `BlocProvider` que acaba de crear. Buscar hacia arriba desde ahí nunca lo encuentra. Arreglo: lee desde un `context` que esté debajo. O bien sacas el contenido a un widget propio (lo más limpio), o bien usas un `Builder`, que te da un `context` nuevo en su posición:
+
+```dart
+return BlocProvider(
+  create: (_) => ContadorCubit(),
+  child: Builder(
+    builder: (context) => Scaffold(
+      body: Text('${context.watch<ContadorCubit>().state}'),
+    ),
+  ),
+);
+```
+
+2. **Otra ruta.** El provider está dentro de una pantalla y lo lees desde una ruta que abriste con `push`. Arreglo: `BlocProvider.value` en la ruta, como en la sección anterior, o subir el provider por encima de `MaterialApp` si de verdad es estado de toda la app.
+3. **Hot reload.** Agregaste el provider en `main` y recargaste en caliente. El hot reload conserva el árbol que ya existía y `main` no se vuelve a ejecutar. Arreglo: hot restart (`R` mayúscula en la terminal de `flutter run`).
+
+Hay una cuarta causa que el mensaje no dice porque no la puede ver: el tipo. `BlocProvider(create: (_) => ContadorCubit())` registra un `ContadorCubit`. Si lees `context.read<Cubit<int>>()`, busca otro tipo y falla igual. Lee siempre con la clase concreta.
+
+## Practica
+
+```flutter ejercicio id="m6l4-contador" titulo="Un contador con Cubit"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+class ContadorCubit extends Cubit<int> {
+  ContadorCubit() : super(0);
+
+  void incrementar() => emit(state + 1);
+  void reiniciar() => emit(0);
+}
+
+// 1. En ContadorApp, envuelve PantallaContador en un BlocProvider que cree el ContadorCubit.
+// 2. En PantallaContador, muestra el estado con un BlocBuilder en el Text de Key('valor').
+// 3. "Sumar" llama a incrementar y "Reiniciar" a reiniciar, con context.read.
+class ContadorApp extends StatelessWidget {
+  const ContadorApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const MaterialApp(home: PantallaContador());
+  }
+}
+
+class PantallaContador extends StatelessWidget {
+  const PantallaContador({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const Text('0', key: Key('valor')),
+            FilledButton(onPressed: () {}, child: const Text('Sumar')),
+            TextButton(onPressed: () {}, child: const Text('Reiniciar')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m6l4-contador"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+String valor(WidgetTester tester) => tester.widget<Text>(find.byKey(const Key('valor'))).data!;
+
+void main() {
+  testWidgets('"Sumar" suma uno cada vez', (tester) async {
+    await tester.pumpWidget(const ContadorApp());
+    expect(valor(tester), '0');
+
+    await tester.tap(find.text('Sumar'));
+    await tester.tap(find.text('Sumar'));
+    await tester.pump();
+    expect(valor(tester), '2');
+  });
+
+  testWidgets('"Reiniciar" vuelve a cero', (tester) async {
+    await tester.pumpWidget(const ContadorApp());
+    await tester.tap(find.text('Sumar'));
+    await tester.pump();
+    await tester.tap(find.text('Reiniciar'));
+    await tester.pump();
+    expect(valor(tester), '0');
+  });
+
+  testWidgets('el BlocProvider cierra el Cubit al salir del árbol', (tester) async {
+    await tester.pumpWidget(const ContadorApp());
+    final cubit = tester.element(find.byType(PantallaContador)).read<ContadorCubit>();
+
+    await tester.pumpWidget(const SizedBox());
+    expect(cubit.isClosed, isTrue);
+  });
+}
+```
+
+```flutter solucion para="m6l4-contador"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+class ContadorCubit extends Cubit<int> {
+  ContadorCubit() : super(0);
+
+  void incrementar() => emit(state + 1);
+  void reiniciar() => emit(0);
+}
+
+class ContadorApp extends StatelessWidget {
+  const ContadorApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      home: BlocProvider(
+        create: (_) => ContadorCubit(),
+        child: const PantallaContador(),
+      ),
+    );
+  }
+}
+
+class PantallaContador extends StatelessWidget {
+  const PantallaContador({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            BlocBuilder<ContadorCubit, int>(
+              builder: (context, valor) => Text('$valor', key: const Key('valor')),
+            ),
+            FilledButton(
+              onPressed: () => context.read<ContadorCubit>().incrementar(),
+              child: const Text('Sumar'),
+            ),
+            TextButton(
+              onPressed: () => context.read<ContadorCubit>().reiniciar(),
+              child: const Text('Reiniciar'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+La tercera prueba usa `tester.element(...)` para conseguir el `BuildContext` de un widget y leer el Cubit desde ahí, igual que lo haría un widget. Es la forma de comprobar desde fuera quién cierra qué.
+
+```flutter ejercicio id="m6l4-provider" titulo="Arreglar Could not find the correct Provider"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+class LibrosCubit extends Cubit<int> {
+  LibrosCubit() : super(0);
+
+  void agregar() => emit(state + 1);
+}
+
+// Esta pantalla lanza "Could not find the correct Provider<LibrosCubit>".
+// Arréglala sin quitar el BlocProvider de aquí: el Cubit es de esta pantalla.
+class PantallaLibros extends StatelessWidget {
+  const PantallaLibros({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return BlocProvider(
+      create: (_) => LibrosCubit(),
+      child: Scaffold(
+        appBar: AppBar(title: Text('Libros: ${context.watch<LibrosCubit>().state}')),
+        body: Center(
+          child: FilledButton(
+            onPressed: () => context.read<LibrosCubit>().agregar(),
+            child: const Text('Agregar'),
+          ),
+        ),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m6l4-provider"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('la pantalla se dibuja sin errores y empieza en 0', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: PantallaLibros()));
+    expect(find.text('Libros: 0'), findsOneWidget);
+  });
+
+  testWidgets('"Agregar" actualiza el título', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: PantallaLibros()));
+    await tester.tap(find.text('Agregar'));
+    await tester.pump();
+    expect(find.text('Libros: 1'), findsOneWidget);
+  });
+
+  testWidgets('el Cubit sigue siendo de la pantalla', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: PantallaLibros()));
+    expect(find.byType(BlocProvider<LibrosCubit>), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m6l4-provider"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+class LibrosCubit extends Cubit<int> {
+  LibrosCubit() : super(0);
+
+  void agregar() => emit(state + 1);
+}
+
+class PantallaLibros extends StatelessWidget {
+  const PantallaLibros({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return BlocProvider(
+      create: (_) => LibrosCubit(),
+      child: const _ContenidoLibros(),
+    );
+  }
+}
+
+class _ContenidoLibros extends StatelessWidget {
+  const _ContenidoLibros();
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text('Libros: ${context.watch<LibrosCubit>().state}')),
+      body: Center(
+        child: FilledButton(
+          onPressed: () => context.read<LibrosCubit>().agregar(),
+          child: const Text('Agregar'),
+        ),
+      ),
+    );
+  }
+}
+```
+
+Con un `Builder` alrededor del `Scaffold` también pasa. El widget propio tiene una ventaja: el `context` de `_ContenidoLibros` siempre está debajo del provider, y no tienes dos variables llamadas `context` en el mismo método, una válida y otra no.
+
+```flutter ejercicio id="m6l4-selector" titulo="Reconstruir solo cuando cambia el total"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+class EstadoCarrito {
+  const EstadoCarrito({this.precios = const [], this.cupon = ''});
+
+  final List<int> precios;
+  final String cupon;
+
+  int get total => precios.fold(0, (suma, precio) => suma + precio);
+}
+
+class CarritoCubit extends Cubit<EstadoCarrito> {
+  CarritoCubit() : super(const EstadoCarrito());
+
+  void agregar(int precio) =>
+      emit(EstadoCarrito(precios: [...state.precios, precio], cupon: state.cupon));
+
+  void escribirCupon(String cupon) => emit(EstadoCarrito(precios: state.precios, cupon: cupon));
+}
+
+// TotalCarrito se reconstruye con cada letra del cupón aunque el total no cambie.
+// Cámbialo por un BlocSelector que solo reconstruya cuando cambia el total.
+// Deja la llamada a alConstruir() dentro del builder: la prueba cuenta las reconstrucciones.
+class TotalCarrito extends StatelessWidget {
+  const TotalCarrito({super.key, required this.alConstruir});
+
+  final VoidCallback alConstruir;
+
+  @override
+  Widget build(BuildContext context) {
+    return BlocBuilder<CarritoCubit, EstadoCarrito>(
+      builder: (context, estado) {
+        alConstruir();
+        return Text('Total: ${estado.total}');
+      },
+    );
+  }
+}
+```
+
+```dart prueba para="m6l4-selector"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('escribir el cupón no reconstruye el total', (tester) async {
+    final cubit = CarritoCubit();
+    addTearDown(cubit.close);
+    var construcciones = 0;
+    await tester.pumpWidget(BlocProvider.value(
+      value: cubit,
+      child: MaterialApp(home: TotalCarrito(alConstruir: () => construcciones++)),
+    ));
+    expect(construcciones, 1);
+
+    cubit.escribirCupon('L');
+    await tester.pump();
+    cubit.escribirCupon('LI');
+    await tester.pump();
+    expect(construcciones, 1, reason: 'el total no cambió y aun así se reconstruyó');
+  });
+
+  testWidgets('agregar un producto actualiza el total', (tester) async {
+    final cubit = CarritoCubit();
+    addTearDown(cubit.close);
+    var construcciones = 0;
+    await tester.pumpWidget(BlocProvider.value(
+      value: cubit,
+      child: MaterialApp(home: TotalCarrito(alConstruir: () => construcciones++)),
+    ));
+
+    cubit.agregar(1200);
+    await tester.pump();
+    expect(find.text('Total: 1200'), findsOneWidget);
+    expect(construcciones, 2);
+  });
+
+  testWidgets('un producto de precio 0 no cambia el total ni reconstruye', (tester) async {
+    final cubit = CarritoCubit();
+    addTearDown(cubit.close);
+    var construcciones = 0;
+    await tester.pumpWidget(BlocProvider.value(
+      value: cubit,
+      child: MaterialApp(home: TotalCarrito(alConstruir: () => construcciones++)),
+    ));
+
+    cubit.agregar(0);
+    await tester.pump();
+    expect(construcciones, 1);
+  });
+}
+```
+
+```flutter solucion para="m6l4-selector"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+class EstadoCarrito {
+  const EstadoCarrito({this.precios = const [], this.cupon = ''});
+
+  final List<int> precios;
+  final String cupon;
+
+  int get total => precios.fold(0, (suma, precio) => suma + precio);
+}
+
+class CarritoCubit extends Cubit<EstadoCarrito> {
+  CarritoCubit() : super(const EstadoCarrito());
+
+  void agregar(int precio) =>
+      emit(EstadoCarrito(precios: [...state.precios, precio], cupon: state.cupon));
+
+  void escribirCupon(String cupon) => emit(EstadoCarrito(precios: state.precios, cupon: cupon));
+}
+
+class TotalCarrito extends StatelessWidget {
+  const TotalCarrito({super.key, required this.alConstruir});
+
+  final VoidCallback alConstruir;
+
+  @override
+  Widget build(BuildContext context) {
+    return BlocSelector<CarritoCubit, EstadoCarrito, int>(
+      selector: (estado) => estado.total,
+      builder: (context, total) {
+        alConstruir();
+        return Text('Total: $total');
+      },
+    );
+  }
+}
+```
+
+Fíjate en la tercera prueba: agregar un producto de precio 0 cambia la lista (un estado nuevo) pero no el total. `BlocSelector` compara el `int` seleccionado y no reconstruye. Un `buildWhen: (previo, actual) => previo.total != actual.total` también pasaría las tres pruebas; `BlocSelector` es la forma corta de decir lo mismo.
+
+```flutter ejercicio id="m6l4-ruta" titulo="Llevar el Cubit a otra ruta"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+class FavoritosCubit extends Cubit<int> {
+  FavoritosCubit() : super(0);
+
+  void marcar() => emit(state + 1);
+}
+
+class TiendaApp extends StatelessWidget {
+  const TiendaApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      home: BlocProvider(
+        create: (_) => FavoritosCubit(),
+        child: const ListaLibros(),
+      ),
+    );
+  }
+}
+
+// Al tocar "Ver detalle", DetalleLibro no encuentra el FavoritosCubit:
+// la ruta nueva no cuelga de ListaLibros. Préstale el Cubit al abrir la ruta,
+// sin crear otro y sin que la ruta lo cierre al volver.
+class ListaLibros extends StatelessWidget {
+  const ListaLibros({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final favoritos = context.watch<FavoritosCubit>().state;
+    return Scaffold(
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Favoritos: $favoritos'),
+            FilledButton(
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const DetalleLibro()),
+                );
+              },
+              child: const Text('Ver detalle'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class DetalleLibro extends StatelessWidget {
+  const DetalleLibro({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Detalle')),
+      body: Center(
+        child: FilledButton(
+          onPressed: () => context.read<FavoritosCubit>().marcar(),
+          child: const Text('Marcar favorito'),
+        ),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m6l4-ruta"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('marcar en el detalle se ve en la lista al volver', (tester) async {
+    await tester.pumpWidget(const TiendaApp());
+    await tester.tap(find.text('Ver detalle'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Marcar favorito'));
+    await tester.pump();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    expect(find.text('Favoritos: 1'), findsOneWidget);
+  });
+
+  testWidgets('volver del detalle no cierra el Cubit de la lista', (tester) async {
+    await tester.pumpWidget(const TiendaApp());
+    await tester.tap(find.text('Ver detalle'));
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    final cubit = tester.element(find.byType(ListaLibros)).read<FavoritosCubit>();
+    expect(cubit.isClosed, isFalse, reason: 'la ruta cerró un Cubit que no era suyo');
+  });
+}
+```
+
+```flutter solucion para="m6l4-ruta"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+class FavoritosCubit extends Cubit<int> {
+  FavoritosCubit() : super(0);
+
+  void marcar() => emit(state + 1);
+}
+
+class TiendaApp extends StatelessWidget {
+  const TiendaApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      home: BlocProvider(
+        create: (_) => FavoritosCubit(),
+        child: const ListaLibros(),
+      ),
+    );
+  }
+}
+
+class ListaLibros extends StatelessWidget {
+  const ListaLibros({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final favoritos = context.watch<FavoritosCubit>().state;
+    return Scaffold(
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('Favoritos: $favoritos'),
+            FilledButton(
+              onPressed: () {
+                Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => BlocProvider.value(
+                      value: context.read<FavoritosCubit>(),
+                      child: const DetalleLibro(),
+                    ),
+                  ),
+                );
+              },
+              child: const Text('Ver detalle'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class DetalleLibro extends StatelessWidget {
+  const DetalleLibro({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Detalle')),
+      body: Center(
+        child: FilledButton(
+          onPressed: () => context.read<FavoritosCubit>().marcar(),
+          child: const Text('Marcar favorito'),
+        ),
+      ),
+    );
+  }
+}
+```
+
+Si en vez de `.value` escribes `BlocProvider(create: (_) => context.read<FavoritosCubit>(), ...)`, la primera prueba pasa y la segunda no: al volver, el provider de la ruta cierra el Cubit de la lista. Es el error silencioso de la nota de arriba, atrapado por una prueba.
+
+<Nota tipo="dato">
+Con go_router (módulo 5) pasa lo mismo: cada ruta del `GoRouter` es hermana de las demás. Los Cubits de toda la app van por encima de `MaterialApp.router`; los de una pantalla, dentro del `builder` de su `GoRoute`. Lo que en `Navigator.push` resuelves con `.value`, con go_router suele resolverse subiendo el provider a una `ShellRoute` que envuelva las rutas que lo comparten.
+</Nota>
+
+## Qué viene
+
+Ya sabes poner un Cubit en el árbol y dibujar su estado. Falta lo que no es dibujar: mostrar un SnackBar cuando algo falla o navegar cuando un login termina. Eso no va en `builder`, y la próxima lección explica por qué y dónde va: `BlocListener`.
+
+<Quiz preguntas={[
+  {
+    p: "Una pantalla recibe por parámetro un `CatalogoCubit` creado por la pantalla anterior y lo provee a sus hijos. ¿Qué escribes?",
+    opciones: ["`BlocProvider(create: (_) => cubit, child: ...)`", "`BlocProvider.value(value: cubit, child: ...)`", "`BlocProvider(create: (_) => CatalogoCubit(), child: ...)`"],
+    correcta: 1,
+    explicacion: "El Cubit ya tiene dueño. Con `create`, el provider lo cerraría al salir de la pantalla; con un Cubit nuevo, perderías el estado de la anterior."
+  },
+  {
+    p: "En el `onPressed` de un botón escribes `context.watch<ContadorCubit>().incrementar()`. ¿Qué pasa en modo debug?",
+    opciones: ["Funciona igual que `read`", "Un assert de `provider`: no puedes suscribirte desde fuera del `build`", "El botón se reconstruye con cada estado"],
+    correcta: 1,
+    explicacion: "`watch` se suscribe, y suscribirse solo tiene sentido durante `build`. En callbacks se usa `context.read`."
+  },
+  {
+    p: "Un `BlocBuilder` tiene `buildWhen: (previo, actual) => previo.total != actual.total`. El widget padre se reconstruye por otro motivo. ¿Corre el `builder`?",
+    opciones: ["No, `buildWhen` lo impide", "Sí, `buildWhen` solo filtra los cambios de estado del Cubit", "Solo si el total cambió desde el último build"],
+    correcta: 1,
+    explicacion: "`buildWhen` decide si un estado nuevo del Cubit merece reconstruir. Una reconstrucción del padre crea un `BlocBuilder` nuevo y su `build` corre como el de cualquier widget."
+  },
+  {
+    p: "Escribes `return BlocProvider(create: (_) => LibrosCubit(), child: Text('${context.watch<LibrosCubit>().state}'));` y sale \"Could not find the correct Provider\". ¿Por qué?",
+    opciones: ["Porque `create` es perezoso y el Cubit aún no existe", "Porque ese `context` es el del widget padre, que está encima del provider", "Porque falta `lazy: false`"],
+    correcta: 1,
+    explicacion: "La búsqueda sube desde el `context` que usas. El de `build` pertenece al widget que contiene el provider, no a un descendiente. Un `Builder` o un widget hijo te dan un `context` de abajo."
+  },
+  {
+    p: "Un `BlocSelector` selecciona `estado.libros`, una `List<String>` que el Cubit copia en cada `emit`. ¿Qué pasa?",
+    opciones: ["Reconstruye solo cuando cambia el contenido de la lista", "Reconstruye con cada estado nuevo, porque cada lista es otra instancia y `List` compara por identidad", "No compila: el selector debe devolver un tipo primitivo"],
+    correcta: 1,
+    explicacion: "`BlocSelector` compara con `==`, y dos `List` distintas no son iguales aunque tengan los mismos elementos. Selecciona un valor simple (la longitud, un total) o envuelve la lista en una clase con `equatable`."
+  }
+]} />

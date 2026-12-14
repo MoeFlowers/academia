@@ -1,0 +1,769 @@
+---
+titulo: Almacenamiento local
+resumen: Qué guardar en el dispositivo y dónde (shared_preferences, almacenamiento seguro o una base de datos), cómo guardar objetos como JSON y cómo esconder todo eso detrás de un repositorio que se puede probar.
+minutos: 35
+tarjetas:
+  - id: m8-donde-guardar
+    frente: "¿Dónde guardas un ajuste de tema, un token de sesión y un catálogo de 5000 productos que filtras por categoría?"
+    reverso: "El tema en `shared_preferences`; el token en almacenamiento seguro (`flutter_secure_storage`, que usa el llavero del sistema); el catálogo en una base de datos (sqflite, drift)."
+  - id: m8-prefs-api-nueva
+    frente: "¿Qué diferencia hay entre `SharedPreferencesAsync` y `SharedPreferencesWithCache`?"
+    reverso: "`SharedPreferencesAsync` no guarda caché: cada lectura va al almacenamiento y es `Future`. `SharedPreferencesWithCache` carga las claves de su `allowList` al crearse y luego lee de forma síncrona. El `SharedPreferences` clásico es la API heredada."
+  - id: m8-jsonencode-set
+    frente: "¿Por qué falla `jsonEncode({'a', 'b'})` y cómo se arregla?"
+    reverso: "JSON no tiene conjuntos: falla con `Converting object to an encodable object failed`. Conviértelo antes con `.toList()` y al leer vuelve a hacer `.toSet()`."
+  - id: m8-leer-defensivo
+    frente: "¿Qué debe hacer tu código al leer del almacenamiento local un valor corrupto o de una versión anterior?"
+    reverso: "Volver a un valor por defecto, no lanzar. Usa `asNameMap()[nombre] ?? porDefecto` en vez de `byName`, y atrapa `FormatException` al decodificar JSON."
+  - id: m8-ensure-initialized
+    frente: "¿Qué necesitas en `main` antes de `await SharedPreferences.getInstance()`?"
+    reverso: "`WidgetsFlutterBinding.ensureInitialized();`. El plugin habla con la plataforma por un canal, y ese canal no existe hasta que se crea el binding (lo normal es que lo cree `runApp`)."
+  - id: m8-mock-prefs
+    frente: "¿Cómo pruebas código que usa `SharedPreferences` sin un dispositivo?"
+    reverso: "`SharedPreferences.setMockInitialValues({...})` antes de `getInstance()`. Reemplaza el almacén por uno en memoria con esos valores; llámalo en `setUp` para empezar cada prueba limpio."
+---
+
+Hasta ahora el estado de tus apps vivía en memoria: un Cubit nace con la app y muere con ella. Si el usuario elige el tema oscuro y cierra la app, al abrirla vuelve el claro. En esta lección aprendes qué conviene guardar en el dispositivo, en qué tipo de almacenamiento va cada cosa, cómo guardar objetos como JSON (lo que viste en la lección anterior con `toJson` y `fromJson`) y cómo esconderlo detrás de un repositorio, igual que hiciste con la red en el módulo 7. La lección siguiente usa todo esto para la caché y el modo sin conexión.
+
+## Qué guardar y dónde
+
+Antes de elegir paquete, clasifica el dato. La pregunta no es "cómo lo guardo", sino "qué es":
+
+| Dato | Ejemplo | Dónde |
+|---|---|---|
+| Ajuste pequeño | tema, idioma, "ya vio la bienvenida" | `shared_preferences` |
+| Secreto | token de sesión, clave de API del usuario | almacenamiento seguro (`flutter_secure_storage`) |
+| Datos estructurados que crecen o se consultan | catálogo, historial, mensajes | base de datos (sqflite, drift) |
+| Archivo grande | una imagen, un PDF descargado | un archivo en disco (`path_provider` te da la carpeta) |
+| Copia de lo que vino de la red | la última lista de lecciones | según el tamaño: una cadena JSON en `shared_preferences` o una tabla |
+
+El error más común es usar `shared_preferences` para todo porque es lo primero que se aprende. Funciona en la demo y se degrada después: guarda los datos en texto plano (un XML en Android, un plist en iOS y macOS, un archivo JSON en Windows y Linux, `localStorage` en web) y las APIs con caché cargan todas las claves en memoria al arrancar. Para una docena de ajustes es perfecto; para tokens o miles de registros no.
+
+## shared_preferences
+
+Guarda pares clave y valor de cinco tipos: `bool`, `int`, `double`, `String` y `List<String>`. En la versión 2.5.5 tiene tres APIs:
+
+| API | Lecturas | Cuándo |
+|---|---|---|
+| `SharedPreferences` | síncronas, desde una caché que se llena en `getInstance()` | código existente; el README la llama heredada y anuncia que se deprecará |
+| `SharedPreferencesAsync` | todas `Future`, sin caché | cuando otro proceso o código nativo también escribe esas claves |
+| `SharedPreferencesWithCache` | síncronas, solo de las claves de su `allowList` | código nuevo que lee ajustes al construir widgets |
+
+```dart
+import 'package:shared_preferences/shared_preferences.dart';
+
+Future<void> ejemplos() async {
+  // Heredada: un singleton con caché.
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.setString('tema', 'dark');
+  final tema = prefs.getString('tema'); // síncrono, String?
+
+  // Async: sin caché, todo es Future.
+  final async = SharedPreferencesAsync();
+  await async.setBool('bienvenida_vista', true);
+  final vista = await async.getBool('bienvenida_vista'); // bool?
+
+  // Con caché y lista de claves permitidas.
+  final conCache = await SharedPreferencesWithCache.create(
+    cacheOptions: const SharedPreferencesWithCacheOptions(allowList: {'tema', 'idioma'}),
+  );
+  final idioma = conCache.getString('idioma'); // síncrono
+  // conCache.getString('otra') lanza ArgumentError: no está en la allowList.
+}
+```
+
+La heredada y las nuevas no comparten datos: si una app ya guardó con `SharedPreferences` y pasas a las nuevas, el paquete trae `migrateLegacySharedPreferencesToSharedPreferencesAsyncIfNecessary` para copiar lo guardado una sola vez.
+
+En los ejercicios usas la heredada por una razón práctica: `SharedPreferences.setMockInitialValues({...})` la prueba sin dispositivo con una línea. Las nuevas también se prueban, reemplazando la plataforma por una en memoria (`SharedPreferencesAsyncPlatform.instance = InMemorySharedPreferencesAsync.empty();`, del paquete `shared_preferences_platform_interface`), pero ese paquete no está entre los del campus. Lo que aprendes aquí (claves, JSON, fuente local detrás de un repositorio) es igual con cualquiera de las tres.
+
+### Obtenerlo en main
+
+Las tres hablan con la plataforma por un canal, y ese canal lo crea el binding de Flutter. Si llamas a `getInstance()` en `main` antes de `runApp`, necesitas crearlo tú:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final prefs = await SharedPreferences.getInstance();
+  // Con get_it (módulo 7): getIt.registerSingleton<SharedPreferences>(prefs);
+  runApp(App(prefs: prefs));
+}
+```
+
+Obtenerlo antes de `runApp` tiene una ventaja: el primer fotograma ya puede usar el tema guardado. Si lo cargas después, la app se pinta un instante con el tema por defecto y luego cambia.
+
+### Leer sin confiar en lo guardado
+
+Lo que hay en disco lo escribió otra versión de tu app, quizá con otro formato, o el usuario lo tocó en un dispositivo con root. Leer es la frontera entre el mundo exterior y tu código, como una respuesta de red: valida y vuelve a un valor por defecto en vez de lanzar.
+
+Con enums, `ThemeMode.values.byName('sepia')` lanza:
+
+```
+Invalid argument (name): No enum value with that name: "sepia"
+```
+
+Si eso ocurre en `main`, la app no arranca nunca más hasta que el usuario borre los datos. `asNameMap()` devuelve un `Map<String, ThemeMode>` y su `[]` da `null` para un nombre desconocido, así que el valor por defecto sale con `??`.
+
+```flutter ejercicio id="m8l4-tema" titulo="Guardar el tema elegido"
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+// PreferenciasTema guarda el modo de tema en shared_preferences.
+// 1. guardar(modo) escribe modo.name en la clave 'tema'.
+// 2. leer() devuelve el ThemeMode guardado, o ThemeMode.system si no hay
+//    nada guardado o el valor no es un nombre válido.
+class PreferenciasTema {
+  PreferenciasTema(this._prefs);
+
+  final SharedPreferences _prefs;
+  static const clave = 'tema';
+
+  Future<void> guardar(ThemeMode modo) async {}
+
+  ThemeMode leer() => ThemeMode.system;
+}
+```
+
+```dart prueba para="m8l4-tema"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('sin nada guardado devuelve el tema del sistema', () async {
+    final prefs = await SharedPreferences.getInstance();
+    expect(PreferenciasTema(prefs).leer(), ThemeMode.system);
+  });
+
+  test('guarda el nombre del modo en la clave tema', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final preferencias = PreferenciasTema(prefs);
+
+    await preferencias.guardar(ThemeMode.dark);
+
+    expect(prefs.getString('tema'), 'dark');
+    expect(preferencias.leer(), ThemeMode.dark);
+  });
+
+  test('lee lo que quedó guardado en una sesión anterior', () async {
+    SharedPreferences.setMockInitialValues({'tema': 'light'});
+    final prefs = await SharedPreferences.getInstance();
+
+    expect(PreferenciasTema(prefs).leer(), ThemeMode.light);
+  });
+
+  test('un valor desconocido no rompe la app: vuelve al del sistema', () async {
+    SharedPreferences.setMockInitialValues({'tema': 'sepia'});
+    final prefs = await SharedPreferences.getInstance();
+
+    expect(PreferenciasTema(prefs).leer(), ThemeMode.system);
+  });
+}
+```
+
+```flutter solucion para="m8l4-tema"
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class PreferenciasTema {
+  PreferenciasTema(this._prefs);
+
+  final SharedPreferences _prefs;
+  static const clave = 'tema';
+
+  Future<void> guardar(ThemeMode modo) async {
+    await _prefs.setString(clave, modo.name);
+  }
+
+  ThemeMode leer() => ThemeMode.values.asNameMap()[_prefs.getString(clave)] ?? ThemeMode.system;
+}
+```
+
+<Nota tipo="cuidado">
+`setMockInitialValues` reemplaza el almacén y reinicia el singleton, así que la siguiente llamada a `getInstance()` ve los valores nuevos. Llámalo en `setUp`: si no, lo que guardó una prueba lo lee la siguiente y el resultado depende del orden en que corren.
+</Nota>
+
+## Guardar objetos: JSON
+
+`shared_preferences` no sabe guardar un `Libro` ni un `Set<String>`. La salida es la misma que con la red: convertir a JSON con `jsonEncode` y guardar la cadena; al leer, `jsonDecode` y `fromJson`.
+
+Dos trampas reales. La primera: JSON tiene listas y mapas, pero no conjuntos.
+
+```dart
+jsonEncode({'m8l1', 'm8l2'}); // lanza en ejecución
+```
+
+```
+Converting object to an encodable object failed: _Set len:2
+```
+
+Convierte con `.toList()` antes de codificar y vuelve a `.toSet()` al leer.
+
+La segunda: lo guardado puede no ser lo que esperas. `jsonDecode('{no es json')` lanza `FormatException`, y un `as List` sobre un mapa lanza un `TypeError`. Con un `if-case` de Dart 3 (módulo 2) compruebas la forma sin casts:
+
+```dart
+Set<String> leerIds(String? texto) {
+  if (texto == null) return {};
+  try {
+    if (jsonDecode(texto) case List<dynamic> lista) {
+      return {for (final id in lista) if (id is String) id};
+    }
+  } on FormatException {
+    // Valor corrupto: igual que si no hubiera nada.
+  }
+  return {};
+}
+```
+
+`shared_preferences` también tiene `setStringList`, que para una lista de ids basta. JSON vale la pena en cuanto el valor tiene estructura (objetos, mapas, listas anidadas), y es el mismo formato que viaja por la red, así que reutilizas `toJson` y `fromJson`.
+
+```flutter ejercicio id="m8l4-completadas" titulo="Lecciones completadas como JSON"
+import 'dart:convert';
+
+import 'package:shared_preferences/shared_preferences.dart';
+
+// ProgresoLocal guarda los ids de las lecciones completadas como una
+// lista JSON en la clave 'completadas', por ejemplo '["m8l1","m8l2"]'.
+// 1. leer() devuelve el conjunto guardado; si no hay nada o el valor está
+//    corrupto, un conjunto vacío.
+// 2. marcar(id) y desmarcar(id) actualizan el conjunto y lo guardan.
+class ProgresoLocal {
+  ProgresoLocal(this._prefs);
+
+  final SharedPreferences _prefs;
+  static const clave = 'completadas';
+
+  Set<String> leer() {
+    final texto = _prefs.getString(clave);
+    if (texto == null) return {};
+    return (jsonDecode(texto) as List<dynamic>).cast<String>().toSet();
+  }
+
+  Future<void> marcar(String id) async {}
+
+  Future<void> desmarcar(String id) async {}
+}
+```
+
+```dart prueba para="m8l4-completadas"
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('sin nada guardado no hay lecciones completadas', () async {
+    final prefs = await SharedPreferences.getInstance();
+    expect(ProgresoLocal(prefs).leer(), isEmpty);
+  });
+
+  test('marcar guarda una lista JSON en la clave completadas', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final progreso = ProgresoLocal(prefs);
+
+    await progreso.marcar('m8l1');
+    await progreso.marcar('m8l2');
+
+    final guardado = jsonDecode(prefs.getString('completadas')!);
+    expect(guardado, isA<List<dynamic>>());
+    expect(guardado, unorderedEquals(['m8l1', 'm8l2']));
+  });
+
+  test('marcar dos veces la misma lección no la repite', () async {
+    final prefs = await SharedPreferences.getInstance();
+    final progreso = ProgresoLocal(prefs);
+
+    await progreso.marcar('m8l1');
+    await progreso.marcar('m8l1');
+
+    expect(jsonDecode(prefs.getString('completadas')!), ['m8l1']);
+  });
+
+  test('lee lo guardado en una sesión anterior y desmarca', () async {
+    SharedPreferences.setMockInitialValues({'completadas': '["m8l1","m8l2"]'});
+    final prefs = await SharedPreferences.getInstance();
+    final progreso = ProgresoLocal(prefs);
+    expect(progreso.leer(), {'m8l1', 'm8l2'});
+
+    await progreso.desmarcar('m8l1');
+
+    expect(ProgresoLocal(prefs).leer(), {'m8l2'});
+  });
+
+  test('un valor corrupto se trata como vacío', () async {
+    SharedPreferences.setMockInitialValues({'completadas': '{no es json'});
+    final prefs = await SharedPreferences.getInstance();
+
+    expect(ProgresoLocal(prefs).leer(), isEmpty);
+  });
+}
+```
+
+```flutter solucion para="m8l4-completadas"
+import 'dart:convert';
+
+import 'package:shared_preferences/shared_preferences.dart';
+
+class ProgresoLocal {
+  ProgresoLocal(this._prefs);
+
+  final SharedPreferences _prefs;
+  static const clave = 'completadas';
+
+  Set<String> leer() {
+    final texto = _prefs.getString(clave);
+    if (texto == null) return {};
+    try {
+      if (jsonDecode(texto) case List<dynamic> lista) {
+        return {for (final id in lista) if (id is String) id};
+      }
+    } on FormatException {
+      // Valor corrupto: igual que si no hubiera nada.
+    }
+    return {};
+  }
+
+  Future<void> marcar(String id) => _guardar(leer()..add(id));
+
+  Future<void> desmarcar(String id) => _guardar(leer()..remove(id));
+
+  Future<void> _guardar(Set<String> ids) async {
+    await _prefs.setString(clave, jsonEncode(ids.toList()));
+  }
+}
+```
+
+### Cuando el formato cambia
+
+Hoy guardas una lista de ids; en seis meses quizá quieras guardar también la fecha en que se completó cada una. La app nueva leerá datos con el formato viejo. Dos costumbres lo hacen manejable: guarda una clave de versión (`progreso_version: 2`) o envuelve el valor (`{"version": 2, "ids": [...]}`), y escribe la lectura de modo que entienda el formato anterior y lo convierta. Es la misma idea que las migraciones de una base de datos, a escala pequeña.
+
+## Una fuente local detrás de un repositorio
+
+En el módulo 7 separaste presentación, dominio y datos: el Cubit habla con un repositorio, y el repositorio habla con fuentes de datos. El almacenamiento local es una fuente más, igual que la remota con dio:
+
+```
+TemaCubit / FavoritosCubit      presentación: no sabe que existe shared_preferences
+        |
+RepositorioFavoritos             dominio de la app: alternar, listar
+        |
+FuenteFavoritos (interfaz)       datos: leer y guardar una lista
+   |- FuenteFavoritosPreferencias   shared_preferences + JSON
+   |- FuenteEnMemoria               para pruebas
+```
+
+Ganas lo mismo que con la red: el repositorio se prueba con una fuente falsa sin tocar el disco, y si mañana cambias `shared_preferences` por drift, cambias una clase. La fuente local hace solo traducción (objetos a JSON y de vuelta); las reglas ("no repetir un favorito", "alternar") van en el repositorio.
+
+```flutter ejercicio id="m8l4-favoritos" titulo="Una fuente local para los favoritos"
+import 'dart:convert';
+
+import 'package:shared_preferences/shared_preferences.dart';
+
+class Libro {
+  const Libro({required this.id, required this.titulo});
+
+  final String id;
+  final String titulo;
+
+  factory Libro.fromJson(Map<String, dynamic> json) =>
+      Libro(id: json['id'] as String, titulo: json['titulo'] as String);
+
+  Map<String, dynamic> toJson() => {'id': id, 'titulo': titulo};
+}
+
+abstract interface class FuenteFavoritos {
+  Future<List<Libro>> leer();
+  Future<void> guardar(List<Libro> libros);
+}
+
+// 1. Implementa la fuente: guarda la lista como JSON (una lista de mapas)
+//    en la clave 'favoritos' y léela de vuelta. Sin nada guardado, lista vacía.
+class FuenteFavoritosPreferencias implements FuenteFavoritos {
+  FuenteFavoritosPreferencias(this._prefs);
+
+  final SharedPreferences _prefs;
+  static const clave = 'favoritos';
+
+  @override
+  Future<List<Libro>> leer() async => [];
+
+  @override
+  Future<void> guardar(List<Libro> libros) async {}
+}
+
+// 2. alternar(libro) lo agrega si no está (compara por id) y lo quita si ya está.
+class RepositorioFavoritos {
+  RepositorioFavoritos(this._fuente);
+
+  final FuenteFavoritos _fuente;
+
+  Future<List<Libro>> favoritos() => _fuente.leer();
+
+  Future<void> alternar(Libro libro) async {}
+}
+```
+
+```dart prueba para="m8l4-favoritos"
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+class FuenteEnMemoria implements FuenteFavoritos {
+  List<Libro> guardados = [];
+
+  @override
+  Future<List<Libro>> leer() async => guardados;
+
+  @override
+  Future<void> guardar(List<Libro> libros) async => guardados = libros;
+}
+
+const dune = Libro(id: 'l1', titulo: 'Dune');
+const solaris = Libro(id: 'l2', titulo: 'Solaris');
+
+void main() {
+  setUp(() => SharedPreferences.setMockInitialValues({}));
+
+  test('la fuente guarda una lista JSON de mapas en la clave favoritos', () async {
+    final prefs = await SharedPreferences.getInstance();
+
+    await FuenteFavoritosPreferencias(prefs).guardar([dune, solaris]);
+
+    expect(jsonDecode(prefs.getString('favoritos')!), [
+      {'id': 'l1', 'titulo': 'Dune'},
+      {'id': 'l2', 'titulo': 'Solaris'},
+    ]);
+  });
+
+  test('la fuente lee lo guardado en una sesión anterior', () async {
+    SharedPreferences.setMockInitialValues({'favoritos': '[{"id":"l2","titulo":"Solaris"}]'});
+    final prefs = await SharedPreferences.getInstance();
+
+    final libros = await FuenteFavoritosPreferencias(prefs).leer();
+
+    expect(libros.single.titulo, 'Solaris');
+  });
+
+  test('el repositorio agrega y quita al alternar, sin tocar el disco', () async {
+    final fuente = FuenteEnMemoria();
+    final repositorio = RepositorioFavoritos(fuente);
+
+    await repositorio.alternar(dune);
+    await repositorio.alternar(solaris);
+    expect((await repositorio.favoritos()).map((l) => l.id), ['l1', 'l2']);
+
+    await repositorio.alternar(const Libro(id: 'l1', titulo: 'Dune'));
+    expect((await repositorio.favoritos()).map((l) => l.id), ['l2']);
+  });
+}
+```
+
+```flutter solucion para="m8l4-favoritos"
+import 'dart:convert';
+
+import 'package:shared_preferences/shared_preferences.dart';
+
+class Libro {
+  const Libro({required this.id, required this.titulo});
+
+  final String id;
+  final String titulo;
+
+  factory Libro.fromJson(Map<String, dynamic> json) =>
+      Libro(id: json['id'] as String, titulo: json['titulo'] as String);
+
+  Map<String, dynamic> toJson() => {'id': id, 'titulo': titulo};
+}
+
+abstract interface class FuenteFavoritos {
+  Future<List<Libro>> leer();
+  Future<void> guardar(List<Libro> libros);
+}
+
+class FuenteFavoritosPreferencias implements FuenteFavoritos {
+  FuenteFavoritosPreferencias(this._prefs);
+
+  final SharedPreferences _prefs;
+  static const clave = 'favoritos';
+
+  @override
+  Future<List<Libro>> leer() async {
+    final texto = _prefs.getString(clave);
+    if (texto == null) return [];
+    final lista = jsonDecode(texto) as List<dynamic>;
+    return [for (final item in lista) Libro.fromJson(item as Map<String, dynamic>)];
+  }
+
+  @override
+  Future<void> guardar(List<Libro> libros) async {
+    await _prefs.setString(clave, jsonEncode([for (final libro in libros) libro.toJson()]));
+  }
+}
+
+class RepositorioFavoritos {
+  RepositorioFavoritos(this._fuente);
+
+  final FuenteFavoritos _fuente;
+
+  Future<List<Libro>> favoritos() => _fuente.leer();
+
+  Future<void> alternar(Libro libro) async {
+    final actuales = await _fuente.leer();
+    final yaEsta = actuales.any((l) => l.id == libro.id);
+    await _fuente.guardar(
+      yaEsta ? actuales.where((l) => l.id != libro.id).toList() : [...actuales, libro],
+    );
+  }
+}
+```
+
+Fíjate en la prueba del repositorio: usa `FuenteEnMemoria` y no llama a `setMockInitialValues`. Esa es la prueba de que el repositorio no depende de `shared_preferences`. Y como `jsonEncode` llama a `toJson()` por su cuenta cuando encuentra un objeto que no sabe codificar, `jsonEncode(libros)` también funcionaría; la lista explícita deja claro qué se guarda.
+
+## Secretos: almacenamiento seguro
+
+Un token de sesión en `shared_preferences` queda en un archivo de texto que cualquiera con acceso al sistema de archivos (un dispositivo con root, una copia de seguridad sin cifrar, otro programa en un Windows compartido) puede leer. Para secretos se usa el almacén de credenciales del sistema: el Keychain en iOS y macOS, valores cifrados con una clave del Android Keystore en Android, DPAPI en Windows y libsecret en Linux. El paquete habitual es `flutter_secure_storage`, que no está instalado en el campus; este ejemplo no se ejecuta aquí:
+
+```dart
+// No ejecutable en el campus: flutter_secure_storage no está instalado.
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+
+class AlmacenSesion {
+  const AlmacenSesion(this._seguro);
+
+  final FlutterSecureStorage _seguro;
+
+  Future<void> guardarToken(String token) => _seguro.write(key: 'token', value: token);
+  Future<String?> leerToken() => _seguro.read(key: 'token');
+  Future<void> cerrarSesion() => _seguro.delete(key: 'token');
+}
+```
+
+La API es asíncrona y solo guarda cadenas. Tres detalles que muerden en proyectos reales: en web no hay llavero, así que la protección es mucho menor (cualquier script de tu página puede leer lo que guardas); en iOS el Keychain puede sobrevivir a la desinstalación, de modo que una app recién instalada puede encontrar el token viejo (borra los secretos la primera vez que arranca); y al cerrar sesión hay que borrar el token, no solo navegar al login. Con la arquitectura de esta lección, `AlmacenSesion` es otra fuente local: el interceptor de dio que añade el token (lección 2) la recibe por constructor y en las pruebas le pasas una falsa.
+
+## Bases de datos
+
+Cuando los datos crecen, se relacionan o necesitas consultarlos ("lecciones del módulo 8 sin completar, ordenadas por número"), lo correcto es una base de datos. Ninguna está instalada en el campus; esto es un mapa para elegir:
+
+| Paquete | Qué es | A favor | A tener en cuenta |
+|---|---|---|---|
+| sqflite | SQLite con SQL escrito a mano | maduro, simple, sabes exactamente qué consulta corre | Android, iOS y macOS; en escritorio y web necesitas variantes (`sqflite_common_ffi`); sin tipos: mapeas filas a objetos tú |
+| drift | SQLite tipado, con generación de código | consultas comprobadas al compilar, migraciones, consultas que devuelven un `Stream` que se actualiza solo | requiere `build_runner`; más conceptos que aprender |
+| isar | base NoSQL de objetos | rápida, consultas en Dart | el proyecto original quedó sin mantenimiento; hoy se usa una bifurcación de la comunidad |
+| hive | cajas de clave y valor en Dart puro | muy simple, sin código nativo | mismo caso que isar (existe `hive_ce`); no es relacional |
+
+Una regla para decidir: si el dato tiene relaciones o lo filtras y ordenas, drift (o sqflite si prefieres SQL a mano); si solo necesitas guardar y recuperar objetos por clave, hive o incluso JSON en un archivo. Antes de elegir un paquete de estos, revisa en pub.dev la fecha de la última versión y si soporta todas tus plataformas.
+
+La buena noticia es que la decisión no contamina tu app: la base de datos queda dentro de una fuente local, detrás de la misma interfaz que ya sabes probar con una implementación en memoria.
+
+## Un Cubit que arranca con lo guardado
+
+Juntemos las piezas con el módulo 6. El Cubit del tema recibe `PreferenciasTema` por constructor, nace con el valor guardado (lectura síncrona, porque `SharedPreferences` ya se cargó en `main`) y guarda cada cambio. La interfaz solo ve un `ThemeMode`.
+
+```flutter ejercicio id="m8l4-tema-cubit" titulo="Un Cubit de tema persistente"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class PreferenciasTema {
+  PreferenciasTema(this._prefs);
+
+  final SharedPreferences _prefs;
+  static const clave = 'tema';
+
+  Future<void> guardar(ThemeMode modo) async {
+    await _prefs.setString(clave, modo.name);
+  }
+
+  ThemeMode leer() => ThemeMode.values.asNameMap()[_prefs.getString(clave)] ?? ThemeMode.system;
+}
+
+// 1. El Cubit debe nacer con el tema guardado, no siempre con system.
+// 2. cambiar(modo) debe emitir el modo y guardarlo.
+class TemaCubit extends Cubit<ThemeMode> {
+  TemaCubit(this._preferencias) : super(ThemeMode.system);
+
+  final PreferenciasTema _preferencias;
+
+  Future<void> cambiar(ThemeMode modo) async {
+    emit(modo);
+  }
+}
+
+class AppTema extends StatelessWidget {
+  const AppTema({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return BlocBuilder<TemaCubit, ThemeMode>(
+      builder: (context, modo) => MaterialApp(
+        themeMode: modo,
+        darkTheme: ThemeData.dark(),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => Column(
+              children: [
+                TextButton(
+                  onPressed: () => context.read<TemaCubit>().cambiar(ThemeMode.light),
+                  child: const Text('Claro'),
+                ),
+                TextButton(
+                  onPressed: () => context.read<TemaCubit>().cambiar(ThemeMode.dark),
+                  child: const Text('Oscuro'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m8l4-tema-cubit"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+ThemeMode modoDeLaApp(WidgetTester tester) =>
+    tester.widget<MaterialApp>(find.byType(MaterialApp)).themeMode!;
+
+void main() {
+  testWidgets('la app arranca con el tema guardado', (tester) async {
+    SharedPreferences.setMockInitialValues({'tema': 'dark'});
+    final prefs = await SharedPreferences.getInstance();
+
+    await tester.pumpWidget(BlocProvider(
+      create: (_) => TemaCubit(PreferenciasTema(prefs)),
+      child: const AppTema(),
+    ));
+
+    expect(modoDeLaApp(tester), ThemeMode.dark);
+  });
+
+  testWidgets('cambiar el tema lo aplica y lo guarda para la próxima vez', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+
+    await tester.pumpWidget(BlocProvider(
+      create: (_) => TemaCubit(PreferenciasTema(prefs)),
+      child: const AppTema(),
+    ));
+    await tester.tap(find.text('Oscuro'));
+    await tester.pump();
+
+    expect(modoDeLaApp(tester), ThemeMode.dark);
+    expect(prefs.getString('tema'), 'dark');
+  });
+}
+```
+
+```flutter solucion para="m8l4-tema-cubit"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class PreferenciasTema {
+  PreferenciasTema(this._prefs);
+
+  final SharedPreferences _prefs;
+  static const clave = 'tema';
+
+  Future<void> guardar(ThemeMode modo) async {
+    await _prefs.setString(clave, modo.name);
+  }
+
+  ThemeMode leer() => ThemeMode.values.asNameMap()[_prefs.getString(clave)] ?? ThemeMode.system;
+}
+
+class TemaCubit extends Cubit<ThemeMode> {
+  TemaCubit(this._preferencias) : super(_preferencias.leer());
+
+  final PreferenciasTema _preferencias;
+
+  Future<void> cambiar(ThemeMode modo) async {
+    emit(modo);
+    await _preferencias.guardar(modo);
+  }
+}
+
+class AppTema extends StatelessWidget {
+  const AppTema({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return BlocBuilder<TemaCubit, ThemeMode>(
+      builder: (context, modo) => MaterialApp(
+        themeMode: modo,
+        darkTheme: ThemeData.dark(),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => Column(
+              children: [
+                TextButton(
+                  onPressed: () => context.read<TemaCubit>().cambiar(ThemeMode.light),
+                  child: const Text('Claro'),
+                ),
+                TextButton(
+                  onPressed: () => context.read<TemaCubit>().cambiar(ThemeMode.dark),
+                  child: const Text('Oscuro'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+```
+
+`emit` va antes de guardar: la interfaz cambia en el acto y la escritura en disco ocurre después. Si guardar fallara, el tema seguiría aplicado durante esta sesión y solo se perdería al reiniciar, que es el fallo menos molesto para el usuario.
+
+<Nota tipo="dato">
+Existe `hydrated_bloc`, que guarda y restaura el estado de un Bloc o Cubit de forma automática con `toJson` y `fromJson` en el propio Cubit. No está instalado en el campus. Es cómodo para estados pequeños como este; para datos de dominio, la fuente local detrás de un repositorio te da más control sobre el formato y las migraciones.
+</Nota>
+
+<Quiz preguntas={[
+  {
+    p: "Tu app guarda el token de sesión con `prefs.setString('token', token)`. ¿Qué problema tiene?",
+    opciones: ["Ninguno, `shared_preferences` cifra los valores", "El token queda en texto plano en un archivo del dispositivo; va en almacenamiento seguro", "`setString` no admite cadenas tan largas"],
+    correcta: 1,
+    explicacion: "`shared_preferences` escribe un XML, un plist o un JSON sin cifrar. Los secretos van al llavero del sistema con `flutter_secure_storage`."
+  },
+  {
+    p: "Guardas un `Set<String>` con `prefs.setString('ids', jsonEncode(ids))`. ¿Qué pasa?",
+    opciones: ["Se guarda como lista JSON", "Falla en ejecución porque JSON no tiene conjuntos", "No compila"],
+    correcta: 1,
+    explicacion: "Compila porque `jsonEncode` recibe `Object?`, pero en ejecución lanza `Converting object to an encodable object failed`. Usa `ids.toList()`."
+  },
+  {
+    p: "Una versión vieja de tu app guardó `'tema': 'sepia'`. La nueva lee con `ThemeMode.values.byName(prefs.getString('tema')!)` en `main`. ¿Qué ocurre?",
+    opciones: ["Devuelve `ThemeMode.system`", "Lanza `ArgumentError` y la app no arranca hasta borrar sus datos", "Devuelve `null`"],
+    correcta: 1,
+    explicacion: "`byName` lanza con un nombre desconocido. `asNameMap()[nombre] ?? ThemeMode.system` devuelve un valor por defecto."
+  },
+  {
+    p: "Quieres probar `RepositorioFavoritos` sin que dependa de `shared_preferences`. ¿Qué haces?",
+    opciones: ["Llamar a `setMockInitialValues` en cada prueba del repositorio", "Que el repositorio reciba una `FuenteFavoritos` y pasarle una implementación en memoria", "Crear el `SharedPreferences` dentro del repositorio"],
+    correcta: 1,
+    explicacion: "Con la fuente detrás de una interfaz, el repositorio se prueba con una falsa. `setMockInitialValues` sirve para probar la fuente real."
+  },
+  {
+    p: "Para un catálogo de miles de productos que filtras por categoría y ordenas por precio, ¿qué eliges?",
+    opciones: ["Una lista JSON en `shared_preferences`", "Una base de datos como drift o sqflite", "`flutter_secure_storage`"],
+    correcta: 1,
+    explicacion: "Una base de datos filtra y ordena sin cargar todo en memoria. En `shared_preferences` tendrías que decodificar el catálogo entero en cada consulta."
+  }
+]} />

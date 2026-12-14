@@ -1,0 +1,520 @@
+---
+titulo: Flutter en la web y en el escritorio
+resumen: Construir para la web con CanvasKit o Wasm, publicar en una subcarpeta con --base-href, elegir la estrategia de URL y entender por qué Flutter web no sirve para sitios de contenido; construir para Windows, empaquetar con MSIX, ventana, menús y atajos, y cuándo tiene sentido cada destino.
+minutos: 35
+tarjetas:
+  - id: m11-base-href
+    frente: "Publicas tu build web en `https://ejemplo.com/academia/` y sale en blanco con errores 404 en la consola. ¿Qué falta?"
+    reverso: "Construir con `flutter build web --base-href /academia/`. Sin eso, el `<base href>` es `/` y el navegador busca `main.dart.js` y los assets en la raíz del dominio."
+  - id: m11-wasm-fallback
+    frente: "¿Qué genera `flutter build web --wasm` y qué pasa en un navegador sin soporte de WasmGC?"
+    reverso: "Una versión compilada a WebAssembly (renderizador Skwasm) y también la de JavaScript (CanvasKit). El arranque detecta el soporte y, si no hay WasmGC, carga la de JavaScript."
+  - id: m11-hash-vs-path
+    frente: "¿Qué cambia `usePathUrlStrategy()` y qué exige del servidor?"
+    reverso: "Las URL pasan de `/#/modulos/3` a `/modulos/3`. El servidor debe responder `index.html` para cualquier ruta que no sea un archivo; si no, recargar una ruta interna da 404."
+  - id: m11-kisweb-primero
+    frente: "¿Por qué preguntas `kIsWeb` antes que `defaultTargetPlatform`?"
+    reverso: "Porque en la web `defaultTargetPlatform` refleja el sistema del navegador: la web abierta en un Android dice `TargetPlatform.android`. Solo `kIsWeb` dice que estás en un navegador."
+  - id: m11-salida-windows
+    frente: "¿Qué distribuyes después de `flutter build windows`?"
+    reverso: "La carpeta completa `build\\windows\\x64\\runner\\Release` (el `.exe`, las DLL y la carpeta `data`), en un zip, un instalador o un paquete MSIX. El `.exe` solo no arranca."
+---
+
+Hasta ahora usaste Windows y Chrome como dispositivos de desarrollo porque arrancan rápido. Esta lección los trata como destinos de verdad: qué genera `flutter build web` y cómo publicarlo en una subcarpeta, qué renderizador usa, cómo se ven las URL, por qué Flutter web es mala idea para un blog, y cómo se empaqueta y se siente nativa una app de escritorio. Al final tendrás criterio para la pregunta que te harán en un proyecto real: "¿y no podemos sacar también la versión web?".
+
+En el laboratorio de este módulo construyes `ruta_flutter` para la web en una subcarpeta y para Windows, así que todo lo de aquí lo vas a usar.
+
+## flutter build web
+
+```bash
+flutter build web --release
+# genera build/web: index.html, flutter_bootstrap.js, main.dart.js, assets/...
+```
+
+`build/web` es un sitio estático: se sirve con cualquier servidor de archivos (GitHub Pages, Netlify, un bucket, nginx). No hay servidor de Flutter. Para probarlo en tu máquina no abras el `index.html` con doble clic (el navegador bloquea la carga de archivos desde `file://`); sírvelo con cualquier servidor estático que ya tengas, o usa `flutter run -d chrome --release` para ver la build de release.
+
+### Los renderizadores
+
+Flutter web no traduce tus widgets a etiquetas HTML. Dibuja la interfaz entera, píxel a píxel, con su propio motor gráfico compilado para el navegador, igual que en el móvil. Hay dos variantes del motor:
+
+| Build | Compilador | Renderizador |
+|---|---|---|
+| `flutter build web` | `dart2js` (JavaScript) | CanvasKit |
+| `flutter build web --wasm` | `dart2wasm` (WebAssembly) y también `dart2js` | Skwasm, con CanvasKit como respaldo |
+
+Con `--wasm`, la carpeta incluye las dos versiones. Al arrancar, `flutter_bootstrap.js` comprueba si el navegador soporta WasmGC (recolección de basura en WebAssembly) y carga la versión Wasm o la de JavaScript. Los navegadores basados en Chromium la usan por defecto; en Safari y Firefox depende de la versión y de la configuración de Flutter, así que revisa la tabla vigente en la documentación de Flutter sobre WebAssembly. La versión Wasm arranca y corre más rápido, y si el servidor envía las cabeceras de aislamiento de origen (`Cross-Origin-Opener-Policy` y `Cross-Origin-Embedder-Policy`) puede dibujar en un hilo aparte.
+
+Compruébalo tú mismo sin construir nada:
+
+```bash
+flutter build web --help
+```
+
+Verás `--wasm` ("Compile to WebAssembly (with fallback to JavaScript)"), `--base-href` y `--web-resources-cdn`, y no verás `--web-renderer`: el antiguo renderizador HTML ya no existe en esta versión de Flutter. Si un tutorial te dice que construyas con `--web-renderer html`, es anterior a ese cambio.
+
+Para compilar a Wasm, tu código y tus paquetes no pueden usar las bibliotecas web antiguas (`dart:html`, `dart:js`, `package:js`); su reemplazo es `package:web` y `dart:js_interop`. Un `flutter build web` normal hace una compilación Wasm de prueba y te avisa de esas incompatibilidades.
+
+### La carga inicial
+
+El precio de dibujar todo con un motor propio es la primera carga: el navegador descarga el motor (un `.wasm`, por defecto desde una CDN de Google; `--no-web-resources-cdn` lo sirve desde tu propio dominio), tu código compilado y las fuentes. Incluso una app pequeña se mide en megas, no en kilobytes, y hasta que todo llega la pantalla está vacía. Lo que puedes hacer:
+
+- Poner un indicador de carga en `web/index.html`: se ve mientras Flutter arranca y desaparece cuando pinta el primer fotograma.
+- Construir con `--wasm` para que los navegadores compatibles arranquen antes.
+- Revisar qué pesa: fuentes e imágenes en `assets` se descargan cuando se usan, pero un paquete grande engorda `main.dart.js` para todos.
+
+## --base-href: publicar en una subcarpeta
+
+El `web/index.html` de la plantilla tiene `<base href="$FLUTTER_BASE_HREF">`. Esa etiqueta le dice al navegador desde dónde resolver las rutas relativas (`main.dart.js`, `assets/...`). Por defecto vale `/`, que sirve si la app vive en la raíz del dominio. Si la publicas en `https://ejemplo.com/academia/` (como en GitHub Pages, que sirve cada repositorio en `/<repo>/`), el navegador pide `https://ejemplo.com/main.dart.js`, que no existe: pantalla en blanco y una lista de 404 en la consola.
+
+```bash
+flutter build web --release --base-href /academia/
+```
+
+La ayuda lo dice: el valor debe empezar y terminar con `/`. Con `--base-href academia` o `/academia` el comando se detiene antes de compilar:
+
+```text
+Received a --base-href value of "academia"
+--base-href should start and end with /
+```
+
+Si la ruta llega de una variable del CI (el nombre del repositorio, por ejemplo), normalízala antes de pasarla.
+
+```dart ejercicio id="m11l6-base-href" titulo="Normalizar el base href" esperado="[] -> /\n[/] -> /\n[academia] -> /academia/\n[/academia] -> /academia/\n[academia/] -> /academia/\n[/cursos//flutter] -> /cursos/flutter/"
+// normalizarBaseHref devuelve una ruta que empieza y termina con "/",
+// sin barras dobles. Vacío o "/" da "/".
+String normalizarBaseHref(String ruta) {
+  return ruta;
+}
+
+void main() {
+  for (final entrada in ['', '/', 'academia', '/academia', 'academia/', '/cursos//flutter']) {
+    print('[$entrada] -> ${normalizarBaseHref(entrada)}');
+  }
+}
+```
+
+```dart solucion para="m11l6-base-href"
+String normalizarBaseHref(String ruta) {
+  final partes = ruta.split('/').where((parte) => parte.isNotEmpty);
+  if (partes.isEmpty) return '/';
+  return '/${partes.join('/')}/';
+}
+
+void main() {
+  for (final entrada in ['', '/', 'academia', '/academia', 'academia/', '/cursos//flutter']) {
+    print('[$entrada] -> ${normalizarBaseHref(entrada)}');
+  }
+}
+```
+
+Partir por `/` y descartar los trozos vacíos resuelve de una vez la barra inicial, la final y las dobles. En un workflow, un script así recibe el nombre del repositorio y devuelve el valor para `--base-href`.
+
+## La estrategia de URL
+
+Por defecto, Flutter web pone la ruta de la app después de un `#`: `https://ejemplo.com/academia/#/modulos/3`. Todo lo que va tras el `#` (el fragmento) no llega al servidor, así que el servidor siempre entrega `index.html` y la app lee el fragmento para saber qué pantalla mostrar. Funciona en cualquier hosting sin configurar nada.
+
+La alternativa son URL limpias, `https://ejemplo.com/academia/modulos/3`:
+
+```dart
+// (ejemplo) lib/main.dart. Necesita en el pubspec:
+//   dependencies:
+//     flutter_web_plugins:
+//       sdk: flutter
+import 'package:flutter/material.dart';
+import 'package:flutter_web_plugins/url_strategy.dart';
+
+void main() {
+  usePathUrlStrategy();
+  runApp(const AcademiaApp());
+}
+```
+
+`usePathUrlStrategy()` no hace nada en móvil ni en escritorio, así que puedes llamarla siempre. Con go_router (módulo 5) las rutas no cambian: solo cambia cómo se ven en la barra de direcciones.
+
+El coste está en el servidor. Si el usuario recarga `.../academia/modulos/3`, el navegador pide ese archivo, que no existe. El servidor debe estar configurado para responder `index.html` en cualquier ruta que no sea un archivo real (una regla de "rewrite" o de página de respaldo, según el hosting). Si no puedes configurarlo, quédate con el `#`.
+
+<Nota tipo="cuidado">
+Probar la app solo navegando desde la portada esconde el problema: los enlaces internos no recargan la página y todo funciona. Prueba siempre a recargar en una ruta interna y a abrir un enlace directo en una pestaña nueva. Ahí aparece el 404 de una estrategia de ruta sin el servidor configurado, o una pantalla en blanco por un `--base-href` incorrecto.
+</Nota>
+
+Para fijar la diferencia entre las dos estrategias, escribe la función que hace la app al arrancar: sacar la ruta interna de la URL completa.
+
+```dart ejercicio id="m11l6-ruta-url" titulo="De la URL a la ruta de la app" esperado="/modulos/3\n/\n/modulos/3\n/\n/"
+// rutaDesdeUrl devuelve la ruta interna de la app:
+// - Con hash: true, es el fragmento (lo que va tras #). Sin fragmento, "/".
+// - Con hash: false, es el path sin el baseHref inicial, empezando por "/".
+//   La carpeta sin barra final ("/academia") también es la raíz "/".
+// Pista: Uri.parse(url) tiene .fragment y .path.
+String rutaDesdeUrl(String url, {required bool hash, String baseHref = '/'}) {
+  return Uri.parse(url).path;
+}
+
+void main() {
+  print(rutaDesdeUrl('https://ejemplo.com/academia/#/modulos/3', hash: true));
+  print(rutaDesdeUrl('https://ejemplo.com/academia/', hash: true));
+  print(rutaDesdeUrl('https://ejemplo.com/academia/modulos/3', hash: false, baseHref: '/academia/'));
+  print(rutaDesdeUrl('https://ejemplo.com/academia/', hash: false, baseHref: '/academia/'));
+  print(rutaDesdeUrl('https://ejemplo.com/academia', hash: false, baseHref: '/academia/'));
+}
+```
+
+```dart solucion para="m11l6-ruta-url"
+String rutaDesdeUrl(String url, {required bool hash, String baseHref = '/'}) {
+  final uri = Uri.parse(url);
+  if (hash) return uri.fragment.isEmpty ? '/' : uri.fragment;
+  final camino = uri.path.endsWith('/') ? uri.path : '${uri.path}/';
+  if (!camino.startsWith(baseHref)) return '/';
+  final resto = uri.path.length > baseHref.length ? uri.path.substring(baseHref.length) : '';
+  return '/$resto';
+}
+
+void main() {
+  print(rutaDesdeUrl('https://ejemplo.com/academia/#/modulos/3', hash: true));
+  print(rutaDesdeUrl('https://ejemplo.com/academia/', hash: true));
+  print(rutaDesdeUrl('https://ejemplo.com/academia/modulos/3', hash: false, baseHref: '/academia/'));
+  print(rutaDesdeUrl('https://ejemplo.com/academia/', hash: false, baseHref: '/academia/'));
+  print(rutaDesdeUrl('https://ejemplo.com/academia', hash: false, baseHref: '/academia/'));
+}
+```
+
+El último caso es el que suele fallar: `https://ejemplo.com/academia` (sin barra) es la misma app, pero su path no empieza por `/academia/`. Muchos servidores redirigen a la versión con barra; tu código no debería depender de eso.
+
+## SEO: por qué Flutter web no es para sitios de contenido
+
+Como Flutter dibuja en un lienzo, la página que recibe un buscador es casi vacía: un `index.html` con un script. No hay párrafos ni encabezados que indexar, el texto no se selecciona ni se traduce como en una página normal (salvo en campos, `SelectableText` y `SelectionArea`), y la primera carga pesa megas. Flutter genera un árbol de semántica en el DOM para lectores de pantalla, pero eso es accesibilidad, no un sitio indexable.
+
+La regla práctica:
+
+| Tipo de proyecto | ¿Flutter web? |
+|---|---|
+| Blog, landing, documentación, tienda que vive del buscador | No. HTML generado en el servidor o un sitio estático |
+| Panel de administración, herramienta interna tras un login | Sí: nadie llega desde Google y reutilizas la app móvil |
+| La versión web de tu app móvil (la academia, un gestor de pedidos) | Sí, con su landing aparte en HTML |
+| Algo que se embebe en otra web (un configurador, un simulador) | Puede ser, si la carga inicial es aceptable |
+
+El montaje habitual combina las dos cosas: `ejemplo.com` es un sitio estático con el contenido y el SEO, y `ejemplo.com/app/` es la build de Flutter con `--base-href /app/`. Por eso el `--base-href` aparece en casi todos los proyectos web reales.
+
+## Código adaptable: kIsWeb y defaultTargetPlatform
+
+Una misma base de código corre en seis plataformas, y a veces tiene que comportarse distinto: el atajo de guardar es `Cmd+S` en macOS y `Ctrl+S` en el resto, el botón "Salir" tiene sentido en escritorio y no en la web. Flutter da dos constantes en `package:flutter/foundation.dart`:
+
+- `kIsWeb`: `true` si la app se compiló para la web.
+- `defaultTargetPlatform`: un `TargetPlatform` (`android`, `iOS`, `macOS`, `windows`, `linux`, `fuchsia`).
+
+La trampa: en la web, `defaultTargetPlatform` no es "web", es el sistema del navegador. La app abierta en Chrome de un Android dice `TargetPlatform.android`. Por eso siempre preguntas primero `kIsWeb`.
+
+No uses `Platform.isWindows` de `dart:io`: `dart:io` no existe en la web y esa línea lanza al ejecutarse en el navegador.
+
+Para probar las dos ramas, la decisión va en una función que **recibe** la plataforma, y solo un punto de la app lee las constantes:
+
+```dart
+import 'package:flutter/foundation.dart';
+
+// El único lugar que lee las constantes globales.
+Distribucion distribucionActual() =>
+    distribucionPara(esWeb: kIsWeb, plataforma: defaultTargetPlatform);
+```
+
+En las pruebas de widgets también existe `debugDefaultTargetPlatformOverride`, que cambia `defaultTargetPlatform` (hay que devolverlo a `null` al final de la prueba o el framework se queja), pero no hay un equivalente para `kIsWeb`: es una constante de compilación. Inyectar los dos valores es más simple y cubre todos los casos.
+
+```flutter ejercicio id="m11l6-plataforma" titulo="Decidir por plataforma"
+import 'package:flutter/foundation.dart';
+
+enum Distribucion { web, movil, escritorio }
+
+// Completa distribucionPara:
+// - esWeb manda: si es true, Distribucion.web, sea cual sea la plataforma.
+// - android, iOS y fuchsia: movil. windows, macOS y linux: escritorio.
+Distribucion distribucionPara({required bool esWeb, required TargetPlatform plataforma}) {
+  return plataforma == TargetPlatform.windows ? Distribucion.escritorio : Distribucion.movil;
+}
+
+// Completa atajoGuardar: 'Cmd+S' en macOS e iOS, 'Ctrl+S' en el resto.
+String atajoGuardar(TargetPlatform plataforma) => 'Ctrl+S';
+```
+
+```dart prueba para="m11l6-plataforma"
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  test('la web manda aunque el navegador corra en Android', () {
+    expect(distribucionPara(esWeb: true, plataforma: TargetPlatform.android), Distribucion.web);
+    expect(distribucionPara(esWeb: true, plataforma: TargetPlatform.windows), Distribucion.web);
+  });
+
+  test('Android e iOS son móvil', () {
+    expect(distribucionPara(esWeb: false, plataforma: TargetPlatform.android), Distribucion.movil);
+    expect(distribucionPara(esWeb: false, plataforma: TargetPlatform.iOS), Distribucion.movil);
+  });
+
+  test('Windows, macOS y Linux son escritorio', () {
+    for (final plataforma in [TargetPlatform.windows, TargetPlatform.macOS, TargetPlatform.linux]) {
+      expect(distribucionPara(esWeb: false, plataforma: plataforma), Distribucion.escritorio);
+    }
+  });
+
+  test('el atajo usa Cmd en las plataformas de Apple', () {
+    expect(atajoGuardar(TargetPlatform.macOS), 'Cmd+S');
+    expect(atajoGuardar(TargetPlatform.iOS), 'Cmd+S');
+    expect(atajoGuardar(TargetPlatform.windows), 'Ctrl+S');
+    expect(atajoGuardar(TargetPlatform.linux), 'Ctrl+S');
+  });
+}
+```
+
+```flutter solucion para="m11l6-plataforma"
+import 'package:flutter/foundation.dart';
+
+enum Distribucion { web, movil, escritorio }
+
+Distribucion distribucionPara({required bool esWeb, required TargetPlatform plataforma}) {
+  if (esWeb) return Distribucion.web;
+  return switch (plataforma) {
+    TargetPlatform.android || TargetPlatform.iOS || TargetPlatform.fuchsia => Distribucion.movil,
+    TargetPlatform.windows || TargetPlatform.macOS || TargetPlatform.linux => Distribucion.escritorio,
+  };
+}
+
+String atajoGuardar(TargetPlatform plataforma) => switch (plataforma) {
+      TargetPlatform.macOS || TargetPlatform.iOS => 'Cmd+S',
+      _ => 'Ctrl+S',
+    };
+```
+
+El `switch` sin comodín en `distribucionPara` obliga a decidir cada plataforma; en `atajoGuardar` el comodín es razonable porque la regla es "Apple o el resto".
+
+## Escritorio: flutter build windows
+
+```bash
+flutter build windows --release
+# genera build\windows\x64\runner\Release\
+```
+
+Esa carpeta contiene el `.exe`, `flutter_windows.dll`, las DLL de los plugins y una carpeta `data` con los assets y tu código compilado. El `.exe` solo no arranca: se distribuye la carpeta entera. Las opciones habituales:
+
+- **Un zip** de la carpeta. Lo más simple, para herramientas internas.
+- **Un instalador** clásico (con una herramienta como Inno Setup) que copia la carpeta y crea accesos directos.
+- **MSIX**, el formato de paquete moderno de Windows: instalación y desinstalación limpias, actualizaciones y publicación en la Microsoft Store.
+
+Para MSIX, el paquete `msix` (no instalado en el campus, no comprobado ejecutando) se configura en el `pubspec` y genera el paquete a partir de la build:
+
+```yaml
+# pubspec.yaml (ejemplo, no se ejecuta en el campus)
+dev_dependencies:
+  msix: any # fija la versión vigente al añadirlo
+
+msix_config:
+  display_name: Academia
+  publisher_display_name: Tu Nombre
+  identity_name: tunombre.academia
+  msix_version: 1.4.2.0
+  logo_path: assets/icono/icono.png
+  capabilities: internetClient
+```
+
+Se ejecuta con `dart run msix:create`. Un MSIX tiene que ir firmado para instalarse: si lo publicas en la Microsoft Store, la tienda lo firma; fuera de ella necesitas un certificado de firma de código. Revisa la documentación del paquete y de Microsoft para los requisitos vigentes.
+
+### macOS y Linux, a alto nivel
+
+- **macOS**: `flutter build macos` en una Mac. La app corre en un sandbox: la plantilla no incluye el permiso `com.apple.security.network.client` en `Release.entitlements` ni en `DebugProfile.entitlements`, así que **ninguna petición de red sale** hasta que lo añades a los dos (es el equivalente del permiso `INTERNET` de Android). Para distribuir fuera de la Mac App Store, Apple exige firmar y notarizar la app.
+- **Linux**: `flutter build linux` en Linux (no se puede cruzar desde Windows). Se distribuye como carpeta, o empaquetado como Snap, Flatpak o paquete de la distribución.
+
+En ninguno de los tres sistemas se construye para otro: Windows en Windows, macOS en una Mac, Linux en Linux. En CI eso significa un runner por sistema, con una matriz como la de la lección 4.
+
+### Ventana, menús y atajos
+
+Una app de escritorio que se siente como una web estirada pierde a sus usuarios en una semana. Lo que esperan:
+
+- **Tamaño de ventana razonable.** La plantilla de Windows abre la ventana a 1280 × 720 (está en `windows/runner/main.cpp`). Puedes cambiarlo ahí; para un tamaño mínimo, título dinámico o recordar la posición, el paquete habitual es `window_manager` (no instalado en el campus).
+- **Menús.** `MenuBar` con `SubmenuButton` y `MenuItemButton` dibuja una barra de menús de Material en cualquier plataforma; `PlatformMenuBar` usa la barra nativa de macOS.
+- **Atajos de teclado.** `Ctrl+S`, `Ctrl+F`, `Esc` para cerrar un diálogo. Flutter los resuelve con `Shortcuts` y `Actions`, o con su versión corta, `CallbackShortcuts`.
+- **Ratón y escritorio**: estados de hover, menú contextual con clic derecho, barras de desplazamiento visibles, densidad más compacta (`VisualDensity.compact`).
+
+`CallbackShortcuts` asocia combinaciones de teclas a funciones, y solo reacciona si un widget dentro de él tiene el foco. Por eso se combina con un `Focus(autofocus: true)`:
+
+```flutter ejercicio id="m11l6-atajo" titulo="Guardar con Ctrl+S"
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+// EditorNotas guarda con el botón. Añade el atajo de teclado:
+// - Envuelve el contenido en CallbackShortcuts con un SingleActivator
+//   para la tecla S: con control: true en general, y con meta: true
+//   (la tecla Cmd) si plataforma es TargetPlatform.macOS.
+// - Debajo, un Focus(autofocus: true) para que el atajo reciba las teclas.
+// - El atajo hace lo mismo que el botón: llama a _guardar.
+class EditorNotas extends StatefulWidget {
+  const EditorNotas({super.key, this.plataforma = TargetPlatform.windows});
+
+  final TargetPlatform plataforma;
+
+  @override
+  State<EditorNotas> createState() => _EditorNotasState();
+}
+
+class _EditorNotasState extends State<EditorNotas> {
+  var _guardado = false;
+
+  void _guardar() => setState(() => _guardado = true);
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Text(_guardado ? 'Guardado' : 'Sin guardar'),
+        FilledButton(onPressed: _guardar, child: const Text('Guardar')),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m11l6-atajo"
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Future<void> combinacion(WidgetTester tester, LogicalKeyboardKey modificador) async {
+  await tester.sendKeyDownEvent(modificador);
+  await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
+  await tester.sendKeyUpEvent(modificador);
+  await tester.pump();
+}
+
+void main() {
+  testWidgets('el botón sigue guardando', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: EditorNotas())));
+    await tester.tap(find.text('Guardar'));
+    await tester.pump();
+    expect(find.text('Guardado'), findsOneWidget);
+  });
+
+  testWidgets('Ctrl+S guarda en Windows', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: EditorNotas())));
+    await tester.pump();
+    await combinacion(tester, LogicalKeyboardKey.controlLeft);
+    expect(find.text('Guardado'), findsOneWidget);
+  });
+
+  testWidgets('la S sola no guarda', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: EditorNotas())));
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyS);
+    await tester.pump();
+    expect(find.text('Sin guardar'), findsOneWidget);
+  });
+
+  testWidgets('en macOS guarda Cmd+S y no Ctrl+S', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: EditorNotas(plataforma: TargetPlatform.macOS))),
+    );
+    await tester.pump();
+    await combinacion(tester, LogicalKeyboardKey.controlLeft);
+    expect(find.text('Sin guardar'), findsOneWidget);
+    await combinacion(tester, LogicalKeyboardKey.metaLeft);
+    expect(find.text('Guardado'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m11l6-atajo"
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+class EditorNotas extends StatefulWidget {
+  const EditorNotas({super.key, this.plataforma = TargetPlatform.windows});
+
+  final TargetPlatform plataforma;
+
+  @override
+  State<EditorNotas> createState() => _EditorNotasState();
+}
+
+class _EditorNotasState extends State<EditorNotas> {
+  var _guardado = false;
+
+  void _guardar() => setState(() => _guardado = true);
+
+  @override
+  Widget build(BuildContext context) {
+    final esMac = widget.plataforma == TargetPlatform.macOS;
+    return CallbackShortcuts(
+      bindings: {
+        SingleActivator(LogicalKeyboardKey.keyS, control: !esMac, meta: esMac): _guardar,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Column(
+          children: [
+            Text(_guardado ? 'Guardado' : 'Sin guardar'),
+            FilledButton(onPressed: _guardar, child: const Text('Guardar')),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+`SingleActivator` exige exactamente los modificadores que indicas: con `control: true`, la S sola no lo activa, y `Ctrl+Shift+S` tampoco (eso sería otro atajo, "Guardar como"). Si el atajo no responde en tu app, casi siempre es el foco: un campo de texto con el foco consume las teclas que entiende, y si nada dentro de `CallbackShortcuts` tiene el foco, las teclas no llegan.
+
+## ¿Cuándo tiene sentido la web o el escritorio con Flutter?
+
+Flutter te da los destinos casi gratis en código, pero no en producto. Antes de prometerlos, revisa:
+
+- **Web**: tiene sentido para apps tras un login, paneles y la versión web de una app que ya existe en móvil. No la tiene para nada que dependa del buscador o de una primera carga instantánea.
+- **Escritorio**: tiene sentido para herramientas de trabajo (un punto de venta, un panel de gestión, una app que trabaja con archivos locales) y cuando tu equipo ya sabe Flutter. Exige el trabajo extra de teclado, ratón, ventanas y empaquetado que viste arriba.
+- **Plugins**: antes de elegir un destino, revisa que los paquetes que necesitas lo soporten (la página de cada paquete en pub.dev muestra las plataformas). Una cámara, Bluetooth o notificaciones son los primeros en faltar.
+
+<Nota tipo="clave">
+Las tres capas del módulo 7 son las que hacen barato añadir un destino: si las pantallas no saben de dónde vienen los datos, la versión web o de escritorio cambia la composición (una fuente local distinta, otro diseño con `LayoutBuilder`) y no la lógica. Lo que depende de la plataforma se decide en un solo lugar, con valores inyectados que puedes probar.
+</Nota>
+
+<Quiz preguntas={[
+  {
+    p: "Construyes con `flutter build web --base-href academia` y el comando falla. ¿Por qué?",
+    opciones: [
+      "Porque `--base-href` solo funciona con `--wasm`",
+      "Porque el valor debe empezar y terminar con `/`: `--base-href /academia/`",
+      "Porque falta `--release`",
+      "Porque la subcarpeta debe existir en `build/web`"
+    ],
+    correcta: 1,
+    explicacion: "La ayuda de `flutter build web` lo indica: el valor de `--base-href` debe empezar y terminar con una barra."
+  },
+  {
+    p: "Tu app web usa `usePathUrlStrategy()`. Navegar funciona, pero al recargar en `/academia/modulos/3` el hosting da 404. ¿Qué falta?",
+    opciones: [
+      "Volver a construir con `--wasm`",
+      "Configurar el servidor para responder `index.html` en las rutas que no son archivos",
+      "Llamar a `usePathUrlStrategy()` después de `runApp`",
+      "Quitar go_router"
+    ],
+    correcta: 1,
+    explicacion: "Con URL sin `#`, el navegador pide al servidor la ruta completa. El servidor debe devolver `index.html` para que la app arranque y lea la ruta."
+  },
+  {
+    p: "En la web, abierta desde un iPhone, ¿qué valen `kIsWeb` y `defaultTargetPlatform`?",
+    opciones: [
+      "`true` y `TargetPlatform.iOS`",
+      "`true` y un valor `web` de `TargetPlatform`",
+      "`false` y `TargetPlatform.iOS`",
+      "`kIsWeb` lanza porque `dart:io` no existe en la web"
+    ],
+    correcta: 0,
+    explicacion: "`TargetPlatform` no tiene un valor web: en el navegador refleja el sistema operativo. Por eso se pregunta `kIsWeb` primero."
+  },
+  {
+    p: "Un cliente quiere el blog de su tienda hecho en Flutter web \"para reutilizar los widgets de la app\". ¿Qué le recomiendas?",
+    opciones: [
+      "Flutter web con `--wasm`, que resuelve el SEO",
+      "Flutter web con el renderizador HTML",
+      "El blog como sitio HTML (estático o generado en servidor) y, si hace falta, la app Flutter en una subcarpeta con `--base-href`",
+      "Flutter web con `usePathUrlStrategy()` para que Google lea las rutas"
+    ],
+    correcta: 2,
+    explicacion: "Flutter dibuja en un lienzo y la carga inicial pesa megas: un buscador ve una página casi vacía. El contenido va en HTML; Flutter, para la parte de app."
+  }
+]} />

@@ -1,0 +1,717 @@
+---
+titulo: Responsive y adaptive
+resumen: Cómo una misma app se acomoda al ancho de la ventana (puntos de corte de Material 3, NavigationBar, NavigationRail) y a la plataforma y la forma de entrada (iOS o Android, ratón, teclado, tacto, muescas), y cómo probar cada caso sin un dispositivo.
+minutos: 35
+tarjetas:
+  - id: m9-responsive-vs-adaptive
+    frente: "¿Qué diferencia hay entre una interfaz responsive y una adaptive?"
+    reverso: "Responsive cambia según el espacio disponible (el ancho de la ventana o del widget). Adaptive cambia según la plataforma y la forma de entrada (iOS o Android, ratón o tacto, teclado). Una app real necesita las dos."
+  - id: m9-puntos-corte-m3
+    frente: "¿Cuáles son los puntos de corte de ancho de Material 3 y qué navegación va en cada uno?"
+    reverso: "Compact, menos de 600 px: `NavigationBar` abajo. Medium, de 600 a 839 px: `NavigationRail`. Expanded, desde 840 px: `NavigationRail` extendido o un panel lateral fijo."
+  - id: m9-plataforma-del-tema
+    frente: "¿Por qué conviene leer `Theme.of(context).platform` en vez de `defaultTargetPlatform` para decidir el aspecto?"
+    reverso: "Porque respeta `ThemeData(platform: ...)`: puedes forzar el aspecto de iOS en una prueba o en una vista previa sin tocar el dispositivo. `defaultTargetPlatform` solo dice dónde corre la app."
+  - id: m9-atajo-necesita-foco
+    frente: "Pusiste un `CallbackShortcuts` alrededor de la pantalla y el atajo no hace nada. ¿Qué falta?"
+    reverso: "Un widget con foco debajo de él. Los eventos de teclado viajan desde el nodo con foco hacia arriba; sin foco no llegan. Un `Focus(autofocus: true, child: ...)` dentro del `CallbackShortcuts` lo arregla."
+  - id: m9-safearea-scaffold
+    frente: "¿Un `Scaffold` sin `AppBar` evita que el contenido quede debajo de la muesca?"
+    reverso: "No. El `AppBar` es el que consume el relleno superior; sin él, el cuerpo empieza en y = 0. Envuelve el cuerpo en `SafeArea`."
+---
+
+En el módulo 4 usaste `LayoutBuilder` y `MediaQuery.sizeOf` para que un catálogo pasara de una columna a dos. Eso es una parte del trabajo. Tu app de Flutter va a correr en un teléfono Android de 390 px, en un iPad en horizontal, en una ventana de escritorio que el usuario estira con el ratón y quizás en un navegador. En cada uno el usuario espera cosas distintas: la navegación abajo o al costado, el ícono de compartir de su sistema, atajos de teclado, que nada quede debajo de la muesca. En esta lección aprendes a decidir con qué dato se toma cada decisión y a probarlas todas en `flutter test`, sin emuladores.
+
+## Responsive y adaptive no son lo mismo
+
+Son dos preguntas distintas, y conviene no mezclarlas en el mismo `if`:
+
+| | Responsive | Adaptive |
+|---|---|---|
+| Pregunta | ¿Cuánto espacio tengo? | ¿Dónde estoy y cómo me usan? |
+| Dato | `MediaQuery.sizeOf`, `LayoutBuilder` | `Theme.of(context).platform`, `kIsWeb`, tipo de puntero, teclado |
+| Ejemplo | Navegación abajo en 390 px, al costado en 1000 px | Ícono de compartir de iOS, atajos con Cmd en macOS, hover con ratón |
+
+El error típico es usar uno para resolver el otro: "si es Android, navegación abajo". Un Android plegable abierto mide 840 px de ancho y una ventana de escritorio puede estrecharse a 400 px. La plataforma no dice cuánto espacio hay, y el ancho no dice si hay ratón.
+
+## Puntos de corte de Material 3
+
+Material 3 agrupa los anchos de ventana en clases. Las tres que más usarás:
+
+| Clase | Ancho | Navegación recomendada | Dispositivo típico |
+|---|---|---|---|
+| Compact | menos de 600 px | `NavigationBar` abajo | Teléfono en vertical |
+| Medium | 600 a 839 px | `NavigationRail` (columna de íconos a la izquierda) | Tableta en vertical, plegable abierto |
+| Expanded | 840 px o más | `NavigationRail` extendido o panel lateral fijo | Tableta en horizontal, escritorio |
+
+Existen además *large* (1200 a 1599) y *extra-large* (1600 o más), que sirven para decidir si mostrar dos paneles a la vez (lista y detalle). Los píxeles son lógicos, no físicos: un teléfono con pantalla de 1170 píxeles físicos y `devicePixelRatio` 3 mide 390.
+
+Guarda los cortes en un solo lugar, no repartidos como números mágicos:
+
+```dart
+enum ClaseAncho { compact, medium, expanded }
+
+ClaseAncho claseDeAncho(double ancho) {
+  if (ancho < 600) return ClaseAncho.compact;
+  if (ancho < 840) return ClaseAncho.medium;
+  return ClaseAncho.expanded;
+}
+```
+
+### ¿MediaQuery o LayoutBuilder?
+
+La regla del módulo 4 sigue valiendo. La navegación principal es una decisión de **toda la ventana**: usa `MediaQuery.sizeOf(context).width`. Un componente que puede vivir en un panel angosto (una tarjeta, un catálogo) decide con `LayoutBuilder` y el espacio que le dejan.
+
+### Las tres navegaciones
+
+`NavigationBar` va en `bottomNavigationBar` del `Scaffold`. `NavigationRail` no tiene ranura propia: va en un `Row` junto al contenido, y el contenido dentro de `Expanded`:
+
+```dart
+Scaffold(
+  body: Row(
+    children: [
+      NavigationRail(
+        selectedIndex: indice,
+        onDestinationSelected: (i) => setState(() => indice = i),
+        labelType: NavigationRailLabelType.all,
+        destinations: const [
+          NavigationRailDestination(icon: Icon(Icons.home_outlined), label: Text('Inicio')),
+          NavigationRailDestination(icon: Icon(Icons.receipt_long_outlined), label: Text('Pedidos')),
+        ],
+      ),
+      const VerticalDivider(width: 1),
+      Expanded(child: contenido),
+    ],
+  ),
+);
+```
+
+Para escritorio tienes dos opciones: `NavigationRail(extended: true)`, que muestra el ícono y el texto en una columna más ancha, o un `NavigationDrawer` fijo a la izquierda, que admite secciones y encabezados. Las dos son "panel lateral"; el rail extendido es el cambio más pequeño desde el rail normal.
+
+Las tres comparten lo importante: el índice seleccionado. Guárdalo una sola vez (en el `State`, o en la ruta con `StatefulShellRoute` de go_router, como en el módulo 5) y cambia solo el widget que lo dibuja. Así, si el usuario estira la ventana con "Pedidos" abierto, sigue en "Pedidos".
+
+<Nota tipo="cuidado">
+`NavigationRail(extended: true)` no admite `labelType: NavigationRailLabelType.all`: en el modo extendido el texto ya está al lado del ícono. Si dejas los dos, la prueba falla con `Failed assertion: line 121 pos 15: '!extended || (labelType == null || labelType == NavigationRailLabelType.none)': is not true.` Pon `labelType` solo cuando el rail no está extendido.
+</Nota>
+
+### Probar varios anchos
+
+La pantalla de prueba mide 800 × 600. `tester.view` te deja cambiarla, y `addTearDown(tester.view.reset)` la devuelve a su tamaño al terminar, para no contaminar la prueba siguiente:
+
+```dart
+tester.view.physicalSize = const Size(400, 800);
+tester.view.devicePixelRatio = 1; // así 400 físicos son 400 lógicos
+addTearDown(tester.view.reset);
+```
+
+```flutter ejercicio id="m9l1-navegacion" titulo="Navegación según el ancho"
+import 'package:flutter/material.dart';
+
+// MarcoAdaptable es la pantalla principal de la app de la tienda.
+// Hoy siempre usa NavigationBar. Haz que cambie según el ancho
+// de la ventana (MediaQuery.sizeOf):
+//   - menos de 600 px: NavigationBar abajo (como ahora);
+//   - de 600 a 839 px: NavigationRail con labelType all, sin NavigationBar;
+//   - 840 px o más: NavigationRail con extended: true.
+// Al elegir un destino, el cuerpo muestra "Pantalla: <destino>".
+class MarcoAdaptable extends StatefulWidget {
+  const MarcoAdaptable({super.key});
+
+  @override
+  State<MarcoAdaptable> createState() => _MarcoAdaptableState();
+}
+
+class _MarcoAdaptableState extends State<MarcoAdaptable> {
+  static const destinos = ['Inicio', 'Pedidos', 'Ajustes'];
+  static const iconos = [Icons.home_outlined, Icons.receipt_long_outlined, Icons.settings_outlined];
+
+  var indice = 0;
+
+  void elegir(int i) => setState(() => indice = i);
+
+  @override
+  Widget build(BuildContext context) {
+    final contenido = Center(child: Text('Pantalla: ${destinos[indice]}'));
+
+    return Scaffold(
+      body: contenido,
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: indice,
+        onDestinationSelected: elegir,
+        destinations: [
+          for (var i = 0; i < destinos.length; i++)
+            NavigationDestination(icon: Icon(iconos[i]), label: destinos[i]),
+        ],
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m9l1-navegacion"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Future<void> montarConAncho(WidgetTester tester, double ancho) async {
+  tester.view.physicalSize = Size(ancho, 800);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(const MaterialApp(home: MarcoAdaptable()));
+}
+
+void main() {
+  testWidgets('en 400 px usa NavigationBar y no NavigationRail', (tester) async {
+    await montarConAncho(tester, 400);
+    expect(find.byType(NavigationBar), findsOneWidget);
+    expect(find.byType(NavigationRail), findsNothing);
+  });
+
+  testWidgets('en 700 px usa un NavigationRail sin extender', (tester) async {
+    await montarConAncho(tester, 700);
+    expect(tester.takeException(), isNull);
+    expect(find.byType(NavigationBar), findsNothing);
+    final rail = tester.widget<NavigationRail>(find.byType(NavigationRail));
+    expect(rail.extended, isFalse);
+    expect(rail.labelType, NavigationRailLabelType.all);
+  });
+
+  testWidgets('en 1000 px usa un NavigationRail extendido', (tester) async {
+    await montarConAncho(tester, 1000);
+    expect(tester.takeException(), isNull);
+    expect(find.byType(NavigationBar), findsNothing);
+    final rail = tester.widget<NavigationRail>(find.byType(NavigationRail));
+    expect(rail.extended, isTrue);
+  });
+
+  testWidgets('elegir un destino cambia el cuerpo en 400 px', (tester) async {
+    await montarConAncho(tester, 400);
+    await tester.tap(find.text('Pedidos'));
+    await tester.pumpAndSettle();
+    expect(find.text('Pantalla: Pedidos'), findsOneWidget);
+  });
+
+  testWidgets('elegir un destino cambia el cuerpo en 1000 px', (tester) async {
+    await montarConAncho(tester, 1000);
+    await tester.tap(find.text('Ajustes'));
+    await tester.pumpAndSettle();
+    expect(find.text('Pantalla: Ajustes'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m9l1-navegacion"
+import 'package:flutter/material.dart';
+
+class MarcoAdaptable extends StatefulWidget {
+  const MarcoAdaptable({super.key});
+
+  @override
+  State<MarcoAdaptable> createState() => _MarcoAdaptableState();
+}
+
+class _MarcoAdaptableState extends State<MarcoAdaptable> {
+  static const destinos = ['Inicio', 'Pedidos', 'Ajustes'];
+  static const iconos = [Icons.home_outlined, Icons.receipt_long_outlined, Icons.settings_outlined];
+
+  var indice = 0;
+
+  void elegir(int i) => setState(() => indice = i);
+
+  @override
+  Widget build(BuildContext context) {
+    final ancho = MediaQuery.sizeOf(context).width;
+    final contenido = Center(child: Text('Pantalla: ${destinos[indice]}'));
+
+    if (ancho < 600) {
+      return Scaffold(
+        body: contenido,
+        bottomNavigationBar: NavigationBar(
+          selectedIndex: indice,
+          onDestinationSelected: elegir,
+          destinations: [
+            for (var i = 0; i < destinos.length; i++)
+              NavigationDestination(icon: Icon(iconos[i]), label: destinos[i]),
+          ],
+        ),
+      );
+    }
+
+    final extendido = ancho >= 840;
+    return Scaffold(
+      body: Row(
+        children: [
+          NavigationRail(
+            selectedIndex: indice,
+            onDestinationSelected: elegir,
+            extended: extendido,
+            labelType: extendido ? null : NavigationRailLabelType.all,
+            destinations: [
+              for (var i = 0; i < destinos.length; i++)
+                NavigationRailDestination(icon: Icon(iconos[i]), label: Text(destinos[i])),
+            ],
+          ),
+          const VerticalDivider(width: 1),
+          Expanded(child: contenido),
+        ],
+      ),
+    );
+  }
+}
+```
+
+## Saber en qué plataforma estás
+
+Tres datos, cada uno para algo:
+
+- **`Theme.of(context).platform`**: la plataforma que el tema dice imitar. Por defecto es la del dispositivo, pero puedes cambiarla con `ThemeData(platform: TargetPlatform.iOS)`. Es la que usan los widgets de Material para decidir detalles (el rebote del desplazamiento, la transición entre páginas, la flecha de volver). Úsala para decisiones de **aspecto**.
+- **`defaultTargetPlatform`** (de `package:flutter/foundation.dart`): el sistema operativo donde corre el código. No depende del contexto, así que sirve fuera de los widgets, por ejemplo para elegir qué servicio registrar en get_it.
+- **`kIsWeb`**: una constante que vale `true` cuando la app se compiló para el navegador. Hace falta porque en web `defaultTargetPlatform` devuelve el sistema del usuario (un Chrome en Windows dice `windows`), y en web no existen `dart:io` ni varios plugins nativos.
+
+```dart
+import 'package:flutter/foundation.dart';
+
+bool get esEscritorio =>
+    !kIsWeb &&
+    (defaultTargetPlatform == TargetPlatform.windows ||
+        defaultTargetPlatform == TargetPlatform.macOS ||
+        defaultTargetPlatform == TargetPlatform.linux);
+```
+
+Evita `Platform.isIOS` de `dart:io`: no existe en web y lanza un error en tiempo de ejecución allí. `defaultTargetPlatform` funciona en todas.
+
+### Qué adaptar y qué no
+
+Adapta lo que el usuario reconoce como "de su sistema": el ícono de compartir (`Icons.ios_share` en iOS y macOS, `Icons.share` en el resto), los diálogos de confirmación (`AlertDialog.adaptive` muestra el diálogo de Cupertino en iOS), los interruptores (`Switch.adaptive`), la tecla de los atajos (Cmd en macOS, Ctrl en el resto). No rehagas la app entera con Cupertino para iOS: dos interfaces son el doble de pruebas, y Material 3 ya se ve bien en las dos.
+
+### Probar otra plataforma
+
+En `flutter test` la plataforma por defecto es Android. Tienes tres formas de cambiarla, de la más local a la más global:
+
+```dart
+// 1. Solo el tema de este MaterialApp: cambia Theme.of(context).platform.
+await tester.pumpWidget(
+  MaterialApp(theme: ThemeData(platform: TargetPlatform.iOS), home: const Pantalla()),
+);
+
+// 2. Toda la prueba, varias veces: una ejecución por plataforma.
+testWidgets('usa el ícono de iOS', (tester) async {
+  // ...
+}, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+// 3. A mano, y devuélvela a null antes de que termine la prueba.
+debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+// ...
+debugDefaultTargetPlatformOverride = null;
+```
+
+La tercera exige que la dejes en `null` dentro de la misma prueba; si no, el framework de pruebas falla avisando de que una variable de depuración cambió. `TargetPlatformVariant` hace ese trabajo por ti, y con `TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.macOS})` repite la prueba en cada una.
+
+```flutter ejercicio id="m9l1-plataforma" titulo="El ícono de compartir de cada sistema"
+import 'package:flutter/material.dart';
+
+// En iOS y macOS el ícono de compartir es Icons.ios_share;
+// en Android, Windows y Linux, Icons.share.
+// Decide según la plataforma del tema (Theme.of(context).platform),
+// para que también respete ThemeData(platform: ...).
+class BotonCompartir extends StatelessWidget {
+  const BotonCompartir({super.key, required this.alCompartir});
+
+  final VoidCallback alCompartir;
+
+  @override
+  Widget build(BuildContext context) {
+    return IconButton(
+      tooltip: 'Compartir',
+      onPressed: alCompartir,
+      icon: const Icon(Icons.share),
+    );
+  }
+}
+```
+
+```dart prueba para="m9l1-plataforma"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget pantalla({ThemeData? tema}) => MaterialApp(
+      theme: tema,
+      home: Scaffold(body: Center(child: BotonCompartir(alCompartir: () {}))),
+    );
+
+void main() {
+  testWidgets('en iOS y macOS usa Icons.ios_share', (tester) async {
+    await tester.pumpWidget(pantalla());
+    expect(find.byIcon(Icons.ios_share), findsOneWidget);
+    expect(find.byIcon(Icons.share), findsNothing);
+  }, variant: TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.macOS}));
+
+  testWidgets('en Android, Windows y Linux usa Icons.share', (tester) async {
+    await tester.pumpWidget(pantalla());
+    expect(find.byIcon(Icons.share), findsOneWidget);
+  }, variant: TargetPlatformVariant({TargetPlatform.android, TargetPlatform.windows, TargetPlatform.linux}));
+
+  testWidgets('respeta la plataforma del tema', (tester) async {
+    await tester.pumpWidget(pantalla(tema: ThemeData(platform: TargetPlatform.iOS)));
+    expect(find.byIcon(Icons.ios_share), findsOneWidget);
+  });
+
+  testWidgets('el botón sigue llamando a alCompartir', (tester) async {
+    var veces = 0;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: BotonCompartir(alCompartir: () => veces++))));
+    await tester.tap(find.byType(IconButton));
+    expect(veces, 1);
+  });
+}
+```
+
+```flutter solucion para="m9l1-plataforma"
+import 'package:flutter/material.dart';
+
+class BotonCompartir extends StatelessWidget {
+  const BotonCompartir({super.key, required this.alCompartir});
+
+  final VoidCallback alCompartir;
+
+  @override
+  Widget build(BuildContext context) {
+    final plataforma = Theme.of(context).platform;
+    final esApple = plataforma == TargetPlatform.iOS || plataforma == TargetPlatform.macOS;
+    return IconButton(
+      tooltip: 'Compartir',
+      onPressed: alCompartir,
+      icon: Icon(esApple ? Icons.ios_share : Icons.share),
+    );
+  }
+}
+```
+
+## Ratón, teclado y tacto
+
+Un dedo no tiene hover, es impreciso y tapa lo que toca. Un ratón es preciso, tiene hover y clic derecho. Un teclado permite trabajar sin soltarlo. Una app que solo pensó en el dedo se siente torpe en escritorio, y al revés.
+
+### Hover con MouseRegion
+
+Los botones de Material ya cambian de color con el ratón encima. Para tus propios widgets, `MouseRegion` avisa cuando el puntero entra y sale, y cambia el cursor:
+
+```dart
+class TarjetaProducto extends StatefulWidget {
+  const TarjetaProducto({super.key, required this.nombre});
+
+  final String nombre;
+
+  @override
+  State<TarjetaProducto> createState() => _TarjetaProductoState();
+}
+
+class _TarjetaProductoState extends State<TarjetaProducto> {
+  var encima = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => encima = true),
+      onExit: (_) => setState(() => encima = false),
+      child: Card(
+        elevation: encima ? 4 : 1,
+        child: ListTile(
+          title: Text(widget.nombre),
+          trailing: encima ? const Icon(Icons.add_shopping_cart) : null,
+        ),
+      ),
+    );
+  }
+}
+```
+
+Nunca escondas una acción **solo** detrás del hover: en un teléfono no hay forma de verla. El hover sirve para mostrar antes algo que también está accesible de otra forma (un menú, una pulsación larga). En una prueba simulas el ratón con `tester.createGesture(kind: PointerDeviceKind.mouse)`, `addPointer` y `moveTo`.
+
+### Densidad visual
+
+Con ratón los objetivos pueden ser más pequeños. `ThemeData.visualDensity` compacta botones, campos y `ListTile`: por defecto vale `VisualDensity.adaptivePlatformDensity`, que en Windows, macOS y Linux da `compact` (−2 en cada eje) y en móvil `standard`. En la lección 3 verás por qué en móvil no debes bajar de 48 px.
+
+### Atajos de teclado
+
+Para un atajo de la app, `CallbackShortcuts` relaciona una combinación con una función:
+
+```dart
+CallbackShortcuts(
+  bindings: {
+    const SingleActivator(LogicalKeyboardKey.keyN, control: true): nuevaNota,
+    const SingleActivator(LogicalKeyboardKey.keyF, control: true): enfocarBusqueda,
+  },
+  child: Focus(autofocus: true, child: pantalla),
+)
+```
+
+`LogicalKeyboardKey` está en `package:flutter/services.dart`. `SingleActivator` admite `control`, `shift`, `alt` y `meta` (Cmd en macOS). Para que el atajo sea Cmd+N en macOS y Ctrl+N en el resto, elige el activador con la plataforma del tema.
+
+Si el mismo atajo debe llegar a varias partes, o quieres que un menú muestre la combinación, usa la versión completa: `Shortcuts` asocia la combinación con un `Intent` (una clase que describe la intención, como `NuevaNotaIntent`) y `Actions` asocia el `Intent` con el código. Es más ceremonia, a cambio de separar "qué tecla" de "qué pasa".
+
+<Nota tipo="clave">
+Los eventos de teclado empiezan en el widget que tiene el foco y suben por el árbol. Un `CallbackShortcuts` solo los recibe si algo **debajo** de él tiene el foco. En una pantalla sin campos de texto nadie lo tiene, así que añade `Focus(autofocus: true, ...)` como hijo. Es el error más común con atajos: todo compila y la tecla no hace nada.
+</Nota>
+
+En una prueba envías teclas con `tester.sendKeyEvent` (pulsar y soltar) o, para combinaciones, mantienes el modificador con `sendKeyDownEvent` y lo sueltas con `sendKeyUpEvent`.
+
+```flutter ejercicio id="m9l1-atajo" titulo="Ctrl+N para una nota nueva"
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+// El botón flotante agrega "Nota 1", "Nota 2"...
+// Agrega el atajo Ctrl+N que haga lo mismo.
+// Recuerda: el atajo necesita un widget con foco debajo.
+class ListaNotas extends StatefulWidget {
+  const ListaNotas({super.key});
+
+  @override
+  State<ListaNotas> createState() => _ListaNotasState();
+}
+
+class _ListaNotasState extends State<ListaNotas> {
+  final notas = <String>[];
+
+  void nuevaNota() => setState(() => notas.add('Nota ${notas.length + 1}'));
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Notas de la biblioteca')),
+      floatingActionButton: FloatingActionButton(
+        tooltip: 'Nueva nota',
+        onPressed: nuevaNota,
+        child: const Icon(Icons.add),
+      ),
+      body: ListView(
+        children: [for (final nota in notas) ListTile(title: Text(nota))],
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m9l1-atajo"
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Future<void> pulsarCtrlN(WidgetTester tester) async {
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+  await tester.sendKeyEvent(LogicalKeyboardKey.keyN);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+  await tester.pump();
+}
+
+void main() {
+  testWidgets('Ctrl+N agrega una nota', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: ListaNotas()));
+    await pulsarCtrlN(tester);
+    expect(find.text('Nota 1'), findsOneWidget);
+  });
+
+  testWidgets('dos veces Ctrl+N agrega dos notas', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: ListaNotas()));
+    await pulsarCtrlN(tester);
+    await pulsarCtrlN(tester);
+    expect(find.text('Nota 2'), findsOneWidget);
+  });
+
+  testWidgets('la N sola no agrega nada', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: ListaNotas()));
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyN);
+    await tester.pump();
+    expect(find.text('Nota 1'), findsNothing);
+  });
+
+  testWidgets('el botón flotante sigue funcionando', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: ListaNotas()));
+    await tester.tap(find.byTooltip('Nueva nota'));
+    await tester.pump();
+    expect(find.text('Nota 1'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m9l1-atajo"
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+class ListaNotas extends StatefulWidget {
+  const ListaNotas({super.key});
+
+  @override
+  State<ListaNotas> createState() => _ListaNotasState();
+}
+
+class _ListaNotasState extends State<ListaNotas> {
+  final notas = <String>[];
+
+  void nuevaNota() => setState(() => notas.add('Nota ${notas.length + 1}'));
+
+  @override
+  Widget build(BuildContext context) {
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.keyN, control: true): nuevaNota,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          appBar: AppBar(title: const Text('Notas de la biblioteca')),
+          floatingActionButton: FloatingActionButton(
+            tooltip: 'Nueva nota',
+            onPressed: nuevaNota,
+            child: const Icon(Icons.add),
+          ),
+          body: ListView(
+            children: [for (final nota in notas) ListTile(title: Text(nota))],
+          ),
+        ),
+      ),
+    );
+  }
+}
+```
+
+## SafeArea: muescas, barras y esquinas
+
+Los teléfonos actuales tienen muesca o isla en la parte de arriba, esquinas redondeadas y una barra de gestos abajo. El sistema le dice a Flutter cuánto ocupan con `MediaQuery.paddingOf(context)`. `SafeArea` lee ese relleno y empuja a su hijo hacia dentro.
+
+Qué widgets ya lo hacen por ti:
+
+- `AppBar` consume el relleno de arriba: el cuerpo de un `Scaffold` con `AppBar` empieza debajo de la barra.
+- `NavigationBar` y `BottomAppBar` consumen el de abajo.
+- Un `Scaffold` **sin** `AppBar` no protege nada: el cuerpo empieza en y = 0, debajo de la muesca.
+
+Las pantallas de inicio de sesión, los carruseles a pantalla completa y cualquier pantalla con el `AppBar` quitado son las que suelen tener este error. En las pruebas, `tester.view.padding = const FakeViewPadding(top: 47)` simula la muesca.
+
+```flutter ejercicio id="m9l1-safearea" titulo="Una pantalla sin AppBar"
+import 'package:flutter/material.dart';
+
+// Esta pantalla de bienvenida no tiene AppBar. En un teléfono con
+// muesca, el título queda debajo de la muesca y el botón encima de la
+// barra de gestos. Haz que los dos queden dentro de la zona segura.
+class Bienvenida extends StatelessWidget {
+  const Bienvenida({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text('Librería El Faro', key: Key('titulo')),
+          const Spacer(),
+          FilledButton(
+            key: const Key('empezar'),
+            onPressed: () {},
+            child: const Text('Empezar'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m9l1-safearea"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Future<void> montarConMuesca(WidgetTester tester) async {
+  tester.view.physicalSize = const Size(390, 844);
+  tester.view.devicePixelRatio = 1;
+  tester.view.padding = const FakeViewPadding(top: 47, bottom: 34);
+  addTearDown(tester.view.reset);
+  await tester.pumpWidget(const MaterialApp(home: Bienvenida()));
+}
+
+void main() {
+  testWidgets('el título queda debajo de la muesca', (tester) async {
+    await montarConMuesca(tester);
+    expect(tester.getTopLeft(find.byKey(const Key('titulo'))).dy, greaterThanOrEqualTo(47));
+  });
+
+  testWidgets('el botón queda encima de la barra de gestos', (tester) async {
+    await montarConMuesca(tester);
+    expect(tester.getBottomLeft(find.byKey(const Key('empezar'))).dy, lessThanOrEqualTo(844 - 34));
+  });
+}
+```
+
+```flutter solucion para="m9l1-safearea"
+import 'package:flutter/material.dart';
+
+class Bienvenida extends StatelessWidget {
+  const Bienvenida({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SafeArea(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('Librería El Faro', key: Key('titulo')),
+            const Spacer(),
+            FilledButton(
+              key: const Key('empezar'),
+              onPressed: () {},
+              child: const Text('Empezar'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+`SafeArea` tiene `top`, `bottom`, `left` y `right` para desactivar un lado: una imagen de portada puede ir debajo de la muesca a propósito (`top: false`) mientras el texto sí la respeta.
+
+## Resumen para tu proyecto
+
+1. Define los cortes (600 y 840) en un solo archivo y decide la navegación con `MediaQuery.sizeOf`.
+2. Guarda el destino seleccionado una sola vez; cambia solo el widget que lo dibuja.
+3. Adapta detalles por plataforma con `Theme.of(context).platform`; usa `kIsWeb` antes de tocar algo nativo.
+4. En escritorio: hover que no esconda acciones, atajos con foco, densidad compacta.
+5. Toda pantalla sin `AppBar` lleva `SafeArea`.
+
+En la próxima lección vas a cruzar la frontera hacia el código nativo de cada plataforma.
+
+<Quiz preguntas={[
+  {
+    p: "Una tableta Android en vertical mide 700 px de ancho. Según Material 3, ¿qué navegación le corresponde?",
+    opciones: ["`NavigationBar`, porque es Android", "`NavigationRail`, porque es medium (600 a 839 px)", "`NavigationRail` extendido, porque es una tableta"],
+    correcta: 1,
+    explicacion: "La navegación se decide por el ancho, no por la plataforma ni por el tipo de dispositivo. 700 px está en la clase medium."
+  },
+  {
+    p: "Quieres que una prueba vea el ícono de iOS sin afectar a otras pruebas ni olvidarte de restaurar nada. ¿Cuál es la opción más segura?",
+    opciones: ["`debugDefaultTargetPlatformOverride = TargetPlatform.iOS` al inicio", "`variant: TargetPlatformVariant.only(TargetPlatform.iOS)` en el `testWidgets`", "`Platform.isIOS` en el widget"],
+    correcta: 1,
+    explicacion: "La variante fija la plataforma y la restaura sola al terminar. El override manual exige volver a `null` dentro de la prueba, y `Platform.isIOS` depende de la máquina donde corre la prueba."
+  },
+  {
+    p: "Agregas `CallbackShortcuts` alrededor de una pantalla sin campos de texto y Ctrl+S no hace nada. ¿Por qué?",
+    opciones: ["`CallbackShortcuts` solo funciona en escritorio", "Ningún widget debajo tiene el foco, así que los eventos de teclado no le llegan", "Hay que usar `Shortcuts` y `Actions`, `CallbackShortcuts` está obsoleto"],
+    correcta: 1,
+    explicacion: "Los eventos de teclado suben desde el nodo con foco. Un `Focus(autofocus: true)` debajo del `CallbackShortcuts` lo resuelve."
+  },
+  {
+    p: "Tu app web se abre en Chrome sobre Windows. ¿Qué devuelve `defaultTargetPlatform`?",
+    opciones: ["`TargetPlatform.windows`", "Lanza un error, en web no existe", "`TargetPlatform.android`"],
+    correcta: 0,
+    explicacion: "En web devuelve el sistema del navegador. Para saber que estás en web usa `kIsWeb`."
+  },
+  {
+    p: "Quitas el `AppBar` de la pantalla de inicio de sesión para que se vea más limpia. ¿Qué pasa en un iPhone con isla?",
+    opciones: ["Nada, el `Scaffold` siempre respeta la zona segura", "El contenido empieza en y = 0 y queda debajo de la isla, hace falta `SafeArea`", "Flutter agrega un `AppBar` vacío automáticamente"],
+    correcta: 1,
+    explicacion: "El que consumía el relleno superior era el `AppBar`. Sin él, el cuerpo empieza arriba del todo."
+  }
+]} />

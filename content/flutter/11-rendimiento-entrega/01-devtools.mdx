@@ -1,0 +1,469 @@
+---
+titulo: Medir antes de optimizar con DevTools
+resumen: Los modos debug, profile y release y por qué solo se mide en profile, cómo abrir Flutter DevTools y qué mirar en el inspector, Performance, CPU, Memory, Network y Logging, y cómo marcar tus propias secciones con dart:developer.
+minutos: 35
+tarjetas:
+  - id: m11-medir-en-profile
+    frente: "¿Por qué no se mide el rendimiento en modo debug?"
+    reverso: "Porque debug corre con JIT, `assert` activos y servicios para hot reload: es varias veces más lento que release. Se mide con `flutter run --profile` en un dispositivo físico, que compila AOT como release y conserva lo necesario para DevTools."
+  - id: m11-presupuesto-frame
+    frente: "¿Cuánto tiempo tiene un frame a 60 Hz y qué hilos deben cumplirlo?"
+    reverso: "Unos 16 ms (8 ms a 120 Hz). Tanto el hilo de UI (build, layout, paint en Dart) como el hilo raster (convertir eso en píxeles en la GPU) deben terminar dentro de ese tiempo; si uno se pasa, hay jank."
+  - id: m11-fuga-snapshots
+    frente: "¿Cómo encuentras una fuga de memoria con la pestaña Memory?"
+    reverso: "Tomas un heap snapshot, abres y cierras la pantalla sospechosa varias veces, fuerzas un GC, tomas otro snapshot y comparas: si las instancias de su State siguen creciendo, algo las retiene (un timer, una suscripción o un listener sin cerrar)."
+  - id: m11-timeline-sync
+    frente: "¿Cómo marcas una sección de tu código para verla en la pestaña Performance?"
+    reverso: "Con `Timeline.startSync('nombre')` y `Timeline.finishSync()` de `dart:developer`, cerrando en un `finally`, o con `Timeline.timeSync('nombre', () => ...)`, que hace el `try`/`finally` por ti."
+  - id: m11-isolate-en-testwidgets
+    frente: "¿Por qué un `Isolate.run` no termina dentro de un `testWidgets` si no haces nada especial?"
+    reverso: "Porque `testWidgets` corre con un reloj falso y el otro isolate responde en tiempo real. Hay que dejar pasar tiempo real con `await tester.runAsync(...)` y luego `await tester.pump()`."
+---
+
+En el módulo 10 aprendiste a comprobar que tu app hace lo correcto. Este módulo trata de que lo haga rápido y de llevarla a las manos de la gente. Empieza por la regla que más tiempo ahorra: no optimices lo que no mediste. La intuición falla mucho con el rendimiento; un widget que parece caro casi nunca es el problema, y el problema real suele ser una línea que nadie miraba. Esta lección recorre los modos de compilación, las herramientas de Flutter DevTools y cómo marcar y medir tu propio código.
+
+## Debug, profile y release
+
+`flutter run` compila tu app en uno de tres modos:
+
+| Modo | Compilación | Para qué | DevTools |
+|---|---|---|---|
+| debug (por defecto) | JIT, con `assert` y comprobaciones | Desarrollar: hot reload, depurador, mensajes de error detallados | Todo, pero los tiempos no valen |
+| profile (`--profile`) | AOT, casi igual a release | Medir rendimiento | Performance, CPU, Memory, Network; sin depurador ni hot reload |
+| release (`--release`) | AOT, sin `assert` ni servicios de depuración | Publicar | No se conecta |
+
+Debug es lento a propósito. El código se compila sobre la marcha (JIT) para que el hot reload funcione, cada `assert` del framework se evalúa (y el framework tiene miles) y hay servicios extra corriendo. Una lista que se traba en debug puede ir perfecta en release, y una optimización que gana 5 ms en debug puede no ganar nada en release. Por eso los números solo valen en profile.
+
+```bash
+flutter run --profile
+```
+
+Hazlo en un dispositivo físico, y si puedes en el más modesto que piensas soportar. Los emuladores y simuladores no admiten el modo profile o no representan el rendimiento real: tu portátil tiene otra CPU y otra GPU.
+
+En el código puedes saber en qué modo corres con las constantes de `package:flutter/foundation.dart`: `kDebugMode`, `kProfileMode` y `kReleaseMode`. Son constantes, así que el compilador elimina las ramas que no aplican:
+
+```dart
+import 'package:flutter/foundation.dart';
+
+void registrarDetalle(String mensaje) {
+  if (kDebugMode) {
+    debugPrint(mensaje); // en release este bloque ni siquiera se compila
+  }
+}
+```
+
+## Abrir DevTools
+
+DevTools es una app web que se conecta al servicio de la VM de tu app en ejecución. No corre en el campus, así que esta parte la practicas en tu proyecto real. Tienes tres caminos:
+
+1. **VS Code.** Con la app corriendo (F5 o `flutter run --profile` desde la paleta), abre la paleta de comandos y elige "Flutter: Open DevTools". Puedes abrir cada pestaña dentro del propio editor o en el navegador.
+2. **Terminal.** `flutter run --profile` imprime una línea con la dirección de DevTools ("The Flutter DevTools debugger and profiler ... is available at: http://127.0.0.1:9100?uri=..."). Ábrela en Chrome. En la misma terminal, la tecla `v` la abre por ti.
+3. **DevTools suelto.** `dart devtools` levanta DevTools en `http://127.0.0.1:9100` y te pide la URI del servicio de la VM, que `flutter run` imprime al arrancar ("A Dart VM Service on ... is available at: http://127.0.0.1:XXXXX/..."). Sirve para conectarte a una app que ya estaba corriendo.
+
+Android Studio tiene además una ventana "Flutter DevTools" con el inspector integrado.
+
+<Nota tipo="clave">
+El inspector y el depurador se usan en debug. Performance, CPU y Memory se usan en profile. Mezclarlos es la fuente de la mayoría de las conclusiones equivocadas: mides en debug, ves 40 ms por frame y optimizas algo que en release ya iba bien.
+</Nota>
+
+## El inspector de widgets
+
+Es el árbol de widgets en vivo. Activas "Select Widget Mode", tocas algo en el dispositivo y el inspector salta a ese widget, con sus propiedades y su `RenderObject`. Es la forma más rápida de responder "¿de dónde sale este padding?" en una pantalla que no escribiste.
+
+La vista de layout (Layout Explorer) muestra, para el widget elegido, las restricciones que recibió del padre y el tamaño que eligió. Es la lección 5 del módulo 4 hecha gráfica: si un `Row` desborda, ves sus hijos, el espacio que pidió cada uno y la restricción máxima que los hizo chocar. En un `Row` o `Column` puedes cambiar `mainAxisAlignment` o el `flex` de un hijo desde ahí y ver el efecto sin tocar el código.
+
+La barra del inspector tiene interruptores que activan banderas de depuración sin recompilar: "Slow animations" (animaciones a 1/5 de velocidad), "Show guidelines" (dibuja los bordes y el padding de cada caja), "Highlight repaints" (lo verás abajo) y "Highlight oversized images" (invierte los colores de las imágenes decodificadas más grandes de lo que se muestran).
+
+## La pestaña Performance
+
+Aquí se mide el jank. Cada frame aparece como un par de barras:
+
+- **UI**: el tiempo del hilo donde corre tu Dart: `build`, layout y paint, más tus callbacks y lo que hagas en el event loop.
+- **Raster**: el tiempo del hilo que convierte la lista de dibujo en píxeles con la GPU.
+
+A 60 Hz el presupuesto es de unos 16 ms por frame (1000 / 60); a 120 Hz, unos 8 ms. Los dos hilos trabajan en paralelo sobre frames distintos, así que cada uno debe cumplir el presupuesto por separado. Un frame que se pasa se pinta en rojo, y si se repiten se percibe como tirones: eso es el **jank**.
+
+Qué te dice cada barra:
+
+- **UI alta**: estás haciendo demasiado en Dart por frame. Reconstrucciones de más, listas que construyen todos sus hijos, un `jsonDecode` grande en el hilo principal. Es el tema de la siguiente lección.
+- **Raster alta**: lo que pides dibujar es caro. Capas con `Opacity` sobre subárboles grandes, `saveLayer` (lo provocan algunos recortes y efectos), sombras y desenfoques, imágenes enormes.
+
+Al elegir un frame ves su línea de tiempo con los eventos que lo componen (`Build`, `Layout`, `Paint`, y los tuyos si los marcas). Las opciones de "Enhance tracing" agregan un evento por cada widget construido, cada layout y cada paint: cuestan rendimiento, pero dicen exactamente qué widget se reconstruyó en el frame lento. La pestaña "Frame Analysis" resume un frame elegido y sugiere causas.
+
+## CPU profiler
+
+Cuando ya sabes que un frame o una acción tarda, el profiler te dice en qué función. Pulsas "Record", haces la acción en el dispositivo y "Stop". El profiler muestrea la pila de llamadas cada pocos microsegundos y te lo muestra de tres formas:
+
+- **Bottom Up**: las funciones donde más tiempo se pasó, de abajo arriba. Empieza aquí.
+- **Call Tree**: el árbol desde `main` hacia abajo, con el tiempo total de cada rama.
+- **CPU Flame Chart**: el tiempo en el eje horizontal y la pila en el vertical; una barra ancha es una función que tardó.
+
+Activa "Hide Sdk" o filtra por tu paquete para no ahogarte en funciones del framework.
+
+## Memory: fugas y snapshots
+
+La gráfica muestra el heap de Dart en el tiempo y cuándo pasa el recolector de basura (GC). Que la memoria suba y baje es normal; que suba en escalones que nunca bajan, no.
+
+El procedimiento para una fuga sospechosa:
+
+1. Abre la pestaña "Diff Snapshots" y toma un snapshot.
+2. Abre y cierra la pantalla sospechosa diez veces.
+3. Pulsa el botón de GC y toma otro snapshot.
+4. Compara. Si ves diez instancias de `_DetalleProductoState` vivas cuando no hay ninguna pantalla abierta, algo las retiene.
+
+Elige la clase y DevTools te muestra la ruta de retención: quién apunta a ese objeto. Casi siempre es lo que viste en el módulo 4: un `Timer`, una `StreamSubscription` o un listener que nadie cerró en `dispose`. La pestaña "Trace Instances" cuenta cuántas instancias de una clase se crean entre dos momentos, útil para detectar objetos que se crean de más.
+
+## Network y Logging
+
+**Network** lista las peticiones HTTP hechas con `dart:io` (`HttpClient`), que es lo que usa `dio` en móvil y escritorio: método, URL, estado, tiempos, cabeceras y cuerpo. Sirve para ver que el interceptor del módulo 8 de verdad agregó el token, o que una pantalla hace la misma petición tres veces.
+
+**Logging** junta los eventos del framework (frames, GC) con lo que tú registras. `debugPrint` aparece ahí, pero `log` de `dart:developer` es mejor: lleva nombre, nivel y error, y puedes filtrar por nombre.
+
+```dart
+import 'dart:developer' as developer;
+
+void registrarFalloDePago(Object error, StackTrace pila) {
+  developer.log(
+    'No se pudo cobrar el pedido',
+    name: 'tienda.pagos',
+    level: 1000, // la escala de package:logging: 1000 es SEVERE
+    error: error,
+    stackTrace: pila,
+  );
+}
+```
+
+## Herramientas dentro de la app
+
+Tres banderas que activas desde el código, útiles cuando DevTools no está a mano:
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+
+void main() {
+  debugPrintRebuildDirtyWidgets = true; // imprime cada widget que se reconstruye
+  debugRepaintRainbowEnabled = true; // cada capa que se repinta cambia de color
+  runApp(const MaterialApp(
+    showPerformanceOverlay: true, // dos gráficas sobre la app
+    home: Scaffold(body: Center(child: Text('Tienda'))),
+  ));
+}
+```
+
+- **`showPerformanceOverlay`**: dibuja dos gráficas encima de la app. La de arriba es el hilo raster y la de abajo el hilo de UI; cada barra vertical es un frame y la línea horizontal es el presupuesto. Barras rojas son frames que se pasaron. Úsala en profile.
+- **`debugPrintRebuildDirtyWidgets`**: imprime en consola cada widget que se reconstruye en cada frame. Si tocas un botón y ves pasar cuarenta líneas, ya sabes por dónde empezar.
+- **`debugRepaintRainbowEnabled`**: pinta un borde de color alrededor de cada capa que se repinta, y lo cambia en cada repintado. Una zona que parpadea sin parar mientras solo debería cambiar un reloj te dice que falta un `RepaintBoundary` (siguiente lección).
+
+Las dos últimas son banderas de depuración: solo funcionan en debug, y sirven para encontrar el problema, no para medir cuánto cuesta.
+
+## Marcar tus propias secciones
+
+La línea de tiempo de Performance muestra los eventos del framework. Para ver tu código ahí (cuánto tarda `calcularDescuentos` dentro de un frame lento), márcalo con `Timeline` de `dart:developer`:
+
+```dart
+import 'dart:developer';
+
+List<int> ordenarPrecios(List<int> precios) {
+  Timeline.startSync('ordenarPrecios');
+  try {
+    return [...precios]..sort();
+  } finally {
+    Timeline.finishSync();
+  }
+}
+```
+
+`startSync` y `finishSync` tienen que ir en pareja: si el código de en medio lanza una excepción y no cierras la sección, la línea de tiempo queda con un evento abierto y las secciones siguientes se anidan mal. Por eso el `finally`. `Timeline.timeSync('ordenarPrecios', () => ...)` hace lo mismo en una línea, y para trabajo asíncrono existe `TimelineTask`, con `start` y `finish` que pueden quedar en lados distintos de un `await`. Fuera de una sesión de perfilado estas llamadas casi no cuestan, así que puedes dejarlas en el código.
+
+```flutter ejercicio id="m11l1-medir" titulo="Una sección que siempre se cierra"
+import 'dart:developer';
+
+// medir envuelve un trabajo en una sección del Timeline (la verías en la
+// pestaña Performance) y avisa cuánto tardó con informar.
+// Si el trabajo lanza, la sección queda abierta y nadie se entera de la
+// duración. Usa try/finally para cerrar la sección y avisar siempre, y deja
+// que la excepción siga su camino.
+T medir<T>(String nombre, T Function() trabajo, void Function(String nombre, Duration duracion) informar) {
+  final reloj = Stopwatch()..start();
+  Timeline.startSync(nombre);
+  final resultado = trabajo();
+  Timeline.finishSync();
+  informar(nombre, reloj.elapsed);
+  return resultado;
+}
+```
+
+```dart prueba para="m11l1-medir"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  test('devuelve el resultado e informa el nombre y la duración', () {
+    final avisos = <(String, Duration)>[];
+    final resultado = medir('ordenar', () {
+      final reloj = Stopwatch()..start();
+      while (reloj.elapsedMilliseconds < 20) {} // trabajo de 20 ms
+      return 42;
+    }, (nombre, duracion) => avisos.add((nombre, duracion)));
+
+    expect(resultado, 42);
+    expect(avisos, hasLength(1));
+    expect(avisos.single.$1, 'ordenar');
+    expect(avisos.single.$2.inMilliseconds, greaterThanOrEqualTo(20));
+  });
+
+  test('si el trabajo lanza, informa igual y la excepción llega al que llama', () {
+    final avisos = <String>[];
+    expect(
+      () => medir<int>('dividir', () => throw StateError('sin datos'), (nombre, _) => avisos.add(nombre)),
+      throwsStateError,
+    );
+    expect(avisos, ['dividir'], reason: 'la sección quedó abierta y no se informó la duración');
+  });
+}
+```
+
+```flutter solucion para="m11l1-medir"
+import 'dart:developer';
+
+T medir<T>(String nombre, T Function() trabajo, void Function(String nombre, Duration duracion) informar) {
+  final reloj = Stopwatch()..start();
+  Timeline.startSync(nombre);
+  try {
+    return trabajo();
+  } finally {
+    Timeline.finishSync();
+    informar(nombre, reloj.elapsed);
+  }
+}
+```
+
+La prueba no puede ver la línea de tiempo (para eso está DevTools), pero sí puede comprobar lo que depende del `finally`: que el aviso llega aunque el trabajo falle.
+
+## Comprobar que el hilo de UI queda libre
+
+En el módulo 3 moviste cálculos a otro isolate con `Isolate.run`. Ahora puedes comprobarlo como lo haría DevTools: mientras el cálculo corre, ¿el isolate principal sigue atendiendo su event loop? Un `Timer.periodic` de 1 ms es un buen termómetro. Si el cálculo bloquea el hilo, el timer no late ni una vez hasta que termina; si corre en otro isolate, late muchas veces mientras esperas. En una app, ese timer son los frames.
+
+```flutter ejercicio id="m11l1-isolate" titulo="Contar primos sin bloquear"
+import 'dart:isolate';
+
+int contarPrimos(int limite) {
+  var total = 0;
+  for (var n = 2; n < limite; n++) {
+    var esPrimo = true;
+    for (var d = 2; d * d <= n; d++) {
+      if (n % d == 0) {
+        esPrimo = false;
+        break;
+      }
+    }
+    if (esPrimo) total++;
+  }
+  return total;
+}
+
+// Hoy el conteo corre en el isolate principal: mientras cuenta, no se pinta
+// ningún frame. Haz que corra en otro isolate con Isolate.run.
+Future<int> contarPrimosSinBloquear(int limite) async {
+  return contarPrimos(limite);
+}
+```
+
+```dart prueba para="m11l1-isolate"
+import 'dart:async';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  test('devuelve la cantidad correcta de primos', () async {
+    expect(await contarPrimosSinBloquear(100), 25);
+  });
+
+  test('el isolate principal sigue atendiendo mientras cuenta', () async {
+    var latidos = 0;
+    final termometro = Timer.periodic(const Duration(milliseconds: 1), (_) => latidos++);
+    final reloj = Stopwatch()..start();
+
+    final total = await contarPrimosSinBloquear(1000000);
+
+    reloj.stop();
+    termometro.cancel();
+    print('Contó en ${reloj.elapsedMilliseconds} ms; el timer latió $latidos veces.');
+    expect(total, 78498);
+    expect(latidos, greaterThan(0), reason: 'el timer no latió: el conteo bloqueó el isolate principal');
+  });
+}
+```
+
+```flutter solucion para="m11l1-isolate"
+import 'dart:isolate';
+
+int contarPrimos(int limite) {
+  var total = 0;
+  for (var n = 2; n < limite; n++) {
+    var esPrimo = true;
+    for (var d = 2; d * d <= n; d++) {
+      if (n % d == 0) {
+        esPrimo = false;
+        break;
+      }
+    }
+    if (esPrimo) total++;
+  }
+  return total;
+}
+
+Future<int> contarPrimosSinBloquear(int limite) {
+  return Isolate.run(() => contarPrimos(limite));
+}
+```
+
+Fíjate en por qué el código inicial no pasa aunque la función sea `async`: el cuerpo de una función `async` corre de forma síncrona hasta el primer `await`, y aquí no hay ninguno. `async` cambia el tipo de retorno, no el hilo.
+
+### Isolates dentro de una prueba de widgets
+
+En una app, el resultado del isolate termina en la pantalla. En una prueba de widgets eso tiene una trampa: `testWidgets` corre con un reloj falso (lo viste con los timers en el módulo 4), pero el otro isolate es real y responde en tiempo real. Si solo haces `pump`, el resultado nunca llega. `tester.runAsync` ejecuta una función con el reloj real; dentro dejas pasar un poco de tiempo y después haces `pump` para que el `FutureBuilder` se entere.
+
+```flutter ejercicio id="m11l1-runasync" titulo="Un resumen que no congela la pantalla"
+import 'package:flutter/material.dart';
+
+int sumarConImpuesto(List<int> ventas) {
+  var total = 0;
+  for (final venta in ventas) {
+    total += venta * 116 ~/ 100;
+  }
+  return total;
+}
+
+// ResumenVentas calcula el total en initState, en el hilo de UI: con miles
+// de ventas, la pantalla se congela antes del primer frame.
+// Calcúlalo con Isolate.run, guarda el Future en el State y muéstralo con
+// un FutureBuilder: "Calculando..." mientras espera y "Total: N" al terminar.
+class ResumenVentas extends StatefulWidget {
+  const ResumenVentas({super.key, required this.ventas});
+
+  final List<int> ventas;
+
+  @override
+  State<ResumenVentas> createState() => _ResumenVentasState();
+}
+
+class _ResumenVentasState extends State<ResumenVentas> {
+  late final int _total;
+
+  @override
+  void initState() {
+    super.initState();
+    _total = sumarConImpuesto(widget.ventas);
+  }
+
+  @override
+  Widget build(BuildContext context) => Text('Total: $_total');
+}
+```
+
+```dart prueba para="m11l1-runasync"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('muestra Calculando... en el primer frame y el total al terminar', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: ResumenVentas(ventas: [100, 200])));
+    expect(find.text('Calculando...'), findsOneWidget, reason: 'el primer frame debe salir sin esperar el cálculo');
+
+    // El otro isolate trabaja con el reloj real: déjalo responder.
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 500)));
+    await tester.pump();
+    expect(find.text('Total: 348'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m11l1-runasync"
+import 'dart:isolate';
+
+import 'package:flutter/material.dart';
+
+int sumarConImpuesto(List<int> ventas) {
+  var total = 0;
+  for (final venta in ventas) {
+    total += venta * 116 ~/ 100;
+  }
+  return total;
+}
+
+class ResumenVentas extends StatefulWidget {
+  const ResumenVentas({super.key, required this.ventas});
+
+  final List<int> ventas;
+
+  @override
+  State<ResumenVentas> createState() => _ResumenVentasState();
+}
+
+class _ResumenVentasState extends State<ResumenVentas> {
+  late final Future<int> _total;
+
+  @override
+  void initState() {
+    super.initState();
+    final ventas = widget.ventas; // copia local: la closure no debe capturar el State
+    _total = Isolate.run(() => sumarConImpuesto(ventas));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<int>(
+      future: _total,
+      builder: (context, foto) {
+        if (!foto.hasData) return const Text('Calculando...');
+        return Text('Total: ${foto.data}');
+      },
+    );
+  }
+}
+```
+
+<Nota tipo="cuidado">
+La copia local de `widget.ventas` no es estética. Si escribes `Isolate.run(() => sumarConImpuesto(widget.ventas))`, la closure captura `this` (el State), y con él su elemento y el árbol entero, que contiene objetos que no se pueden enviar a otro isolate. El `Future` falla con `Invalid argument(s): Illegal argument in isolate message: object is unsendable`, seguido de la clase que lo impidió y de la ruta hasta ella, que termina en `field this in _ResumenVentasState.initState.<anonymous closure>`. Extrae a variables locales justo lo que el isolate necesita.
+</Nota>
+
+## Qué viene
+
+Ya sabes dónde mirar. La siguiente lección trata lo que encontrarás casi siempre en la barra de UI: reconstrucciones de más, listas que construyen de todo e imágenes demasiado grandes, y cómo reducirlas con pruebas que cuentan cuántas veces se construye un widget.
+
+<Quiz preguntas={[
+  {
+    p: "En debug, una pantalla tarda 35 ms por frame en tu teléfono. ¿Qué haces primero?",
+    opciones: ["Optimizar los widgets más grandes de la pantalla", "Medir con `flutter run --profile` en el mismo teléfono", "Probar en el emulador para descartar el teléfono"],
+    correcta: 1,
+    explicacion: "Debug es varias veces más lento que release por el JIT y los `assert`. Solo profile en un dispositivo físico da números que valen."
+  },
+  {
+    p: "En la pestaña Performance, los frames lentos tienen la barra de UI corta y la de raster muy alta. ¿Dónde buscas?",
+    opciones: ["En los `build` que se reconstruyen de más", "En lo que se dibuja: opacidades sobre subárboles grandes, sombras, desenfoques, imágenes enormes", "En las peticiones de red de la pantalla"],
+    correcta: 1,
+    explicacion: "El hilo raster convierte la lista de dibujo en píxeles. Si es el que se pasa, el problema es qué dibujas, no cuánto Dart corre."
+  },
+  {
+    p: "Tras abrir y cerrar diez veces una pantalla y forzar un GC, el snapshot muestra diez instancias de su State. ¿Qué es lo más probable?",
+    opciones: ["El GC de Dart todavía no las alcanzó", "Algo las retiene: un timer, una suscripción o un listener sin cerrar en `dispose`", "Es el comportamiento normal de los StatefulWidget"],
+    correcta: 1,
+    explicacion: "Después de forzar un GC, un State sin referencias desaparece. Si sigue ahí, la ruta de retención te dirá quién lo sostiene, casi siempre un recurso sin liberar."
+  },
+  {
+    p: "Cambias `int calcular()` por `Future<int> calcular() async` sin agregar ningún `await` ni isolate. ¿Deja de bloquear la interfaz?",
+    opciones: ["Sí, las funciones `async` corren en segundo plano", "No, el cuerpo corre síncrono hasta el primer `await` y ocupa el mismo hilo", "Solo si la llamas con `await`"],
+    correcta: 1,
+    explicacion: "`async` envuelve el resultado en un Future, pero no cambia de hilo. Para sacar trabajo de CPU del isolate principal hace falta `Isolate.run` o `compute`."
+  },
+  {
+    p: "Marcas una sección con `Timeline.startSync` y `Timeline.finishSync`. ¿Por qué el `finishSync` va en un `finally`?",
+    opciones: ["Porque `finishSync` es asíncrono", "Para que la sección se cierre aunque el código de en medio lance una excepción", "Porque sin `finally` no compila"],
+    correcta: 1,
+    explicacion: "Si el código lanza y no cierras, la línea de tiempo queda con una sección abierta y las siguientes se anidan mal. `Timeline.timeSync` hace ese `try`/`finally` por ti."
+  }
+]} />

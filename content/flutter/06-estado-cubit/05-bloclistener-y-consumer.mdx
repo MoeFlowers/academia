@@ -1,0 +1,734 @@
+---
+titulo: BlocListener y BlocConsumer
+resumen: Efectos de una sola vez (SnackBar, navegar, abrir un diálogo) con BlocListener y listenWhen, por qué no van en el builder, BlocConsumer para dibujar y reaccionar a la vez, y MultiBlocListener para escuchar varios Cubits.
+minutos: 30
+tarjetas:
+  - id: m6-efecto-fuera-de-builder
+    frente: "¿Por qué no se muestra un SnackBar dentro del `builder` de un `BlocBuilder`?"
+    reverso: "Porque el `builder` describe la interfaz y puede correr muchas veces (cada vez que el padre se reconstruye) o saltarse estados (dos `emit` en el mismo fotograma dan un solo build). El efecto se repetiría o se perdería."
+  - id: m6-bloclistener-uno-por-estado
+    frente: "¿Cuántas veces llama `BlocListener` a su `listener`?"
+    reverso: "Una por cada estado nuevo que emite el Cubit, aunque lleguen en el mismo fotograma. No lo llama para el estado que el Cubit ya tenía al suscribirse."
+  - id: m6-listenwhen
+    frente: "¿Para qué sirve `listenWhen: (previo, actual) => ...`?"
+    reverso: "Para reaccionar solo a ciertas transiciones, por ejemplo `previo is! LoginExitoso && actual is LoginExitoso`. Si devuelve `false`, el `listener` no corre para ese cambio."
+  - id: m6-blocconsumer
+    frente: "¿Qué es `BlocConsumer`?"
+    reverso: "Un `BlocBuilder` y un `BlocListener` del mismo Cubit en un solo widget: tiene `builder`, `listener`, `buildWhen` y `listenWhen`."
+  - id: m6-multibloclistener
+    frente: "¿Cómo escuchas dos Cubits distintos sin anidar `BlocListener` dentro de `BlocListener`?"
+    reverso: "Con `MultiBlocListener(listeners: [BlocListener<A, EstadoA>(...), BlocListener<B, EstadoB>(...)], child: ...)`. Los listeners de la lista no llevan `child`."
+---
+
+Con `BlocBuilder` dibujas el estado. Pero hay cosas que no son dibujar: mostrar un SnackBar cuando una carga falla, ir a otra pantalla cuando el login termina, abrir un diálogo de confirmación. Son **efectos**: deben ocurrir una vez, en el momento en que el estado cambia, y no cada vez que Flutter decide reconstruir. Esta lección explica por qué no caben en `builder`, cómo los resuelve `BlocListener` y cómo combinarlo con lo que ya sabes. En tu proyecto, toda pantalla con un formulario o una carga va a necesitar al menos uno.
+
+## Por qué no en el builder
+
+La tentación es escribir el efecto donde ya tienes el estado:
+
+```dart
+BlocBuilder<StockCubit, int>(
+  builder: (context, unidades) {
+    if (unidades == 0) {
+      // MAL: un efecto dentro de builder.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Producto agotado')),
+        );
+      });
+    }
+    return Text('Quedan $unidades');
+  },
+)
+```
+
+El `addPostFrameCallback` está porque llamar a `showSnackBar` en mitad de un `build` falla con `The showSnackBar() method cannot be called during build.` Ese error es la primera señal de que el sitio está mal; aplazar la llamada lo silencia, pero no arregla el problema de fondo.
+
+En el módulo 4 viste que `build` describe la interfaz y no debe tener efectos, porque Flutter lo llama cuando quiere. Aquí eso se nota de dos maneras:
+
+1. **El efecto se repite.** Si el padre se reconstruye (gira el teléfono, aparece el teclado, cambia el tema), el `builder` vuelve a correr con `unidades == 0` y encola otro SnackBar. El usuario ve "Producto agotado" dos, tres veces.
+2. **El efecto se pierde.** Si el Cubit emite dos estados seguidos en el mismo fotograma, `BlocBuilder` solo dibuja el último: con 5 como estado inicial, dos `emit` seguidos (6 y 7) dan un único build con 7. Un efecto ligado al 6 nunca ocurre. Lo comprobé con un `listener` y un `builder` que anotan lo que reciben:
+
+```
+inicial  oídos []      construidos [5]
+tras dos oídos [6, 7]  construidos [5, 7]
+```
+
+La primera columna es la de `BlocListener`, que es justo lo que necesitas para un efecto: una llamada por cada estado nuevo, ni más ni menos.
+
+## BlocListener
+
+```dart
+BlocListener<CatalogoCubit, EstadoCatalogo>(
+  listener: (context, estado) {
+    if (estado is CatalogoError) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(estado.mensaje)),
+      );
+    }
+  },
+  child: const ListaCatalogo(),
+)
+```
+
+- `listener` recibe un `context` y el estado nuevo. No devuelve nada: no dibuja. Lo que dibuja es `child`, que no se reconstruye por el listener.
+- Se llama **una vez por cada estado nuevo** que emite el Cubit, fuera del `build`, así que puedes llamar a `showSnackBar`, `Navigator.push` o `showDialog` directamente.
+- **No se llama con el estado inicial.** Si el Cubit ya estaba en `CatalogoError` cuando el listener se montó, no hay aviso. Casi siempre es lo que quieres (no repetir un error viejo al volver a una pantalla), pero tenlo presente si un efecto "no sale".
+
+### listenWhen
+
+Igual que `buildWhen`, `listenWhen` recibe el estado anterior y el nuevo. Úsalo para reaccionar a una **transición**, no a un estado:
+
+```dart
+BlocListener<StockCubit, int>(
+  listenWhen: (previo, actual) => previo > 0 && actual == 0,
+  listener: (context, _) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Producto agotado')),
+    );
+  },
+  child: const DetalleProducto(),
+)
+```
+
+Así el `listener` queda limpio (solo el efecto) y la condición se lee en una línea. Con estados sellados (lección 3) suele bastar con el tipo: `listenWhen: (_, actual) => actual is LoginExitoso`.
+
+<Nota tipo="clave">
+Un estado describe "cómo está la pantalla"; un efecto es "algo que pasó". Si te descubres agregando al estado un campo como `mostrarAviso: true` para luego ponerlo en `false`, estás guardando un evento en el estado. Deja el estado como está (`CatalogoError`) y deja que `BlocListener` convierta la transición en efecto.
+</Nota>
+
+```flutter ejercicio id="m6l5-snackbar" titulo="Un SnackBar cuando la carga falla"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+sealed class EstadoCatalogo {
+  const EstadoCatalogo();
+}
+
+final class CatalogoCargando extends EstadoCatalogo {
+  const CatalogoCargando();
+}
+
+final class CatalogoListo extends EstadoCatalogo {
+  const CatalogoListo(this.libros);
+  final List<String> libros;
+}
+
+final class CatalogoError extends EstadoCatalogo {
+  const CatalogoError(this.mensaje);
+  final String mensaje;
+}
+
+class CatalogoCubit extends Cubit<EstadoCatalogo> {
+  CatalogoCubit(this._cargar) : super(const CatalogoCargando());
+
+  final Future<List<String>> Function() _cargar;
+
+  Future<void> cargar() async {
+    emit(const CatalogoCargando());
+    try {
+      emit(CatalogoListo(await _cargar()));
+    } catch (_) {
+      emit(const CatalogoError('No se pudo cargar el catálogo'));
+    }
+  }
+}
+
+// Cuando el Cubit pasa a CatalogoError, muestra un SnackBar con estado.mensaje.
+// Usa un BlocListener (con listenWhen) alrededor del BlocBuilder. No toques el builder.
+class PantallaCatalogo extends StatelessWidget {
+  const PantallaCatalogo({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Catálogo')),
+      body: BlocBuilder<CatalogoCubit, EstadoCatalogo>(
+        builder: (context, estado) => switch (estado) {
+          CatalogoCargando() => const Center(child: CircularProgressIndicator()),
+          CatalogoListo(:final libros) => ListView(
+              children: [for (final libro in libros) ListTile(title: Text(libro))],
+            ),
+          CatalogoError() => Center(
+              child: TextButton(
+                onPressed: () => context.read<CatalogoCubit>().cargar(),
+                child: const Text('Reintentar'),
+              ),
+            ),
+        },
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m6l5-snackbar"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget pantalla(CatalogoCubit cubit) =>
+    BlocProvider.value(value: cubit, child: const MaterialApp(home: PantallaCatalogo()));
+
+void main() {
+  testWidgets('si la carga falla, aparece un SnackBar con el mensaje', (tester) async {
+    final cubit = CatalogoCubit(() async => throw Exception('sin red'));
+    addTearDown(cubit.close);
+    await tester.pumpWidget(pantalla(cubit));
+
+    await cubit.cargar();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 750));
+
+    expect(find.byType(SnackBar), findsOneWidget);
+    expect(find.text('No se pudo cargar el catálogo'), findsOneWidget);
+    expect(find.text('Reintentar'), findsOneWidget);
+  });
+
+  testWidgets('si la carga sale bien, no hay SnackBar', (tester) async {
+    final cubit = CatalogoCubit(() async => ['Cien años de soledad', 'Rayuela']);
+    addTearDown(cubit.close);
+    await tester.pumpWidget(pantalla(cubit));
+
+    await cubit.cargar();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 750));
+
+    expect(find.text('Rayuela'), findsOneWidget);
+    expect(find.byType(SnackBar), findsNothing);
+  });
+}
+```
+
+```flutter solucion para="m6l5-snackbar"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+sealed class EstadoCatalogo {
+  const EstadoCatalogo();
+}
+
+final class CatalogoCargando extends EstadoCatalogo {
+  const CatalogoCargando();
+}
+
+final class CatalogoListo extends EstadoCatalogo {
+  const CatalogoListo(this.libros);
+  final List<String> libros;
+}
+
+final class CatalogoError extends EstadoCatalogo {
+  const CatalogoError(this.mensaje);
+  final String mensaje;
+}
+
+class CatalogoCubit extends Cubit<EstadoCatalogo> {
+  CatalogoCubit(this._cargar) : super(const CatalogoCargando());
+
+  final Future<List<String>> Function() _cargar;
+
+  Future<void> cargar() async {
+    emit(const CatalogoCargando());
+    try {
+      emit(CatalogoListo(await _cargar()));
+    } catch (_) {
+      emit(const CatalogoError('No se pudo cargar el catálogo'));
+    }
+  }
+}
+
+class PantallaCatalogo extends StatelessWidget {
+  const PantallaCatalogo({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Catálogo')),
+      body: BlocListener<CatalogoCubit, EstadoCatalogo>(
+        listenWhen: (_, actual) => actual is CatalogoError,
+        listener: (context, estado) {
+          if (estado case CatalogoError(:final mensaje)) {
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(mensaje)));
+          }
+        },
+        child: BlocBuilder<CatalogoCubit, EstadoCatalogo>(
+          builder: (context, estado) => switch (estado) {
+            CatalogoCargando() => const Center(child: CircularProgressIndicator()),
+            CatalogoListo(:final libros) => ListView(
+                children: [for (final libro in libros) ListTile(title: Text(libro))],
+              ),
+            CatalogoError() => Center(
+                child: TextButton(
+                  onPressed: () => context.read<CatalogoCubit>().cargar(),
+                  child: const Text('Reintentar'),
+                ),
+              ),
+          },
+        ),
+      ),
+    );
+  }
+}
+```
+
+`listenWhen` ya garantiza que el estado es `CatalogoError`, pero el compilador no lo sabe: dentro del `listener` el tipo sigue siendo `EstadoCatalogo`. El `if case` con patrón (módulo 2) extrae `mensaje` y deja el código a prueba de que alguien cambie `listenWhen` mañana.
+
+## Navegar y abrir diálogos
+
+Navegar es el efecto de una sola vez por excelencia: si el login terminó, vas a la pantalla de inicio **una** vez. En el `listener` tienes un `context` montado, así que `Navigator.of(context)` funciona sin las precauciones de `mounted` del módulo 4:
+
+```dart
+listener: (context, estado) {
+  if (estado is LoginExitoso) {
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(builder: (_) => PantallaInicio(nombre: estado.nombre)),
+    );
+  }
+},
+```
+
+`pushReplacement` reemplaza la ruta del login en vez de apilar encima: al pulsar atrás en la pantalla de inicio, el usuario no vuelve al formulario. Con go_router (módulo 5) el equivalente es `context.go('/inicio')`.
+
+Un diálogo funciona igual, con una diferencia: `showDialog` devuelve un `Future` con la respuesta del usuario. Si después de esperarla vas a usar el `context`, ahí sí vuelve la regla del módulo 4: comprueba `context.mounted` después del `await`.
+
+```dart
+listener: (context, estado) async {
+  if (estado is CambiosSinGuardar) {
+    final salir = await showDialog<bool>(
+      context: context,
+      builder: (_) => const DialogoConfirmar(),
+    );
+    if (salir == true && context.mounted) Navigator.of(context).pop();
+  }
+},
+```
+
+## BlocConsumer
+
+Muchas pantallas dibujan el estado **y** reaccionan a él: un formulario de login muestra un indicador de carga mientras envía y navega cuando termina. Anidar un `BlocListener` y un `BlocBuilder` del mismo Cubit funciona, pero `BlocConsumer` los junta:
+
+```dart
+BlocConsumer<LoginCubit, EstadoLogin>(
+  listenWhen: (_, actual) => actual is LoginExitoso,
+  listener: (context, estado) { /* navegar */ },
+  buildWhen: (previo, actual) => actual is! LoginExitoso,
+  builder: (context, estado) { /* formulario o indicador */ },
+)
+```
+
+Tiene los cuatro parámetros y cada pareja funciona exactamente como en su widget por separado. Úsalo cuando las dos cosas dependen del mismo Cubit; si son Cubits distintos, sigue con widgets separados.
+
+```flutter ejercicio id="m6l5-login" titulo="Navegar cuando el login termina"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+sealed class EstadoLogin {
+  const EstadoLogin();
+}
+
+final class LoginInicial extends EstadoLogin {
+  const LoginInicial();
+}
+
+final class LoginEnviando extends EstadoLogin {
+  const LoginEnviando();
+}
+
+final class LoginExitoso extends EstadoLogin {
+  const LoginExitoso(this.nombre);
+  final String nombre;
+}
+
+final class LoginFallido extends EstadoLogin {
+  const LoginFallido(this.motivo);
+  final String motivo;
+}
+
+class LoginCubit extends Cubit<EstadoLogin> {
+  LoginCubit(this._autenticar) : super(const LoginInicial());
+
+  final Future<String> Function(String usuario, String clave) _autenticar;
+
+  Future<void> entrar(String usuario, String clave) async {
+    emit(const LoginEnviando());
+    try {
+      emit(LoginExitoso(await _autenticar(usuario, clave)));
+    } catch (_) {
+      emit(const LoginFallido('Usuario o clave incorrectos'));
+    }
+  }
+}
+
+class PantallaBienvenida extends StatelessWidget {
+  const PantallaBienvenida({super.key, required this.nombre});
+  final String nombre;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(body: Center(child: Text('Hola, $nombre')));
+  }
+}
+
+// Cuando el login termina bien, reemplaza esta pantalla por PantallaBienvenida
+// (sin que se pueda volver atrás al formulario). Cambia el BlocBuilder por un
+// BlocConsumer con listenWhen y navega en el listener.
+class PantallaLogin extends StatelessWidget {
+  const PantallaLogin({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: BlocBuilder<LoginCubit, EstadoLogin>(
+          builder: (context, estado) {
+            if (estado is LoginEnviando) return const CircularProgressIndicator();
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (estado case LoginFallido(:final motivo)) Text(motivo),
+                FilledButton(
+                  onPressed: () => context.read<LoginCubit>().entrar('ana', '1234'),
+                  child: const Text('Entrar'),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m6l5-login"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget app(LoginCubit cubit) =>
+    BlocProvider.value(value: cubit, child: const MaterialApp(home: PantallaLogin()));
+
+void main() {
+  testWidgets('muestra un indicador mientras envía', (tester) async {
+    final cubit = LoginCubit((_, _) => Future.delayed(const Duration(milliseconds: 300), () => 'Ana'));
+    addTearDown(cubit.close);
+    await tester.pumpWidget(app(cubit));
+
+    await tester.tap(find.text('Entrar'));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('si el login sale bien, va a la bienvenida sin poder volver', (tester) async {
+    final cubit = LoginCubit((_, _) => Future.delayed(const Duration(milliseconds: 300), () => 'Ana'));
+    addTearDown(cubit.close);
+    await tester.pumpWidget(app(cubit));
+
+    await tester.tap(find.text('Entrar'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Hola, Ana'), findsOneWidget);
+    final navegador = tester.state<NavigatorState>(find.byType(Navigator));
+    expect(navegador.canPop(), isFalse, reason: 'usa pushReplacement, no push');
+  });
+
+  testWidgets('si el login falla, se queda y muestra el motivo', (tester) async {
+    final cubit = LoginCubit((_, _) async => throw Exception('clave'));
+    addTearDown(cubit.close);
+    await tester.pumpWidget(app(cubit));
+
+    await tester.tap(find.text('Entrar'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Usuario o clave incorrectos'), findsOneWidget);
+    expect(find.byType(PantallaBienvenida), findsNothing);
+  });
+}
+```
+
+```flutter solucion para="m6l5-login"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+sealed class EstadoLogin {
+  const EstadoLogin();
+}
+
+final class LoginInicial extends EstadoLogin {
+  const LoginInicial();
+}
+
+final class LoginEnviando extends EstadoLogin {
+  const LoginEnviando();
+}
+
+final class LoginExitoso extends EstadoLogin {
+  const LoginExitoso(this.nombre);
+  final String nombre;
+}
+
+final class LoginFallido extends EstadoLogin {
+  const LoginFallido(this.motivo);
+  final String motivo;
+}
+
+class LoginCubit extends Cubit<EstadoLogin> {
+  LoginCubit(this._autenticar) : super(const LoginInicial());
+
+  final Future<String> Function(String usuario, String clave) _autenticar;
+
+  Future<void> entrar(String usuario, String clave) async {
+    emit(const LoginEnviando());
+    try {
+      emit(LoginExitoso(await _autenticar(usuario, clave)));
+    } catch (_) {
+      emit(const LoginFallido('Usuario o clave incorrectos'));
+    }
+  }
+}
+
+class PantallaBienvenida extends StatelessWidget {
+  const PantallaBienvenida({super.key, required this.nombre});
+  final String nombre;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(body: Center(child: Text('Hola, $nombre')));
+  }
+}
+
+class PantallaLogin extends StatelessWidget {
+  const PantallaLogin({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: BlocConsumer<LoginCubit, EstadoLogin>(
+          listenWhen: (_, actual) => actual is LoginExitoso,
+          listener: (context, estado) {
+            if (estado case LoginExitoso(:final nombre)) {
+              Navigator.of(context).pushReplacement(
+                MaterialPageRoute<void>(builder: (_) => PantallaBienvenida(nombre: nombre)),
+              );
+            }
+          },
+          builder: (context, estado) {
+            if (estado is LoginEnviando) return const CircularProgressIndicator();
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (estado case LoginFallido(:final motivo)) Text(motivo),
+                FilledButton(
+                  onPressed: () => context.read<LoginCubit>().entrar('ana', '1234'),
+                  child: const Text('Entrar'),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+```
+
+El login falso es una función que se inyecta por el constructor: la prueba decide si tarda, si responde un nombre o si lanza. Es la misma idea que el repositorio falso de la lección 3, en pequeño, y la que usarás con el repositorio real en el módulo 7.
+
+## Ver el error repetido
+
+El siguiente ejercicio parte del código "mal" del principio de la lección. La prueba reconstruye la pantalla (como cuando aparece el teclado) y cuenta cuántos SnackBars distintos llegan a mostrarse en 12 segundos de reloj falso.
+
+```flutter ejercicio id="m6l5-aviso" titulo="Un aviso que no se repita"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+class StockCubit extends Cubit<int> {
+  StockCubit(super.unidades);
+
+  void reservar() {
+    if (state > 0) emit(state - 1);
+  }
+}
+
+// El aviso "Producto agotado" sale otra vez cada vez que la pantalla se reconstruye.
+// Saca el efecto del builder: usa un BlocConsumer con listenWhen para que el aviso
+// salga una sola vez, cuando las unidades pasan a 0.
+class PantallaProducto extends StatelessWidget {
+  const PantallaProducto({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: BlocBuilder<StockCubit, int>(
+        builder: (context, unidades) {
+          if (unidades == 0) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(content: Text('Producto agotado')),
+              );
+            });
+          }
+          return Column(
+            children: [
+              Text('Quedan $unidades'),
+              FilledButton(
+                onPressed: unidades == 0 ? null : () => context.read<StockCubit>().reservar(),
+                child: const Text('Reservar'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m6l5-aviso"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+// Sin const a propósito: cada llamada entrega widgets nuevos y la pantalla se reconstruye.
+// ignore: prefer_const_constructors
+Widget app(StockCubit cubit) => BlocProvider.value(value: cubit, child: MaterialApp(home: PantallaProducto()));
+
+/// Avanza el reloj falso y devuelve cuántos SnackBars distintos se mostraron.
+Future<int> contarAvisos(WidgetTester tester, Duration total) async {
+  final vistos = <SnackBar>{};
+  for (var t = Duration.zero; t < total; t += const Duration(milliseconds: 100)) {
+    await tester.pump(const Duration(milliseconds: 100));
+    vistos.addAll(tester.widgetList<SnackBar>(find.byType(SnackBar)));
+  }
+  return vistos.length;
+}
+
+void main() {
+  testWidgets('al agotarse aparece el aviso', (tester) async {
+    final cubit = StockCubit(1);
+    addTearDown(cubit.close);
+    await tester.pumpWidget(app(cubit));
+
+    await tester.tap(find.text('Reservar'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 750));
+    expect(find.text('Quedan 0'), findsOneWidget);
+    expect(find.text('Producto agotado'), findsOneWidget);
+  });
+
+  testWidgets('reconstruir la pantalla no repite el aviso', (tester) async {
+    final cubit = StockCubit(1);
+    addTearDown(cubit.close);
+    await tester.pumpWidget(app(cubit));
+
+    await tester.tap(find.text('Reservar'));
+    await tester.pump();
+    await tester.pumpWidget(app(cubit));
+    await tester.pumpWidget(app(cubit));
+
+    expect(await contarAvisos(tester, const Duration(seconds: 12)), 1);
+  });
+}
+```
+
+```flutter solucion para="m6l5-aviso"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+class StockCubit extends Cubit<int> {
+  StockCubit(super.unidades);
+
+  void reservar() {
+    if (state > 0) emit(state - 1);
+  }
+}
+
+class PantallaProducto extends StatelessWidget {
+  const PantallaProducto({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: BlocConsumer<StockCubit, int>(
+        listenWhen: (previo, actual) => previo > 0 && actual == 0,
+        listener: (context, _) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Producto agotado')),
+          );
+        },
+        builder: (context, unidades) {
+          return Column(
+            children: [
+              Text('Quedan $unidades'),
+              FilledButton(
+                onPressed: unidades == 0 ? null : () => context.read<StockCubit>().reservar(),
+                child: const Text('Reservar'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+}
+```
+
+Con el código inicial, la prueba cuenta 3 avisos: uno por el cambio de estado y uno por cada reconstrucción. Con el listener, 1. Y fíjate que la solución no necesita `addPostFrameCallback`: el `listener` corre fuera del `build`.
+
+## MultiBlocListener
+
+Una pantalla puede tener que reaccionar a varios Cubits: el de la sesión (si caduca, volver al login) y el del carrito (si falla el pago, avisar). Anidar listeners funciona pero se lee mal. `MultiBlocListener` los aplana:
+
+```dart
+MultiBlocListener(
+  listeners: [
+    BlocListener<SesionCubit, EstadoSesion>(
+      listenWhen: (_, actual) => actual is SesionCaducada,
+      listener: (context, _) => Navigator.of(context).popUntil((ruta) => ruta.isFirst),
+    ),
+    BlocListener<CarritoCubit, EstadoCarrito>(
+      listenWhen: (_, actual) => actual.error != null,
+      listener: (context, estado) => ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(estado.error!))),
+    ),
+  ],
+  child: const PantallaCarrito(),
+)
+```
+
+Los `BlocListener` de la lista no llevan `child`: `MultiBlocListener` los anida por ti y pone el `child` al final. Es azúcar sintáctico, el comportamiento es idéntico a anidarlos a mano. La próxima lección presenta su pariente para proveer varios Cubits, `MultiBlocProvider`.
+
+<Quiz preguntas={[
+  {
+    p: "Quieres ir a la pantalla de inicio cuando el login termina bien. ¿Dónde llamas a `Navigator.pushReplacement`?",
+    opciones: ["En el `builder` de un `BlocBuilder`, cuando el estado es `LoginExitoso`", "En el `listener` de un `BlocListener` o `BlocConsumer`", "En el método `entrar` del `LoginCubit`"],
+    correcta: 1,
+    explicacion: "Navegar es un efecto de una sola vez y va en un listener. En el `builder` se repetiría con cada reconstrucción; el Cubit no debe conocer el `Navigator` ni el `BuildContext`."
+  },
+  {
+    p: "Un `CatalogoCubit` ya está en `CatalogoError` cuando montas un `BlocListener` que muestra un SnackBar en los errores. ¿Qué ves?",
+    opciones: ["El SnackBar, en cuanto se monta", "Nada hasta que el Cubit emita un estado nuevo", "Un error, porque el listener exige un estado inicial distinto"],
+    correcta: 1,
+    explicacion: "`BlocListener` no llama al `listener` con el estado que el Cubit ya tenía; solo con los estados nuevos."
+  },
+  {
+    p: "El Cubit hace `emit(a)` y `emit(b)` seguidos, en el mismo fotograma. ¿Qué reciben un `BlocListener` y un `BlocBuilder` suscritos a él?",
+    opciones: ["Los dos reciben `a` y `b`", "El listener recibe `a` y `b`; el builder dibuja una vez, con `b`", "Los dos reciben solo `b`"],
+    correcta: 1,
+    explicacion: "El listener se llama por cada estado. El builder marca el widget para reconstruir y Flutter dibuja una vez por fotograma, con el último estado."
+  },
+  {
+    p: "¿Qué diferencia hay entre anidar un `BlocListener` y un `BlocBuilder` del mismo Cubit y usar un `BlocConsumer`?",
+    opciones: ["`BlocConsumer` escucha antes de dibujar y evita el doble build", "Ninguna de comportamiento: `BlocConsumer` los junta en un widget con `listener`, `builder`, `listenWhen` y `buildWhen`", "`BlocConsumer` solo admite estados sellados"],
+    correcta: 1,
+    explicacion: "Es una comodidad para el caso común de dibujar y reaccionar al mismo Cubit. Cada parámetro funciona igual que en su widget por separado."
+  }
+]} />

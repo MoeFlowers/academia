@@ -1,0 +1,689 @@
+---
+titulo: Temas claro y oscuro
+resumen: Cómo darle a toda la app un aspecto propio desde un solo lugar con ThemeData y ColorScheme.fromSeed, usar roles de color en vez de colores fijos, soportar modo oscuro y guardar tus propios tokens con ThemeExtension.
+minutos: 35
+tarjetas:
+  - id: m5-fromseed
+    frente: "¿Qué hace `ColorScheme.fromSeed(seedColor: c, brightness: b)`?"
+    reverso: "Genera los roles de color de Material 3 (primary, onPrimary, surface, surfaceContainer, error...) a partir de un solo color, con contraste correcto entre cada color y su `on`. Con `Brightness.dark` genera la versión oscura de la misma paleta."
+  - id: m5-roles-on
+    frente: "¿Qué significa el prefijo `on` en `onPrimary` u `onSurface`?"
+    reverso: "Es el color del texto y los íconos que van encima del color base. Si el fondo es `primary`, el texto es `onPrimary`. Usar los pares garantiza contraste en claro y en oscuro."
+  - id: m5-thememode
+    frente: "¿Qué decide `themeMode` en `MaterialApp`?"
+    reverso: "Cuál de los dos temas usar: `ThemeMode.system` (el valor por defecto) sigue el brillo del sistema; `ThemeMode.light` y `ThemeMode.dark` lo fuerzan. El tema oscuro va en `darkTheme`."
+  - id: m5-tema-por-componente
+    frente: "¿Dónde cambias la forma de todos los `FilledButton` de la app a la vez?"
+    reverso: "En `ThemeData(filledButtonTheme: FilledButtonThemeData(style: FilledButton.styleFrom(...)))`. Cada componente tiene su tema (`cardTheme`, `inputDecorationTheme`, `appBarTheme`...)."
+  - id: m5-themeextension
+    frente: "¿Para qué sirve `ThemeExtension<T>` y qué dos métodos exige?"
+    reverso: "Para agregar al tema tokens propios que Material no tiene (un color de oferta, un espaciado). Exige `copyWith` y `lerp` (para animar el cambio de tema). Se registra en `ThemeData(extensions: [...])` y se lee con `Theme.of(context).extension<T>()`."
+---
+
+En la lección anterior usaste los componentes tal como vienen: un `FilledButton` morado, un AppBar del color de la superficie. Una app real tiene su paleta, su tipografía y un modo oscuro, y no se consigue pasando `color:` a cada widget: eso se rompe la primera vez que alguien cambia la marca o activa el modo oscuro del teléfono. En Flutter el aspecto se define una vez, en un `ThemeData`, y cada componente lo lee del árbol con el mecanismo de widgets heredados que viste en el módulo 4 (`Theme.of(context)`, igual que `MediaQuery.of`).
+
+## ThemeData y ColorScheme.fromSeed
+
+`MaterialApp` recibe un `ThemeData` en `theme` y lo pone en el árbol para todas las pantallas:
+
+```dart
+MaterialApp(
+  theme: ThemeData(
+    colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
+  ),
+  home: const Inicio(),
+)
+```
+
+Desde Flutter 3.16, `useMaterial3` es `true` por defecto, así que no hace falta escribirlo. Si lo ves en un proyecto como `useMaterial3: false`, ese proyecto sigue en Material 2 y nada de esta lección se verá igual.
+
+`ColorScheme.fromSeed` es la pieza clave. Material 3 no trabaja con "el color de la marca" sino con unos treinta **roles** de color, y `fromSeed` los calcula todos a partir de uno solo, cuidando que cada par tenga contraste suficiente. No tienes que elegir a mano el gris de las tarjetas ni el color del texto sobre un botón.
+
+```dart
+final esquema = ColorScheme.fromSeed(
+  seedColor: const Color(0xFF00897B),
+  brightness: Brightness.light, // el valor por defecto
+  dynamicSchemeVariant: DynamicSchemeVariant.tonalSpot, // el valor por defecto: tonos suaves
+);
+```
+
+El color que resulta como `primary` no es exactamente la semilla: es un tono de su misma familia elegido para que funcione con el resto. Si la marca exige un color exacto en un rol, ajústalo después con `copyWith(primary: ...)`, o prueba `DynamicSchemeVariant.fidelity`, que se acerca más a la semilla.
+
+Sin `colorScheme`, el tema de Material 3 usa una paleta morada (la `primary` de un `FilledButton` sin tema es `Color(0xff6750a4)`). Si tu app se ve morada, olvidaste el esquema.
+
+```flutter ejercicio id="m5l2-semilla" titulo="Una paleta desde una semilla"
+import 'package:flutter/material.dart';
+
+// La tienda usa el tema por defecto (morado). Haz que temaClaro()
+// devuelva un ThemeData cuyo colorScheme salga de
+// ColorScheme.fromSeed con Colors.teal como semilla.
+ThemeData temaClaro() => ThemeData();
+
+class AppTienda extends StatelessWidget {
+  const AppTienda({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      theme: temaClaro(),
+      home: Scaffold(
+        appBar: AppBar(title: const Text('Tienda')),
+        body: Center(
+          child: FilledButton(onPressed: () {}, child: const Text('Comprar')),
+        ),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m5l2-semilla"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  final esperado = ColorScheme.fromSeed(seedColor: Colors.teal);
+
+  testWidgets('el tema usa la paleta generada desde teal', (tester) async {
+    await tester.pumpWidget(const AppTienda());
+    final tema = Theme.of(tester.element(find.text('Comprar')));
+    expect(tema.colorScheme.primary, esperado.primary);
+    expect(tema.colorScheme.surface, esperado.surface);
+  });
+
+  testWidgets('el FilledButton se pinta con primary sin pasarle color', (tester) async {
+    await tester.pumpWidget(const AppTienda());
+    final fondo = tester.widget<Material>(
+      find.descendant(of: find.byType(FilledButton), matching: find.byType(Material)),
+    );
+    expect(fondo.color, esperado.primary);
+  });
+}
+```
+
+```flutter solucion para="m5l2-semilla"
+import 'package:flutter/material.dart';
+
+ThemeData temaClaro() => ThemeData(
+  colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
+);
+
+class AppTienda extends StatelessWidget {
+  const AppTienda({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      theme: temaClaro(),
+      home: Scaffold(
+        appBar: AppBar(title: const Text('Tienda')),
+        body: Center(
+          child: FilledButton(onPressed: () {}, child: const Text('Comprar')),
+        ),
+      ),
+    );
+  }
+}
+```
+
+La prueba lee el tema con `Theme.of(tester.element(...))`: `tester.element` devuelve el `BuildContext` de un widget encontrado, y con él puedes llamar a cualquier `of` igual que dentro de un `build`.
+
+## Roles de color
+
+Estos son los roles que más vas a usar. Cada color base tiene su `on`, el color del texto y los íconos que van encima:
+
+| Rol | Para qué | Texto encima |
+|---|---|---|
+| `primary` | Acciones principales: `FilledButton`, interruptor activo, indicador de progreso | `onPrimary` |
+| `primaryContainer`, `secondaryContainer` | Fondos destacados pero suaves: una tarjeta seleccionada, el `FilledButton.tonal` (usa `secondaryContainer`) | `onPrimaryContainer`, `onSecondaryContainer` |
+| `secondary`, `tertiary` | Acentos para distinguir elementos sin competir con `primary` | `onSecondary`, `onTertiary` |
+| `surface` | El fondo de las pantallas, el AppBar | `onSurface` |
+| `surfaceContainerLowest` ... `surfaceContainerHighest` | Cinco niveles de superficie: tarjetas, barras, hojas. `NavigationBar` usa `surfaceContainer` | `onSurface` |
+| `onSurfaceVariant` | Texto secundario: subtítulos, ayudas | |
+| `outline`, `outlineVariant` | Bordes y divisores | |
+| `error` | Errores y acciones destructivas | `onError` |
+
+En Material 3 la profundidad se marca con el tono de la superficie, no con sombras: una tarjeta sobre `surface` usa un `surfaceContainer` un poco distinto. Los roles `background`, `onBackground` y `surfaceVariant` del esquema viejo están obsoletos; usa `surface`, `onSurface` y `surfaceContainerHighest`.
+
+### Leer el tema en un widget
+
+```dart
+@override
+Widget build(BuildContext context) {
+  final colores = ColorScheme.of(context);   // atajo de Theme.of(context).colorScheme
+  final textos = TextTheme.of(context);      // atajo de Theme.of(context).textTheme
+  return Container(
+    color: colores.primaryContainer,
+    padding: const EdgeInsets.all(16),
+    child: Text('Envío gratis', style: textos.titleMedium?.copyWith(color: colores.onPrimaryContainer)),
+  );
+}
+```
+
+`ColorScheme.of(context)` y `TextTheme.of(context)` son atajos recientes. En código anterior verás siempre `Theme.of(context).colorScheme`; hacen lo mismo, y los dos suscriben el widget a los cambios del tema, así que se reconstruye solo cuando el usuario cambia a modo oscuro.
+
+<Nota tipo="clave">
+Un color fijo (`Colors.red`, `Color(0xFF...)`) en un widget es una deuda: no cambia con el modo oscuro ni con la marca. Antes de escribirlo, busca el rol que describe lo que quieres decir. "Rojo" casi siempre significa `error`; "gris clarito" casi siempre es un `surfaceContainer` o `outlineVariant`.
+</Nota>
+
+```flutter ejercicio id="m5l2-rol" titulo="Un botón de borrar que respeta el tema"
+import 'package:flutter/material.dart';
+
+// El botón de borrar usa colores fijos que no cambian en modo oscuro.
+// Cámbialos por los roles error (fondo) y onError (texto) del
+// ColorScheme del tema, leídos con ColorScheme.of(context).
+class BotonBorrar extends StatelessWidget {
+  const BotonBorrar({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return FilledButton(
+      style: FilledButton.styleFrom(
+        backgroundColor: Colors.red,
+        foregroundColor: Colors.white,
+      ),
+      onPressed: () {},
+      child: const Text('Borrar'),
+    );
+  }
+}
+```
+
+```dart prueba para="m5l2-rol"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Material fondoDelBoton(WidgetTester tester) => tester.widget<Material>(
+  find.descendant(of: find.byType(FilledButton), matching: find.byType(Material)),
+);
+
+void main() {
+  for (final brillo in Brightness.values) {
+    testWidgets('usa error y onError del tema ($brillo)', (tester) async {
+      final esquema = ColorScheme.fromSeed(seedColor: Colors.indigo, brightness: brillo);
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(colorScheme: esquema),
+        home: const Scaffold(body: Center(child: BotonBorrar())),
+      ));
+      expect(fondoDelBoton(tester).color, esquema.error);
+      expect(fondoDelBoton(tester).textStyle?.color, esquema.onError);
+    });
+  }
+}
+```
+
+```flutter solucion para="m5l2-rol"
+import 'package:flutter/material.dart';
+
+class BotonBorrar extends StatelessWidget {
+  const BotonBorrar({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final colores = ColorScheme.of(context);
+    return FilledButton(
+      style: FilledButton.styleFrom(
+        backgroundColor: colores.error,
+        foregroundColor: colores.onError,
+      ),
+      onPressed: () {},
+      child: const Text('Borrar'),
+    );
+  }
+}
+```
+
+## TextTheme: la escala tipográfica
+
+Material 3 define quince estilos en cinco grupos de tres tamaños: `display`, `headline`, `title`, `body` y `label`, cada uno `Large`, `Medium` y `Small`. `Text` sin estilo usa `bodyMedium`; los botones usan `labelLarge`; el título del AppBar, `titleLarge`.
+
+```dart
+Text('Novedades', style: TextTheme.of(context).headlineSmall)
+```
+
+Los nombres `headline6`, `subtitle1` o `bodyText2` son de la escala de Material 2 y ya no existen en Flutter 3.44: si un tutorial los usa, está desactualizado. Para cambiar la fuente de toda la app, `ThemeData(fontFamily: 'Inter')` (con la fuente declarada en `pubspec.yaml`); para retocar un estilo concreto, `textTheme: const TextTheme(titleLarge: TextStyle(fontWeight: FontWeight.w700))`. Lo que no indicas se completa con los valores de Material.
+
+## Temas por componente
+
+Cada componente tiene su propio tema dentro de `ThemeData`. Ahí defines la forma, el relleno o el color de todos los botones, tarjetas o campos de la app a la vez, en vez de repetir `style:` en cada uno.
+
+```dart
+ThemeData temaTienda() {
+  final esquema = ColorScheme.fromSeed(seedColor: Colors.teal);
+  return ThemeData(
+    colorScheme: esquema,
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        minimumSize: const Size(64, 48),
+        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(8))),
+      ),
+    ),
+    cardTheme: const CardThemeData(
+      margin: EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+    ),
+    inputDecorationTheme: const InputDecorationThemeData(
+      border: OutlineInputBorder(),
+      filled: true,
+    ),
+  );
+}
+```
+
+El orden de prioridad, de mayor a menor: el `style:` que pasas al widget, el tema del componente (`filledButtonTheme`) y los valores por defecto de Material calculados desde el `colorScheme`. Por eso conviene que el tema por componente no fije colores: si solo cambia forma y tamaño, los colores siguen saliendo del esquema y el modo oscuro funciona solo.
+
+Un detalle de versiones: en Flutter 3.44, `cardTheme`, `dialogTheme` y otros reciben clases `...ThemeData` (`CardThemeData`, `DialogThemeData`). Código viejo con `cardTheme: CardTheme(...)` ya no compila con el error `The argument type 'CardTheme' can't be assigned to the parameter type 'CardThemeData?'`. Con `inputDecorationTheme`, Flutter 3.44 acepta todavía `InputDecorationTheme` o `InputDecorationThemeData`; usa el segundo.
+
+```flutter ejercicio id="m5l2-componente" titulo="Botones con esquinas de 8"
+import 'package:flutter/material.dart';
+
+// Diseño pide que todos los FilledButton de la app tengan esquinas
+// redondeadas de 8 px en vez de forma de píldora. Hoy cada pantalla
+// tendría que repetir el style. Hazlo una sola vez en temaTienda()
+// con filledButtonTheme, sin tocar los botones.
+ThemeData temaTienda() {
+  return ThemeData(
+    colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
+  );
+}
+
+class Acciones extends StatelessWidget {
+  const Acciones({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        FilledButton(onPressed: () {}, child: const Text('Pagar')),
+        FilledButton.tonal(onPressed: () {}, child: const Text('Agregar al carrito')),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m5l2-componente"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+const esquinas8 = RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(8)));
+
+Material fondo(WidgetTester tester, String texto) => tester.widget<Material>(
+  find.ancestor(of: find.text(texto), matching: find.byType(Material)).first,
+);
+
+void main() {
+  testWidgets('los FilledButton tienen esquinas de 8', (tester) async {
+    await tester.pumpWidget(MaterialApp(theme: temaTienda(), home: const Scaffold(body: Center(child: Acciones()))));
+    expect(fondo(tester, 'Pagar').shape, esquinas8);
+    expect(fondo(tester, 'Agregar al carrito').shape, esquinas8);
+  });
+
+  testWidgets('el color sigue saliendo del esquema', (tester) async {
+    await tester.pumpWidget(MaterialApp(theme: temaTienda(), home: const Scaffold(body: Center(child: Acciones()))));
+    final esquema = ColorScheme.fromSeed(seedColor: Colors.teal);
+    expect(fondo(tester, 'Pagar').color, esquema.primary);
+    expect(fondo(tester, 'Agregar al carrito').color, esquema.secondaryContainer);
+  });
+}
+```
+
+```flutter solucion para="m5l2-componente"
+import 'package:flutter/material.dart';
+
+ThemeData temaTienda() {
+  return ThemeData(
+    colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
+    filledButtonTheme: FilledButtonThemeData(
+      style: FilledButton.styleFrom(
+        shape: const RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(8))),
+      ),
+    ),
+  );
+}
+
+class Acciones extends StatelessWidget {
+  const Acciones({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        FilledButton(onPressed: () {}, child: const Text('Pagar')),
+        FilledButton.tonal(onPressed: () {}, child: const Text('Agregar al carrito')),
+      ],
+    );
+  }
+}
+```
+
+`FilledButton.tonal` también lee `filledButtonTheme`, y su color sale de `secondaryContainer`. La segunda prueba confirma que tu tema cambió la forma sin pisar los colores.
+
+## Claro y oscuro
+
+`MaterialApp` tiene dos temas y un selector:
+
+```dart
+MaterialApp(
+  theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal)),
+  darkTheme: ThemeData(
+    colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal, brightness: Brightness.dark),
+  ),
+  themeMode: ThemeMode.system, // el valor por defecto
+  home: const Inicio(),
+)
+```
+
+Con `ThemeMode.system`, Flutter mira el brillo del sistema operativo (`MediaQuery.platformBrightnessOf(context)`) y elige `theme` o `darkTheme`; cuando el usuario cambia el modo del teléfono, la app cambia en el acto, con una transición de 200 ms. Si no pasas `darkTheme`, la app se queda clara aunque el teléfono esté oscuro. `ThemeMode.light` y `ThemeMode.dark` fuerzan uno de los dos: es lo que usarás para un ajuste "Tema: claro / oscuro / sistema" dentro de la app, guardando la elección con el estado que verás en el módulo 6.
+
+La paleta oscura no se escribe a mano: es la misma semilla con `brightness: Brightness.dark`. `fromSeed` invierte los tonos (superficies oscuras, `primary` más claro) y mantiene el contraste de cada par.
+
+En las pruebas, el brillo del sistema se simula con `tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark`. Como el cambio de tema se anima, después de cambiarlo usa `pumpAndSettle()`: a mitad de la transición `Theme.of` devuelve una mezcla de los dos temas.
+
+```flutter ejercicio id="m5l2-oscuro" titulo="Modo oscuro"
+import 'package:flutter/material.dart';
+
+// AppTienda solo tiene tema claro. Agrega:
+// 1. un darkTheme con la misma semilla (Colors.teal) y Brightness.dark,
+// 2. themeMode: modo, para que el parámetro modo decida el tema.
+// Con ThemeMode.system (el valor por defecto) debe seguir al sistema.
+class AppTienda extends StatelessWidget {
+  const AppTienda({super.key, this.modo = ThemeMode.system});
+
+  final ThemeMode modo;
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal)),
+      home: const Scaffold(body: Center(child: Text('Catálogo'))),
+    );
+  }
+}
+```
+
+```dart prueba para="m5l2-oscuro"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+ThemeData temaDe(WidgetTester tester) => Theme.of(tester.element(find.text('Catálogo')));
+
+void main() {
+  final oscuro = ColorScheme.fromSeed(seedColor: Colors.teal, brightness: Brightness.dark);
+
+  testWidgets('con el sistema en oscuro, usa la paleta oscura', (tester) async {
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+    addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+
+    await tester.pumpWidget(const AppTienda());
+    expect(temaDe(tester).brightness, Brightness.dark);
+    expect(temaDe(tester).colorScheme.surface, oscuro.surface);
+  });
+
+  testWidgets('cambia a oscuro cuando el sistema cambia', (tester) async {
+    addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+    await tester.pumpWidget(const AppTienda());
+    expect(temaDe(tester).brightness, Brightness.light);
+
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+    await tester.pumpAndSettle();
+    expect(temaDe(tester).colorScheme.primary, oscuro.primary);
+  });
+
+  testWidgets('ThemeMode.dark fuerza el oscuro aunque el sistema esté claro', (tester) async {
+    await tester.pumpWidget(const AppTienda(modo: ThemeMode.dark));
+    expect(temaDe(tester).brightness, Brightness.dark);
+  });
+
+  testWidgets('ThemeMode.light fuerza el claro aunque el sistema esté oscuro', (tester) async {
+    tester.platformDispatcher.platformBrightnessTestValue = Brightness.dark;
+    addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+
+    await tester.pumpWidget(const AppTienda(modo: ThemeMode.light));
+    expect(temaDe(tester).brightness, Brightness.light);
+  });
+}
+```
+
+```flutter solucion para="m5l2-oscuro"
+import 'package:flutter/material.dart';
+
+class AppTienda extends StatelessWidget {
+  const AppTienda({super.key, this.modo = ThemeMode.system});
+
+  final ThemeMode modo;
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal)),
+      darkTheme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal, brightness: Brightness.dark),
+      ),
+      themeMode: modo,
+      home: const Scaffold(body: Center(child: Text('Catálogo'))),
+    );
+  }
+}
+```
+
+`addTearDown` deja el brillo como estaba al terminar cada prueba, pase o falle. Sin él, el valor simulado se filtraría a las pruebas siguientes.
+
+## ThemeExtension: tus propios tokens
+
+Material no tiene un rol para "precio en oferta" o "estado pendiente". Si los pones como constantes sueltas, vuelves al problema de los colores fijos: no cambian con el modo oscuro. `ThemeExtension<T>` te deja colgar tus propios valores del `ThemeData`, uno para el tema claro y otro para el oscuro:
+
+```dart
+@immutable
+class ColoresMarca extends ThemeExtension<ColoresMarca> {
+  const ColoresMarca({required this.oferta});
+
+  final Color oferta;
+
+  static const claro = ColoresMarca(oferta: Color(0xFFC62828));
+  static const oscuro = ColoresMarca(oferta: Color(0xFFFF8A80));
+
+  @override
+  ColoresMarca copyWith({Color? oferta}) => ColoresMarca(oferta: oferta ?? this.oferta);
+
+  @override
+  ColoresMarca lerp(ColoresMarca? other, double t) {
+    if (other == null) return this;
+    return ColoresMarca(oferta: Color.lerp(oferta, other.oferta, t)!);
+  }
+}
+```
+
+- `copyWith` es para crear una variante con algún valor distinto.
+- `lerp` interpola entre dos extensiones: Flutter la usa durante los 200 ms de transición entre claro y oscuro. Con `Color.lerp` el color cambia suave en vez de saltar.
+
+Se registra en cada tema con `extensions` y se lee con `Theme.of(context).extension<ColoresMarca>()`. Devuelve `ColoresMarca?`: si te olvidas de registrarla en uno de los temas, obtienes `null`, y el `!` lo convierte en un error inmediato en vez de un color equivocado.
+
+```flutter ejercicio id="m5l2-extension" titulo="El color de oferta en claro y oscuro"
+import 'package:flutter/material.dart';
+
+// ColoresMarca ya está completa. Falta usarla:
+// 1. registra ColoresMarca.claro en el tema claro y ColoresMarca.oscuro
+//    en el oscuro (parámetro extensions de ThemeData),
+// 2. haz que Etiqueta lea el color con
+//    Theme.of(context).extension<ColoresMarca>() en vez del color fijo.
+@immutable
+class ColoresMarca extends ThemeExtension<ColoresMarca> {
+  const ColoresMarca({required this.oferta});
+
+  final Color oferta;
+
+  static const claro = ColoresMarca(oferta: Color(0xFFC62828));
+  static const oscuro = ColoresMarca(oferta: Color(0xFFFF8A80));
+
+  @override
+  ColoresMarca copyWith({Color? oferta}) => ColoresMarca(oferta: oferta ?? this.oferta);
+
+  @override
+  ColoresMarca lerp(ColoresMarca? other, double t) {
+    if (other == null) return this;
+    return ColoresMarca(oferta: Color.lerp(oferta, other.oferta, t)!);
+  }
+}
+
+class AppTienda extends StatelessWidget {
+  const AppTienda({super.key, this.modo = ThemeMode.system});
+
+  final ThemeMode modo;
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal)),
+      darkTheme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal, brightness: Brightness.dark),
+      ),
+      themeMode: modo,
+      home: const Scaffold(body: Center(child: Etiqueta())),
+    );
+  }
+}
+
+class Etiqueta extends StatelessWidget {
+  const Etiqueta({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const ColoredBox(
+      key: Key('oferta'),
+      color: Color(0xFFC62828),
+      child: Padding(padding: EdgeInsets.all(8), child: Text('Oferta')),
+    );
+  }
+}
+```
+
+```dart prueba para="m5l2-extension"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Color colorEtiqueta(WidgetTester tester) => tester.widget<ColoredBox>(find.byKey(const Key('oferta'))).color;
+
+void main() {
+  testWidgets('los dos temas tienen ColoresMarca registrado', (tester) async {
+    await tester.pumpWidget(const AppTienda(modo: ThemeMode.light));
+    expect(Theme.of(tester.element(find.text('Oferta'))).extension<ColoresMarca>(), ColoresMarca.claro);
+
+    await tester.pumpWidget(const AppTienda(modo: ThemeMode.dark));
+    await tester.pumpAndSettle();
+    expect(Theme.of(tester.element(find.text('Oferta'))).extension<ColoresMarca>(), ColoresMarca.oscuro);
+  });
+
+  testWidgets('en claro la etiqueta usa el color claro', (tester) async {
+    await tester.pumpWidget(const AppTienda(modo: ThemeMode.light));
+    expect(colorEtiqueta(tester), ColoresMarca.claro.oferta);
+  });
+
+  testWidgets('en oscuro la etiqueta usa el color oscuro', (tester) async {
+    await tester.pumpWidget(const AppTienda(modo: ThemeMode.dark));
+    expect(colorEtiqueta(tester), ColoresMarca.oscuro.oferta);
+  });
+}
+```
+
+```flutter solucion para="m5l2-extension"
+import 'package:flutter/material.dart';
+
+@immutable
+class ColoresMarca extends ThemeExtension<ColoresMarca> {
+  const ColoresMarca({required this.oferta});
+
+  final Color oferta;
+
+  static const claro = ColoresMarca(oferta: Color(0xFFC62828));
+  static const oscuro = ColoresMarca(oferta: Color(0xFFFF8A80));
+
+  @override
+  ColoresMarca copyWith({Color? oferta}) => ColoresMarca(oferta: oferta ?? this.oferta);
+
+  @override
+  ColoresMarca lerp(ColoresMarca? other, double t) {
+    if (other == null) return this;
+    return ColoresMarca(oferta: Color.lerp(oferta, other.oferta, t)!);
+  }
+}
+
+class AppTienda extends StatelessWidget {
+  const AppTienda({super.key, this.modo = ThemeMode.system});
+
+  final ThemeMode modo;
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      theme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),
+        extensions: const [ColoresMarca.claro],
+      ),
+      darkTheme: ThemeData(
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal, brightness: Brightness.dark),
+        extensions: const [ColoresMarca.oscuro],
+      ),
+      themeMode: modo,
+      home: const Scaffold(body: Center(child: Etiqueta())),
+    );
+  }
+}
+
+class Etiqueta extends StatelessWidget {
+  const Etiqueta({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final marca = Theme.of(context).extension<ColoresMarca>()!;
+    return ColoredBox(
+      key: const Key('oferta'),
+      color: marca.oferta,
+      child: const Padding(padding: EdgeInsets.all(8), child: Text('Oferta')),
+    );
+  }
+}
+```
+
+<Nota tipo="dato">
+En un proyecto real, el tema vive en su propio archivo (`lib/tema.dart`) con dos funciones, `temaClaro()` y `temaOscuro()`, que comparten todo salvo el `brightness` y los valores de las extensiones. Los colores de marca, tipografía y radios quedan escritos en un solo lugar, y el resto de la app solo usa roles.
+</Nota>
+
+<Quiz preguntas={[
+  {
+    p: "Tu app se ve clara aunque el teléfono está en modo oscuro. ¿Qué es lo más probable?",
+    opciones: ["Falta `useMaterial3: true`", "No hay `darkTheme`, o `themeMode` está en `ThemeMode.light`", "Hay que llamar a `setState` cuando cambia el sistema"],
+    correcta: 1,
+    explicacion: "Con `ThemeMode.system` (el valor por defecto) Flutter cambia solo, pero necesita un `darkTheme` al cual cambiar. Sin él usa `theme` siempre."
+  },
+  {
+    p: "¿Qué color usas para el texto encima de un fondo `primaryContainer`?",
+    opciones: ["`onPrimary`", "`onPrimaryContainer`", "`Colors.white`"],
+    correcta: 1,
+    explicacion: "Cada color base tiene su `on` emparejado. `onPrimary` es para encima de `primary`, que es otro tono."
+  },
+  {
+    p: "Quieres que todos los `Card` de la app tengan otro margen. ¿Dónde lo haces en Flutter 3.44?",
+    opciones: ["`ThemeData(cardTheme: CardTheme(margin: ...))`", "`ThemeData(cardTheme: CardThemeData(margin: ...))`", "Pasando `margin:` a cada `Card`"],
+    correcta: 1,
+    explicacion: "En Flutter 3.44 los temas de componente reciben clases `...ThemeData`. Con `CardTheme` el código no compila: `CardTheme` es otra clase (un widget)."
+  },
+  {
+    p: "Registraste una `ThemeExtension` solo en `theme`. ¿Qué pasa en modo oscuro?",
+    opciones: ["Flutter copia la extensión del tema claro", "`Theme.of(context).extension<T>()` devuelve `null`", "La app no compila"],
+    correcta: 1,
+    explicacion: "Cada `ThemeData` tiene sus propias extensiones. Regístrala en los dos temas con los valores de cada uno."
+  },
+  {
+    p: "En una prueba cambias `platformBrightnessTestValue` a oscuro y en seguida lees `Theme.of`. Los colores no son ni los claros ni los oscuros. ¿Por qué?",
+    opciones: ["El cambio de tema se anima; hay que esperar con `pumpAndSettle()`", "`platformBrightnessTestValue` no funciona con `MaterialApp`", "Falta un `setState`"],
+    correcta: 0,
+    explicacion: "`MaterialApp` interpola entre los dos temas durante 200 ms (de ahí el `lerp` de las extensiones). `pumpAndSettle` deja terminar la transición."
+  }
+]} />

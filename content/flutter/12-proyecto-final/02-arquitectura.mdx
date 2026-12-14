@@ -1,0 +1,985 @@
+---
+titulo: La arquitectura de la academia
+resumen: Portas el modelo de dominio del campus (Ruta, Modulo, Leccion, Tarjeta, Progreso) a Dart, decides cómo llega el contenido MDX a la app, separas el repositorio de contenido del de progreso y armas la raíz de composición con get_it.
+minutos: 35
+tarjetas:
+  - id: m12-ids-compatibles
+    frente: "¿Por qué la app Flutter usa los mismos ids de lección que el campus (`flutter/01-dart/02-funciones`)?"
+    reverso: "Porque el progreso se guarda por id. Con los mismos ids, el JSON que exportas desde el campus se importa en la app sin traducir nada, y al revés."
+  - id: m12-mdx-a-json
+    frente: "¿Por qué convertir las lecciones MDX a JSON en un paso de build en vez de leer el `.mdx` en la app?"
+    reverso: "Porque `<Quiz preguntas={[...]}>` es JavaScript, no Markdown, y ningún paquete de Markdown lo entiende. Convertido en el build, un error de contenido falla en tu máquina y la app solo lee bloques tipados."
+  - id: m12-dos-repositorios
+    frente: "¿Por qué la academia tiene un repositorio de contenido y otro de progreso, y no uno solo?"
+    reverso: "Cambian por razones distintas: el contenido es de solo lectura y llega con cada versión; el progreso es del estudiante, cambia a cada rato y se persiste. Juntos, cualquier cambio en uno obliga a tocar y probar el otro."
+  - id: m12-cachear-future
+    frente: "Para leer el índice una sola vez, ¿guardas el `Future` o el resultado? ¿Y si falla?"
+    reverso: "El `Future`: así dos llamadas simultáneas comparten la misma lectura. Si falla, bórralo de la caché; si no, la app queda con el error guardado para siempre y nunca reintenta."
+  - id: m12-orden-por-nombre
+    frente: "En el campus, ¿de dónde sale el orden de módulos y lecciones?"
+    reverso: "Del número al inicio del nombre de carpeta y de archivo (`01-dart`, `02-funciones.mdx`). Agregar una lección es agregar un archivo numerado; `buildCurriculum` ordena por ese número, no por el orden en que llegan."
+---
+
+En la lección anterior traduciste lo que se ve. Ahora traduces lo que hay debajo: qué es una ruta, un módulo, una lección y un progreso, de dónde sale el contenido y cómo se conectan las piezas. La buena noticia es que el campus ya resolvió casi todo en TypeScript, en dos archivos cortos: `campus/src/content/curriculum.ts` (el contenido) y `campus/src/progress/store.ts` (el progreso). La mala es que una lección es un archivo MDX con componentes de React dentro, y eso no tiene traducción directa. Aquí lees ese código, lo portas con criterio y tomas la decisión más delicada del proyecto: cómo llega el contenido a la app.
+
+## El modelo de dominio, desde los tipos del campus
+
+Abre `curriculum.ts`. Cada nivel tiene dos tipos: el `Meta`, que es el frontmatter tal como está en el archivo, y el completo, que agrega lo que se deduce de la ruta del archivo (`id`, `url`, `numero`):
+
+```ts
+export interface LeccionMeta { titulo: string; resumen: string; minutos: number; tarjetas?: Tarjeta[] }
+export interface Leccion extends LeccionMeta { id: string; url: string; numero: number; Component: ComponentType }
+```
+
+En Dart conservas esa separación, con dos cambios:
+
+| TypeScript | Dart | Por qué cambia |
+|---|---|---|
+| `Leccion.Component` (el cuerpo como componente de React) | No está en el modelo | El cuerpo se carga aparte, por id, cuando abres la lección. El campus hace lo mismo con `withLazyBodies` en `content/index.ts` |
+| `Modulo.listo: boolean`, calculado y guardado | `bool get listo => lecciones.isNotEmpty` | Se deduce de otro dato; un getter no puede quedar desactualizado (el `progreso` del lab 4 era igual) |
+| `tarjetas?: Tarjeta[]` | `List<Tarjeta> tarjetas` con `const []` por defecto | Una lista vacía evita un `?` en cada uso |
+| `interface Modulo extends ModuloMeta` | Clases separadas, inmutables, con constructor `const` | Dart no tiene tipos estructurales; la herencia entre `Meta` y completo no aporta nada |
+
+```dart
+class Leccion {
+  const Leccion({
+    required this.id,
+    required this.url,
+    required this.numero,
+    required this.titulo,
+    required this.resumen,
+    required this.minutos,
+    this.tarjetas = const [],
+  });
+
+  final String id;     // 'flutter/01-dart/02-funciones'
+  final String url;    // '/flutter/01-dart/02-funciones'
+  final int numero;    // 2
+  final String titulo;
+  final String resumen;
+  final int minutos;
+  final List<Tarjeta> tarjetas;
+}
+```
+
+Ahora `store.ts`. El progreso es un objeto con tres partes, y la app lo porta casi igual:
+
+| `store.ts` | Dart | Qué guarda |
+|---|---|---|
+| `Progress.lessons: Record<string, LessonProgress>` | `Map<String, ProgresoLeccion> lecciones` | Por id de lección (y de laboratorio) |
+| `LessonProgress.completedAt?: string` | `String? completadaEl` | Día en que la completaste, `AAAA-MM-DD` |
+| `LessonProgress.quiz?: {correctas, total}` | `ResultadoQuiz? quiz` | El último intento del quiz |
+| `LessonProgress.checks?: number[]` | `List<int> criterios` | Índices de criterios marcados en un laboratorio |
+| `Progress.cards: Record<string, CardState>` | `Map<String, EstadoTarjeta> tarjetas` | El estado SM-2 de cada tarjeta repasada |
+| `Progress.activity: string[]` | `List<String> actividad` | Días en que estudiaste, ordenados (para la racha) |
+| `SyncState` (`'cargando' \| 'runner' \| 'local'`) | No se porta | Existe porque el campus guarda en el runner; la app guarda en el dispositivo |
+
+Fíjate en una decisión que ya tomó el campus y que te conviene heredar: el progreso apunta al contenido **por id de texto**, no por referencia. `lessons['flutter/01-dart/02-funciones']` no sabe nada del objeto `Leccion`. Eso permite que el contenido y el progreso vivan en módulos distintos, se guarden por separado y se carguen en cualquier orden.
+
+<Nota tipo="clave">
+Usa exactamente los mismos ids que el campus: `<ruta>/<carpeta-del-módulo>/<archivo-sin-extensión>`. Así el JSON que exportas desde Ajustes en la web se importa en la app tal cual, y si un día renombras una lección sabes que rompes el progreso en las dos versiones a la vez. Es un contrato, y conviene escribirlo en un ADR.
+</Nota>
+
+## Portar buildCurriculum
+
+`buildCurriculum` recibe cuatro mapas de "ruta del archivo a frontmatter" (es lo que entrega `import.meta.glob` de Vite) y arma el árbol. Lo importante está en tres ideas:
+
+1. **El orden sale de los nombres.** `01-dart` va antes que `02-poo` porque el `numero` del `modulo.json` es menor; `01-tipos.mdx` va antes que `02-funciones.mdx` porque `Number.parseInt('01-tipos', 10)` da 1. El orden en que llegan los archivos no importa: al final se ordena.
+2. **Los ids y las URL se deducen de la ruta.** De `../../content/flutter/01-dart/02-funciones.mdx` sale el id `flutter/01-dart/02-funciones` y la URL `/flutter/01-dart/02-funciones`.
+3. **Un archivo huérfano es un error.** Una lección en una carpeta sin `modulo.json` lanza `Lección sin modulo.json: ...`. Mejor fallar al construir que mostrar un módulo vacío.
+
+`Number.parseInt('02-funciones', 10)` lee dígitos hasta el primer carácter que no lo es y da 2. En Dart, `int.parse('02-funciones')` lanza `FormatException`: tienes que separar antes, con `nombre.split('-').first`.
+
+En la app, esta función vive en el dominio, en Dart puro, sin Flutter. Es lo que te permite usarla también desde el script de build de la siguiente sección y probarla con `test()`.
+
+```flutter ejercicio id="m12l2-curriculum" titulo="buildCurriculum en Dart"
+// Porta buildCurriculum de campus/src/content/curriculum.ts.
+// Recibe rutas de archivo como '../../content/flutter/01-dart/02-funciones.mdx'.
+// - Ruta: id 'flutter', url '/flutter'.
+// - Módulo: id 'flutter/01-dart', url '/flutter/01-dart'.
+// - Lección: id 'flutter/01-dart/02-funciones', misma url con '/', numero 2.
+// - Laboratorio: id 'flutter/01-dart/lab', url '/flutter/01-dart/lab'.
+// Módulos ordenados por numero y lecciones por numero.
+// Una lección o un lab sin módulo lanza FormatException('Lección sin modulo.json: <ruta>')
+// (o 'Lab sin modulo.json: <ruta>'); un módulo sin ruta, 'Módulo sin ruta.json: <ruta>'.
+
+class RutaMeta {
+  const RutaMeta(this.titulo);
+  final String titulo;
+}
+
+class ModuloMeta {
+  const ModuloMeta(this.numero, this.titulo);
+  final int numero;
+  final String titulo;
+}
+
+class LeccionMeta {
+  const LeccionMeta(this.titulo, {this.minutos = 10});
+  final String titulo;
+  final int minutos;
+}
+
+class LabMeta {
+  const LabMeta(this.titulo);
+  final String titulo;
+}
+
+class ArchivosContenido {
+  const ArchivosContenido({
+    required this.rutas,
+    required this.modulos,
+    required this.lecciones,
+    required this.labs,
+  });
+
+  final Map<String, RutaMeta> rutas;
+  final Map<String, ModuloMeta> modulos;
+  final Map<String, LeccionMeta> lecciones;
+  final Map<String, LabMeta> labs;
+}
+
+class Leccion {
+  Leccion({required this.id, required this.url, required this.numero, required this.titulo});
+  final String id;
+  final String url;
+  final int numero;
+  final String titulo;
+}
+
+class Laboratorio {
+  Laboratorio({required this.id, required this.url, required this.titulo});
+  final String id;
+  final String url;
+  final String titulo;
+}
+
+class Modulo {
+  Modulo({required this.id, required this.url, required this.numero, required this.titulo});
+  final String id;
+  final String url;
+  final int numero;
+  final String titulo;
+  final List<Leccion> lecciones = [];
+  Laboratorio? laboratorio;
+
+  bool get listo => lecciones.isNotEmpty;
+}
+
+class Ruta {
+  Ruta({required this.id, required this.url, required this.titulo});
+  final String id;
+  final String url;
+  final String titulo;
+  final List<Modulo> modulos = [];
+}
+
+/// '../../content/flutter/01-dart/02-tipos.mdx' -> ['flutter', '01-dart', '02-tipos.mdx']
+List<String> segmentos(String ruta) => ruta.split('/content/')[1].split('/');
+
+List<Ruta> construirCurriculum(ArchivosContenido archivos) {
+  return [];
+}
+```
+
+```dart prueba para="m12l2-curriculum"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+const archivos = ArchivosContenido(
+  rutas: {'../../content/flutter/ruta.json': RutaMeta('Dart y Flutter')},
+  modulos: {
+    '../../content/flutter/02-poo/modulo.json': ModuloMeta(2, 'POO'),
+    '../../content/flutter/01-dart/modulo.json': ModuloMeta(1, 'Dart'),
+    '../../content/flutter/03-futuro/modulo.json': ModuloMeta(3, 'Futuro'),
+  },
+  lecciones: {
+    '../../content/flutter/01-dart/02-funciones.mdx': LeccionMeta('Funciones'),
+    '../../content/flutter/01-dart/01-tipos.mdx': LeccionMeta('Tipos'),
+    '../../content/flutter/02-poo/01-clases.mdx': LeccionMeta('Clases'),
+  },
+  labs: {'../../content/flutter/01-dart/lab.mdx': LabMeta('Lab')},
+);
+
+void main() {
+  test('ordena módulos y lecciones por número', () {
+    final ruta = construirCurriculum(archivos).single;
+    expect(ruta.modulos.map((m) => m.titulo), ['Dart', 'POO', 'Futuro']);
+    expect(ruta.modulos[0].lecciones.map((l) => l.titulo), ['Tipos', 'Funciones']);
+    expect(ruta.modulos[0].lecciones.map((l) => l.numero), [1, 2]);
+  });
+
+  test('deduce ids y urls de las rutas de archivo', () {
+    final ruta = construirCurriculum(archivos).single;
+    expect(ruta.id, 'flutter');
+    expect(ruta.modulos[0].id, 'flutter/01-dart');
+    expect(ruta.modulos[0].lecciones[0].id, 'flutter/01-dart/01-tipos');
+    expect(ruta.modulos[0].lecciones[0].url, '/flutter/01-dart/01-tipos');
+    expect(ruta.modulos[0].laboratorio?.url, '/flutter/01-dart/lab');
+  });
+
+  test('un módulo sin lecciones no está listo', () {
+    final ruta = construirCurriculum(archivos).single;
+    expect(ruta.modulos.map((m) => m.listo), [true, true, false]);
+  });
+
+  test('una lección sin modulo.json lanza un error que dice cuál', () {
+    const huerfana = ArchivosContenido(
+      rutas: {'../../content/flutter/ruta.json': RutaMeta('Dart y Flutter')},
+      modulos: {},
+      lecciones: {'../../content/flutter/99-x/01-a.mdx': LeccionMeta('A')},
+      labs: {},
+    );
+    expect(
+      () => construirCurriculum(huerfana),
+      throwsA(isA<FormatException>().having((e) => e.message, 'message', contains('sin modulo.json'))),
+    );
+  });
+}
+```
+
+```flutter solucion para="m12l2-curriculum"
+class RutaMeta {
+  const RutaMeta(this.titulo);
+  final String titulo;
+}
+
+class ModuloMeta {
+  const ModuloMeta(this.numero, this.titulo);
+  final int numero;
+  final String titulo;
+}
+
+class LeccionMeta {
+  const LeccionMeta(this.titulo, {this.minutos = 10});
+  final String titulo;
+  final int minutos;
+}
+
+class LabMeta {
+  const LabMeta(this.titulo);
+  final String titulo;
+}
+
+class ArchivosContenido {
+  const ArchivosContenido({
+    required this.rutas,
+    required this.modulos,
+    required this.lecciones,
+    required this.labs,
+  });
+
+  final Map<String, RutaMeta> rutas;
+  final Map<String, ModuloMeta> modulos;
+  final Map<String, LeccionMeta> lecciones;
+  final Map<String, LabMeta> labs;
+}
+
+class Leccion {
+  Leccion({required this.id, required this.url, required this.numero, required this.titulo});
+  final String id;
+  final String url;
+  final int numero;
+  final String titulo;
+}
+
+class Laboratorio {
+  Laboratorio({required this.id, required this.url, required this.titulo});
+  final String id;
+  final String url;
+  final String titulo;
+}
+
+class Modulo {
+  Modulo({required this.id, required this.url, required this.numero, required this.titulo});
+  final String id;
+  final String url;
+  final int numero;
+  final String titulo;
+  final List<Leccion> lecciones = [];
+  Laboratorio? laboratorio;
+
+  bool get listo => lecciones.isNotEmpty;
+}
+
+class Ruta {
+  Ruta({required this.id, required this.url, required this.titulo});
+  final String id;
+  final String url;
+  final String titulo;
+  final List<Modulo> modulos = [];
+}
+
+List<String> segmentos(String ruta) => ruta.split('/content/')[1].split('/');
+
+List<Ruta> construirCurriculum(ArchivosContenido archivos) {
+  final rutas = <String, Ruta>{};
+  for (final MapEntry(key: archivo, value: meta) in archivos.rutas.entries) {
+    final id = segmentos(archivo)[0];
+    rutas[id] = Ruta(id: id, url: '/$id', titulo: meta.titulo);
+  }
+
+  final modulos = <String, Modulo>{};
+  for (final MapEntry(key: archivo, value: meta) in archivos.modulos.entries) {
+    final [rutaId, slug, ...] = segmentos(archivo);
+    final ruta = rutas[rutaId];
+    if (ruta == null) throw FormatException('Módulo sin ruta.json: $archivo');
+    final modulo = Modulo(
+      id: '$rutaId/$slug',
+      url: '/$rutaId/$slug',
+      numero: meta.numero,
+      titulo: meta.titulo,
+    );
+    modulos[modulo.id] = modulo;
+    ruta.modulos.add(modulo);
+  }
+
+  for (final MapEntry(key: archivo, value: meta) in archivos.lecciones.entries) {
+    final [rutaId, slug, nombreArchivo] = segmentos(archivo);
+    final modulo = modulos['$rutaId/$slug'];
+    if (modulo == null) throw FormatException('Lección sin modulo.json: $archivo');
+    final nombre = nombreArchivo.replaceAll(RegExp(r'\.mdx$'), '');
+    modulo.lecciones.add(Leccion(
+      id: '${modulo.id}/$nombre',
+      url: '${modulo.url}/$nombre',
+      numero: int.parse(nombre.split('-').first),
+      titulo: meta.titulo,
+    ));
+  }
+
+  for (final MapEntry(key: archivo, value: meta) in archivos.labs.entries) {
+    final [rutaId, slug, ...] = segmentos(archivo);
+    final modulo = modulos['$rutaId/$slug'];
+    if (modulo == null) throw FormatException('Lab sin modulo.json: $archivo');
+    modulo.laboratorio = Laboratorio(id: '${modulo.id}/lab', url: '${modulo.url}/lab', titulo: meta.titulo);
+  }
+
+  for (final ruta in rutas.values) {
+    ruta.modulos.sort((a, b) => a.numero.compareTo(b.numero));
+    for (final modulo in ruta.modulos) {
+      modulo.lecciones.sort((a, b) => a.numero.compareTo(b.numero));
+    }
+  }
+  return rutas.values.toList();
+}
+```
+
+Las clases del ejercicio son mutables (`lecciones` es una lista que se llena) para que la traducción desde TypeScript sea directa. En la app, `construirCurriculum` puede armar listas locales y crear al final objetos inmutables con `List.unmodifiable`: el resto de la app nunca debería poder agregar una lección a un módulo.
+
+## nextLesson y findLesson
+
+El Inicio del campus muestra "Sigue donde quedaste" con la primera lección sin completar, recorriendo el árbol en orden. `nextLesson` recibe la ruta y una función `completed(id)`, no el objeto de progreso. Es un detalle de diseño que vale copiar: la función del contenido no conoce el formato del progreso, y la pruebas con un `Set` de ids.
+
+`findLesson` busca una lección por URL y devuelve también la anterior y la siguiente, aunque estén en otro módulo: son los botones al pie de cada lección. En Dart, un record con nombre (`({Modulo modulo, Leccion leccion})`) reemplaza al objeto anónimo de TypeScript sin declarar una clase para cada resultado.
+
+```flutter ejercicio id="m12l2-siguiente" titulo="La siguiente lección"
+// Porta nextLesson y findLesson de curriculum.ts.
+// siguienteLeccion: la primera lección no completada, recorriendo módulos
+//   y lecciones en orden. null si están todas completadas.
+// buscarLeccion: la lección con esa url, con la anterior y la siguiente en
+//   todo el recorrido (pueden estar en otro módulo). null si no existe.
+class Leccion {
+  const Leccion(this.id, this.titulo);
+  final String id;
+  final String titulo;
+  String get url => '/$id';
+}
+
+class Modulo {
+  const Modulo(this.numero, this.lecciones);
+  final int numero;
+  final List<Leccion> lecciones;
+}
+
+class Ruta {
+  const Ruta(this.modulos);
+  final List<Modulo> modulos;
+}
+
+({Modulo modulo, Leccion leccion})? siguienteLeccion(
+  Ruta ruta,
+  bool Function(String id) completada,
+) {
+  return null;
+}
+
+({Leccion leccion, Leccion? anterior, Leccion? siguiente})? buscarLeccion(
+  Ruta ruta,
+  String url,
+) {
+  return null;
+}
+```
+
+```dart prueba para="m12l2-siguiente"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+const ruta = Ruta([
+  Modulo(1, [Leccion('flutter/01-dart/01-tipos', 'Tipos'), Leccion('flutter/01-dart/02-funciones', 'Funciones')]),
+  Modulo(2, []),
+  Modulo(3, [Leccion('flutter/03-poo/01-clases', 'Clases')]),
+]);
+
+void main() {
+  test('salta lo completado y cruza de módulo, aunque haya uno vacío en medio', () {
+    final hechas = {'flutter/01-dart/01-tipos', 'flutter/01-dart/02-funciones'};
+    final siguiente = siguienteLeccion(ruta, hechas.contains);
+    expect(siguiente?.leccion.titulo, 'Clases');
+    expect(siguiente?.modulo.numero, 3);
+  });
+
+  test('sin progreso, la siguiente es la primera', () {
+    expect(siguienteLeccion(ruta, (_) => false)?.leccion.titulo, 'Tipos');
+  });
+
+  test('con todo completado no hay siguiente', () {
+    expect(siguienteLeccion(ruta, (_) => true), isNull);
+  });
+
+  test('buscarLeccion enlaza anterior y siguiente entre módulos', () {
+    final encontrada = buscarLeccion(ruta, '/flutter/01-dart/02-funciones');
+    expect(encontrada?.leccion.titulo, 'Funciones');
+    expect(encontrada?.anterior?.titulo, 'Tipos');
+    expect(encontrada?.siguiente?.titulo, 'Clases');
+  });
+
+  test('la primera no tiene anterior y una url desconocida da null', () {
+    expect(buscarLeccion(ruta, '/flutter/01-dart/01-tipos')?.anterior, isNull);
+    expect(buscarLeccion(ruta, '/flutter/03-poo/01-clases')?.siguiente, isNull);
+    expect(buscarLeccion(ruta, '/flutter/99-nada/01-x'), isNull);
+  });
+}
+```
+
+```flutter solucion para="m12l2-siguiente"
+class Leccion {
+  const Leccion(this.id, this.titulo);
+  final String id;
+  final String titulo;
+  String get url => '/$id';
+}
+
+class Modulo {
+  const Modulo(this.numero, this.lecciones);
+  final int numero;
+  final List<Leccion> lecciones;
+}
+
+class Ruta {
+  const Ruta(this.modulos);
+  final List<Modulo> modulos;
+}
+
+({Modulo modulo, Leccion leccion})? siguienteLeccion(
+  Ruta ruta,
+  bool Function(String id) completada,
+) {
+  for (final modulo in ruta.modulos) {
+    for (final leccion in modulo.lecciones) {
+      if (!completada(leccion.id)) return (modulo: modulo, leccion: leccion);
+    }
+  }
+  return null;
+}
+
+({Leccion leccion, Leccion? anterior, Leccion? siguiente})? buscarLeccion(
+  Ruta ruta,
+  String url,
+) {
+  final todas = [for (final modulo in ruta.modulos) ...modulo.lecciones];
+  final i = todas.indexWhere((leccion) => leccion.url == url);
+  if (i < 0) return null;
+  return (
+    leccion: todas[i],
+    anterior: i > 0 ? todas[i - 1] : null,
+    siguiente: i + 1 < todas.length ? todas[i + 1] : null,
+  );
+}
+```
+
+## Cómo llega el contenido a la app
+
+Esta es la decisión más importante del módulo. Una lección es un archivo como este:
+
+```mdx
+---
+titulo: Funciones y closures
+minutos: 25
+tarjetas:
+  - id: m1-funcion-flecha
+    ...
+---
+
+Texto en **Markdown** con `código`.
+
+<Nota tipo="clave">Idea que conviene recordar.</Nota>
+
+<Quiz preguntas={[ { p: "Pregunta", opciones: ["a", "b"], correcta: 1 } ]} />
+```
+
+Tiene tres lenguajes en un archivo: YAML en el frontmatter, Markdown en el cuerpo y JSX (`<Nota>`, `<Quiz preguntas={[...]}>`) con expresiones de JavaScript. Además, los bloques ` ```flutter ejercicio id="..." ` llevan atributos que el campus interpreta. Hay tres caminos realistas:
+
+| Opción | Cómo funciona | A favor | En contra |
+|---|---|---|---|
+| **A. Convertir a JSON en un paso de build** | Un script de Dart en `tool/` lee `content/`, separa el frontmatter (paquete `yaml`), convierte el cuerpo en una lista de bloques tipados y escribe `assets/contenido/indice.json` y un JSON por lección | La app no tiene parsers; un error de contenido falla en tu máquina, no en el teléfono del usuario; el índice y los cuerpos se cargan por separado, como en el campus | Un paso más antes de compilar; el script tiene que entender los componentes que uses |
+| **B. Copiar los `.mdx` como assets y leerlos en la app** | La app separa el frontmatter y pasa el cuerpo a un paquete de Markdown para Flutter | Sin paso de build; editar una lección es cambiar un archivo | Ningún paquete de Markdown entiende `<Quiz preguntas={[...]}>`: igual tienes que escribir tu propio parser de esos componentes, y ahora corre en el dispositivo y falla en tiempo de ejecución |
+| **C. Pedirlo a un servidor** | El runner (o una API, como en el lab 8) sirve el contenido en JSON | El contenido se actualiza sin publicar una versión | Sin el servidor encendido no hay lecciones; el campus funciona sin internet y la app debería poder hacerlo |
+
+La elección para este proyecto es **A**, y la razón de fondo es dónde aparecen los errores. Con B, una coma de más en un `<Quiz>` la descubres cuando el estudiante abre esa lección. Con A, el script falla al convertir y la prueba de CI (módulo 11) se pone roja antes de publicar. Además, el JSON de A es exactamente lo que serviría un servidor: si mañana quieres C, la fuente remota del lab 8 lee el mismo formato y el resto de la app no cambia.
+
+El script reutiliza el dominio: importa `construirCurriculum` del paquete de la app (que no depende de Flutter) para validar el árbol mientras lo exporta. Este esbozo no se ejecuta en el campus, porque necesita el paquete `yaml` y leer archivos:
+
+```dart
+// tool/exportar_contenido.dart (esbozo, no ejecutable en el campus)
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:yaml/yaml.dart';
+
+({Map<String, Object?> frontmatter, String cuerpo}) separar(String mdx) {
+  final partes = mdx.split(RegExp(r'^---\s*$', multiLine: true));
+  final yaml = loadYaml(partes[1]) as YamlMap;
+  return (
+    frontmatter: jsonDecode(jsonEncode(yaml)) as Map<String, Object?>,
+    cuerpo: partes.sublist(2).join('---'),
+  );
+}
+```
+
+El cuerpo se convierte en bloques: un párrafo, un encabezado, un bloque de código, una nota, un ejercicio, un quiz. La app los dibuja con sus propios widgets (el `TextTheme` y la `ThemeExtension` de la lección anterior), sin intentar parecerse al HTML. Para el texto en línea dentro de un párrafo (`**negrita**`, `` `código` ``, enlaces) basta con un pequeño conversor a `TextSpan`, o con el paquete `markdown` de dart-lang ejecutado en el script.
+
+<Nota tipo="cuidado">
+Del lado de la app, un tipo de bloque desconocido no debe tumbar la lección. Si publicas contenido nuevo con un bloque `video` y alguien tiene una versión vieja de la app, lo correcto es dibujar un aviso ("Este contenido necesita una versión más nueva") y seguir con el resto. El script de build es estricto; la app es tolerante.
+</Nota>
+
+```flutter ejercicio id="m12l2-bloques" titulo="Bloques de lección desde JSON"
+// Bloque.fromJson recibe un mapa del JSON de una lección.
+// Usa un switch con patrones de mapa:
+//   {'tipo': 'parrafo', 'texto': String}                  -> Parrafo
+//   {'tipo': 'codigo', 'lenguaje': String, 'codigo': String} -> Codigo
+//   {'tipo': 'nota', 'variante': String, 'texto': String} -> Nota
+//      (variante 'clave', 'cuidado' o 'dato'; si no es ninguna, dato)
+//   cualquier otra cosa (tipo nuevo o campos que faltan) -> BloqueDesconocido
+//      con el tipo si es un String, o '?' si no.
+// Nunca lanza.
+enum VarianteNota { clave, cuidado, dato }
+
+sealed class Bloque {
+  const Bloque();
+
+  factory Bloque.fromJson(Map<String, Object?> json) {
+    return BloqueDesconocido('${json['tipo']}');
+  }
+}
+
+final class Parrafo extends Bloque {
+  const Parrafo(this.texto);
+  final String texto;
+}
+
+final class Codigo extends Bloque {
+  const Codigo(this.lenguaje, this.codigo);
+  final String lenguaje;
+  final String codigo;
+}
+
+final class Nota extends Bloque {
+  const Nota(this.variante, this.texto);
+  final VarianteNota variante;
+  final String texto;
+}
+
+final class BloqueDesconocido extends Bloque {
+  const BloqueDesconocido(this.tipo);
+  final String tipo;
+}
+```
+
+```dart prueba para="m12l2-bloques"
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Bloque leer(String json) => Bloque.fromJson(jsonDecode(json) as Map<String, Object?>);
+
+void main() {
+  test('lee párrafos y bloques de código', () {
+    expect(
+      leer('{"tipo": "parrafo", "texto": "Hola"}'),
+      isA<Parrafo>().having((b) => b.texto, 'texto', 'Hola'),
+    );
+    final codigo = leer('{"tipo": "codigo", "lenguaje": "dart", "codigo": "void main() {}"}');
+    expect(codigo, isA<Codigo>().having((b) => b.lenguaje, 'lenguaje', 'dart'));
+    expect((codigo as Codigo).codigo, 'void main() {}');
+  });
+
+  test('lee la variante de una nota', () {
+    expect(
+      leer('{"tipo": "nota", "variante": "cuidado", "texto": "Ojo"}'),
+      isA<Nota>().having((b) => b.variante, 'variante', VarianteNota.cuidado),
+    );
+  });
+
+  test('una variante desconocida se lee como dato', () {
+    expect(
+      leer('{"tipo": "nota", "variante": "consejo", "texto": "Ojo"}'),
+      isA<Nota>().having((b) => b.variante, 'variante', VarianteNota.dato),
+    );
+  });
+
+  test('un tipo nuevo no lanza: queda como desconocido', () {
+    expect(
+      leer('{"tipo": "video", "url": "x"}'),
+      isA<BloqueDesconocido>().having((b) => b.tipo, 'tipo', 'video'),
+    );
+  });
+
+  test('un párrafo sin texto tampoco lanza', () {
+    expect(leer('{"tipo": "parrafo"}'), isA<BloqueDesconocido>());
+    expect(leer('{"tipo": 3}'), isA<BloqueDesconocido>().having((b) => b.tipo, 'tipo', '?'));
+  });
+}
+```
+
+```flutter solucion para="m12l2-bloques"
+enum VarianteNota { clave, cuidado, dato }
+
+sealed class Bloque {
+  const Bloque();
+
+  factory Bloque.fromJson(Map<String, Object?> json) {
+    return switch (json) {
+      {'tipo': 'parrafo', 'texto': String texto} => Parrafo(texto),
+      {'tipo': 'codigo', 'lenguaje': String lenguaje, 'codigo': String codigo} =>
+        Codigo(lenguaje, codigo),
+      {'tipo': 'nota', 'variante': String variante, 'texto': String texto} => Nota(
+          VarianteNota.values.asNameMap()[variante] ?? VarianteNota.dato,
+          texto,
+        ),
+      {'tipo': String tipo} => BloqueDesconocido(tipo),
+      _ => const BloqueDesconocido('?'),
+    };
+  }
+}
+
+final class Parrafo extends Bloque {
+  const Parrafo(this.texto);
+  final String texto;
+}
+
+final class Codigo extends Bloque {
+  const Codigo(this.lenguaje, this.codigo);
+  final String lenguaje;
+  final String codigo;
+}
+
+final class Nota extends Bloque {
+  const Nota(this.variante, this.texto);
+  final VarianteNota variante;
+  final String texto;
+}
+
+final class BloqueDesconocido extends Bloque {
+  const BloqueDesconocido(this.tipo);
+  final String tipo;
+}
+```
+
+## Features y repositorios
+
+En el lab 7 dividiste la app en `ruta` y `repaso`, y el `RepositorioContenido` hacía de todo: devolvía módulos, marcaba lecciones completadas y daba tarjetas. Para la app completa conviene partirlo, igual que el campus separa `content/` de `progress/`:
+
+- **Contenido**: de solo lectura, llega con la versión de la app (los JSON del build), se lee una vez y se guarda en memoria. No sabe nada del estudiante.
+- **Progreso**: del estudiante, cambia a cada rato y se persiste. No sabe nada del contenido salvo los ids.
+
+Cambian por razones distintas y a ritmos distintos. Juntos en una clase, una nueva forma de guardar el progreso obliga a tocar y volver a probar la carga del contenido.
+
+```
+lib/
+  main.dart
+  app/
+    app.dart            MaterialApp.router, tema claro y oscuro
+    router.dart         StatefulShellRoute con Inicio, Ruta, Repaso, Laboratorios, Ajustes
+    tema.dart           temaAcademia, TokensAcademia (lección 1)
+    dependencias.dart   configurarDependencias(getIt, entorno)
+  core/
+    fechas.dart         hoyComoTexto, sumarDias (lección 3)
+    estado_pantalla.dart
+  features/
+    contenido/
+      domain/   ruta.dart  modulo.dart  leccion.dart  tarjeta.dart  bloque.dart
+                curriculum.dart          construirCurriculum, siguienteLeccion, buscarLeccion
+                repositorio_contenido.dart
+      data/     repositorio_contenido_assets.dart
+    progreso/
+      domain/   progreso.dart  repositorio_progreso.dart
+      data/     repositorio_progreso_prefs.dart
+      presentation/ progreso_cubit.dart
+    repaso/
+      domain/   srs.dart
+      presentation/ repaso_cubit.dart  pantalla_repaso.dart
+    inicio/  leccion/  laboratorios/  ajustes/
+      presentation/ ...
+```
+
+`inicio`, `leccion`, `laboratorios` y `ajustes` solo tienen `presentation`: combinan contenido y progreso, pero no añaden reglas propias. La regla de dependencias del lab 7 sigue igual: `domain` no importa Flutter ni `data`, y la prueba de arquitectura de ese lab te avisa si alguien la rompe.
+
+Los dos contratos:
+
+```dart
+abstract interface class RepositorioContenido {
+  Future<List<Ruta>> obtenerRutas();
+  Future<List<Bloque>> cuerpoDe(String idLeccion);
+}
+
+abstract interface class RepositorioProgreso {
+  Future<Progreso> leer();
+  Future<void> guardar(Progreso progreso);
+}
+```
+
+`RepositorioProgreso` no tiene `completarLeccion` ni `guardarTarjeta`: guarda y lee el objeto entero, como `persist()` en `store.ts`. Las reglas (qué significa completar una lección, cuándo se suma un día de actividad) viven en el Cubit de la lección 3, donde se prueban sin persistencia.
+
+### El repositorio de contenido lee una sola vez
+
+`RepositorioContenidoAssets` recibe una función para leer texto: en la app es `rootBundle.loadString`, en las pruebas un mapa en memoria. El índice se lee la primera vez que alguien lo pide y se reutiliza; cada cuerpo, la primera vez que abres esa lección.
+
+Hay dos trampas, y las dos aparecen en apps reales:
+
+1. **Guardar el resultado en vez del `Future`.** Si guardas la lista cuando termina de leerse, dos pantallas que piden el índice a la vez al arrancar (Inicio y la insignia de Repaso) disparan dos lecturas. Guardar el `Future` hace que la segunda llamada espere a la misma lectura.
+2. **Guardar un `Future` que falló.** Si la lectura falla y el `Future` queda en la caché, todas las llamadas siguientes reciben el mismo error, y el botón "Reintentar" de la lección 1 no reintenta nada. Al fallar, hay que sacarlo de la caché.
+
+```flutter ejercicio id="m12l2-repositorio" titulo="Leer el índice una sola vez"
+import 'dart:convert';
+
+// RepositorioContenidoAssets lee 'contenido/indice.json' y
+// 'contenido/lecciones/<id>.json' con la función leer.
+// Hoy lee en cada llamada. Haz que:
+//   - obtenerModulos lea el índice una sola vez, aunque lo pidan dos a la vez;
+//   - cuerpoDe lea cada lección una sola vez;
+//   - si una lectura falla, el error llegue a quien llamó y la próxima
+//     llamada vuelva a intentarlo.
+class ModuloIndice {
+  const ModuloIndice(this.numero, this.titulo);
+  final int numero;
+  final String titulo;
+}
+
+class CuerpoLeccion {
+  const CuerpoLeccion(this.bloques);
+  final int bloques;
+}
+
+class RepositorioContenidoAssets {
+  RepositorioContenidoAssets(this._leer);
+
+  final Future<String> Function(String ruta) _leer;
+
+  Future<List<ModuloIndice>> obtenerModulos() async {
+    final texto = await _leer('contenido/indice.json');
+    final json = jsonDecode(texto) as Map<String, Object?>;
+    return [
+      for (final m in json['modulos'] as List<Object?>)
+        ModuloIndice((m as Map<String, Object?>)['numero'] as int, m['titulo'] as String),
+    ];
+  }
+
+  Future<CuerpoLeccion> cuerpoDe(String idLeccion) async {
+    final texto = await _leer('contenido/lecciones/$idLeccion.json');
+    final json = jsonDecode(texto) as Map<String, Object?>;
+    return CuerpoLeccion((json['bloques'] as List<Object?>).length);
+  }
+}
+```
+
+```dart prueba para="m12l2-repositorio"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+const archivos = {
+  'contenido/indice.json': '{"modulos": [{"numero": 0, "titulo": "Entorno"}, {"numero": 1, "titulo": "Dart esencial"}]}',
+  'contenido/lecciones/flutter/01-dart/01-tipos.json': '{"bloques": [{"tipo": "parrafo", "texto": "a"}]}',
+  'contenido/lecciones/flutter/01-dart/02-funciones.json': '{"bloques": []}',
+};
+
+void main() {
+  late List<String> lecturas;
+  late int fallosPendientes;
+
+  Future<String> leer(String ruta) async {
+    lecturas.add(ruta);
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+    if (fallosPendientes > 0) {
+      fallosPendientes--;
+      throw Exception('no se pudo leer $ruta');
+    }
+    return archivos[ruta]!;
+  }
+
+  setUp(() {
+    lecturas = [];
+    fallosPendientes = 0;
+  });
+
+  test('el índice se lee una vez aunque lo pidan varias veces', () async {
+    final repo = RepositorioContenidoAssets(leer);
+    final modulos = await repo.obtenerModulos();
+    await repo.obtenerModulos();
+    expect(modulos.map((m) => m.titulo), ['Entorno', 'Dart esencial']);
+    expect(lecturas, ['contenido/indice.json']);
+  });
+
+  test('dos pedidos simultáneos comparten la misma lectura', () async {
+    final repo = RepositorioContenidoAssets(leer);
+    await Future.wait([repo.obtenerModulos(), repo.obtenerModulos()]);
+    expect(lecturas, hasLength(1));
+  });
+
+  test('si la lectura falla, el error llega y la siguiente vez reintenta', () async {
+    fallosPendientes = 1;
+    final repo = RepositorioContenidoAssets(leer);
+    await expectLater(repo.obtenerModulos(), throwsException);
+    final modulos = await repo.obtenerModulos();
+    expect(modulos, hasLength(2));
+    expect(lecturas, hasLength(2));
+  });
+
+  test('cada lección se lee una vez, y lecciones distintas por separado', () async {
+    final repo = RepositorioContenidoAssets(leer);
+    final tipos = await repo.cuerpoDe('flutter/01-dart/01-tipos');
+    await repo.cuerpoDe('flutter/01-dart/01-tipos');
+    await repo.cuerpoDe('flutter/01-dart/02-funciones');
+    expect(tipos.bloques, 1);
+    expect(lecturas, [
+      'contenido/lecciones/flutter/01-dart/01-tipos.json',
+      'contenido/lecciones/flutter/01-dart/02-funciones.json',
+    ]);
+  });
+}
+```
+
+```flutter solucion para="m12l2-repositorio"
+import 'dart:convert';
+
+class ModuloIndice {
+  const ModuloIndice(this.numero, this.titulo);
+  final int numero;
+  final String titulo;
+}
+
+class CuerpoLeccion {
+  const CuerpoLeccion(this.bloques);
+  final int bloques;
+}
+
+class RepositorioContenidoAssets {
+  RepositorioContenidoAssets(this._leer);
+
+  final Future<String> Function(String ruta) _leer;
+  final _modulos = <String, Future<List<ModuloIndice>>>{};
+  final _cuerpos = <String, Future<CuerpoLeccion>>{};
+
+  Future<List<ModuloIndice>> obtenerModulos() =>
+      _unaVez(_modulos, 'indice', _leerModulos);
+
+  Future<CuerpoLeccion> cuerpoDe(String idLeccion) =>
+      _unaVez(_cuerpos, idLeccion, () => _leerCuerpo(idLeccion));
+
+  /// Guarda el Future (no el resultado) y lo olvida si falla.
+  Future<T> _unaVez<T>(Map<String, Future<T>> cache, String clave, Future<T> Function() cargar) {
+    final enCurso = cache[clave];
+    if (enCurso != null) return enCurso;
+    final futuro = cargar();
+    cache[clave] = futuro;
+    futuro.then((_) {}, onError: (Object _) {
+      if (identical(cache[clave], futuro)) cache.remove(clave);
+    });
+    return futuro;
+  }
+
+  Future<List<ModuloIndice>> _leerModulos() async {
+    final texto = await _leer('contenido/indice.json');
+    final json = jsonDecode(texto) as Map<String, Object?>;
+    return [
+      for (final m in json['modulos'] as List<Object?>)
+        ModuloIndice((m as Map<String, Object?>)['numero'] as int, m['titulo'] as String),
+    ];
+  }
+
+  Future<CuerpoLeccion> _leerCuerpo(String idLeccion) async {
+    final texto = await _leer('contenido/lecciones/$idLeccion.json');
+    final json = jsonDecode(texto) as Map<String, Object?>;
+    return CuerpoLeccion((json['bloques'] as List<Object?>).length);
+  }
+}
+```
+
+## La raíz de composición
+
+Con los dos repositorios definidos, `configurarDependencias` queda así. Es el mismo patrón del lab 7, con lo que aprendiste en la lección de get_it sobre dependencias asíncronas:
+
+```dart
+Future<void> configurarDependencias(GetIt getIt) async {
+  getIt.registerSingletonAsync<SharedPreferences>(SharedPreferences.getInstance);
+
+  getIt.registerLazySingleton<RepositorioContenido>(
+    () => RepositorioContenidoAssets(rootBundle.loadString),
+  );
+  getIt.registerSingletonWithDependencies<RepositorioProgreso>(
+    () => RepositorioProgresoPrefs(getIt<SharedPreferences>()),
+    dependsOn: [SharedPreferences],
+  );
+
+  getIt.registerFactory<ProgresoCubit>(
+    () => ProgresoCubit(getIt<RepositorioProgreso>(), hoy: hoyComoTexto),
+  );
+  getIt.registerFactory<RepasoCubit>(
+    () => RepasoCubit(getIt<RepositorioContenido>(), hoy: hoyComoTexto),
+  );
+
+  await getIt.allReady();
+}
+```
+
+Tres decisiones que conviene ver:
+
+- **El contenido es un singleton perezoso.** Guarda en memoria lo que ya leyó; si hubiera dos instancias, leerías el índice dos veces.
+- **Los Cubits son factories, también `ProgresoCubit`.** `ProgresoCubit` vive toda la app, pero eso no lo decide get_it: lo decide dónde se crea. Un único `BlocProvider(create: (_) => getIt<ProgresoCubit>()..cargar())` por encima del `MaterialApp.router` crea uno y solo uno, y lo cierra cuando la app termina. Si lo registraras como singleton y alguna pantalla lo envolviera por error en otro `BlocProvider(create: ...)`, al salir de esa pantalla cerraría el Cubit de toda la app.
+- **El reloj es una dependencia.** `hoy: hoyComoTexto` es una función, no un `DateTime.now()` dentro del Cubit. En las pruebas pasas `() => '2027-01-10'`, como en el lab 6.
+
+El `RepasoCubit` necesita además saber qué lecciones están completadas para desbloquear tarjetas, y eso está en `ProgresoCubit`. No lo inyectes en el constructor: en la lección 3 verás cómo se pasan datos entre Cubits sin que se conozcan.
+
+<Quiz preguntas={[
+  {
+    p: "`int.parse('02-funciones')` en Dart. ¿Qué pasa?",
+    opciones: ["Devuelve 2, como `Number.parseInt` en JavaScript", "Lanza `FormatException`", "Devuelve `null`"],
+    correcta: 1,
+    explicacion: "`int.parse` exige que toda la cadena sea un número. Hay que separar antes: `int.parse(nombre.split('-').first)`."
+  },
+  {
+    p: "¿Por qué la app usa ids como `flutter/01-dart/02-funciones` y no un número propio para cada lección?",
+    opciones: ["Porque get_it necesita claves de texto", "Para que el progreso sea compatible con el del campus y se pueda importar el JSON exportado desde la web", "Porque Dart no permite mapas con claves enteras"],
+    correcta: 1,
+    explicacion: "El progreso se guarda por id. Mismos ids, mismo JSON en las dos versiones."
+  },
+  {
+    p: "Copias los `.mdx` como assets y los renderizas con un paquete de Markdown. ¿Qué parte no va a funcionar?",
+    opciones: ["El frontmatter en YAML", "Los componentes como `<Quiz preguntas={[...]}>`, que llevan expresiones de JavaScript", "Los encabezados con `##`"],
+    correcta: 1,
+    explicacion: "Los componentes JSX no son Markdown. Tendrías que escribir tu propio parser, y correría en el dispositivo."
+  },
+  {
+    p: "Tu repositorio guarda `_indice = await leer(...)` y lo reutiliza. Al arrancar, Inicio y la barra de navegación lo piden a la vez. ¿Cuántas lecturas hay?",
+    opciones: ["Una", "Dos, porque ninguna llamada encontró el resultado guardado todavía", "Ninguna hasta que termine la primera pantalla"],
+    correcta: 1,
+    explicacion: "Las dos llamadas empiezan antes de que la primera termine. Guardar el `Future` hace que la segunda espere a la misma lectura."
+  },
+  {
+    p: "`ProgresoCubit` vive toda la app. ¿Cómo lo registras en get_it y dónde lo creas?",
+    opciones: ["`registerSingleton` y lo pide cada pantalla con `getIt`", "`registerFactory`, y un solo `BlocProvider(create: ...)` por encima del `MaterialApp` lo crea una vez", "`registerLazySingleton` y un `BlocProvider(create: ...)` en cada pantalla"],
+    correcta: 1,
+    explicacion: "Cuánto vive lo decide dónde se crea. Con un singleton y un `BlocProvider(create:)` en una pantalla, al salir de ella se cerraría el Cubit de toda la app."
+  }
+]} />

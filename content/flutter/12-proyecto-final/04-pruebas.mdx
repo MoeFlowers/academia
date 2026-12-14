@@ -1,0 +1,1544 @@
+---
+titulo: Pruebas del proyecto final
+resumen: Una estrategia de pruebas por capas para la academia en Flutter. Portas los casos de prueba de la versión web junto con el código, pruebas el JSON de progreso que comparten las dos versiones, cubres cada pantalla con un MockCubit, fijas la tarjeta de módulo con un golden y lees la cobertura por capa para saber dónde faltan pruebas que valgan.
+minutos: 35
+tarjetas:
+  - id: m12-paridad-casos-web
+    frente: "Al portar `streak.ts` a Dart, ¿qué haces con `streak.test.ts`?"
+    reverso: "Portas también sus casos, uno por uno, con las mismas fechas y nombres equivalentes. Son el piso: garantizan que la versión Dart se comporta como la web. Luego agregas los casos que la web no tiene."
+  - id: m12-regla-capa-baja
+    frente: "La regla \"una tarjeta acertada dos veces vuelve en 6 días\", ¿en qué capa la pruebas?"
+    reverso: "En el dominio, con `test()` sobre la función pura de SM-2. Las pruebas de widgets solo comprueban que la pantalla muestra el estado y llama al Cubit; no vuelven a probar el algoritmo."
+  - id: m12-falla-razon-correcta
+    frente: "¿Qué significa que una prueba falle \"por la razón correcta\"?"
+    reverso: "Que falla en un `expect` o un `verify` que describe el comportamiento roto, no por un error de montaje (falta un provider, `pumpAndSettle timed out`, un `tap` sobre un widget que no existe)."
+  - id: m12-cobertura-por-capa
+    frente: "¿Por qué medir la cobertura por capa y no solo el total?"
+    reverso: "Porque el total mezcla código que importa (dominio, datos) con código generado o de arranque. Un mínimo por capa (por ejemplo 90 % en dominio) dice dónde faltan pruebas; el total puede subir probando getters triviales."
+  - id: m12-lcov-windows
+    frente: "En Windows, ¿cómo aparecen las rutas en `coverage/lcov.info` y qué cuidado pide?"
+    reverso: "Con barras invertidas (`SF:lib\\features\\repaso\\domain\\srs.dart`). Normaliza con `replaceAll(r'\\', '/')` antes de buscar carpetas, y escribe esas rutas en Dart con cadenas crudas (`r'...'`)."
+---
+
+En los módulos 10 y 11 aprendiste las herramientas: `test`, `blocTest`, mocktail, `MockCubit`, goldens, pruebas de integración y cobertura en el CI. Esta lección no repite esas herramientas: decide **qué** probar en la academia y **dónde**. La app tiene cuatro capas, tres portes de código TypeScript que deben comportarse igual que la web y un archivo de progreso que las dos versiones tienen que entender. Al final tendrás un mapa de la carpeta `test/` del laboratorio, sabrás qué casos copiar de la versión web y cuáles agregar, y habrás practicado con pruebas que demuestran que detectan errores.
+
+## Un mapa de pruebas por capa
+
+La regla que ordena todo: **cada regla se prueba en la capa más baja donde vive**. Que una tarjeta acertada dos veces vuelva en 6 días es una regla de SM-2: se prueba con `test()` sobre la función pura, en milisegundos. La pantalla de Repaso no vuelve a probarla: comprueba que muestra el estado que le llega y que el botón "Bien" llama a `calificar(Calificacion.bien)`.
+
+| Capa | Qué hay en la academia | Cómo se prueba | Cuántas |
+|---|---|---|---|
+| Dominio | SM-2, racha, currículo (orden, siguiente lección), el modelo de progreso | `test()` puro, sin Flutter ni get_it | Decenas |
+| Datos | El repositorio de progreso sobre shared_preferences, la fuente de contenido, importar y exportar | `test()` con `SharedPreferences.setMockInitialValues` y fuentes falsas | Una por camino: con datos, vacío, corrupto |
+| Estado | `ProgresoCubit` (global), `ContenidoCubit`, `RepasoCubit`, `AjustesCubit` | `blocTest` con repositorios de mocktail | Una por método y por error |
+| Widgets | Las seis pantallas y los componentes que se repiten | `testWidgets` con `MockCubit`; un golden por componente clave; las pautas de accesibilidad | Una por estado de cada pantalla |
+| Flujo | De Inicio a la lección, completar, volver y ver la racha | `testWidgets` con la app real y get_it en el entorno de prueba | Tres o cuatro |
+
+La carpeta `test/` refleja la de `lib/`, así cada archivo tiene su prueba al lado y nadie tiene que buscarla:
+
+```text
+test/
+  arquitectura_test.dart                        del lab 7: domain no importa Flutter
+  core/
+    fechas_test.dart                            los casos de streak.test.ts
+    widgets/tarjeta_modulo_golden_test.dart
+    widgets/goldens/tarjeta_modulo.png
+  features/
+    contenido/domain/curriculum_test.dart       los casos de curriculum.test.ts
+    repaso/domain/srs_test.dart                 los casos de srs.test.ts
+    progreso/data/progreso_json_test.dart
+    progreso/presentation/progreso_cubit_test.dart
+    repaso/presentation/repaso_cubit_test.dart
+    repaso/presentation/pantalla_repaso_test.dart
+  flujo/completar_leccion_test.dart
+```
+
+## Los portes: los mismos casos que la web
+
+En la lección 2 portaste `campus/src/content/curriculum.ts` y en la 3, `streak.ts` y `srs.ts`, usando sus pruebas de Vitest como contrato. Para el proyecto, eso se vuelve una regla: cada porte vive con los casos de su archivo `*.test.ts`, **uno por uno, con las mismas fechas**, en el archivo de prueba de Dart que le corresponde. Son una especificación ejecutable que alguien ya escribió, y te dan una garantía concreta: si el caso pasa en Vitest y en Dart, las dos versiones coinciden en ese punto.
+
+Conserva la correspondencia en el nombre, para que un cambio en la web te diga qué prueba de Dart revisar:
+
+| `streak.test.ts` | `fechas_test.dart` |
+|---|---|
+| `is zero with no activity` | `es cero sin actividad` |
+| `counts consecutive days ending today` | `cuenta los días seguidos que terminan hoy` |
+| `still counts if the last day studied was yesterday` | `sigue contando si el último día fue ayer` |
+| `breaks after a missed day` | `se corta si faltó un día` |
+| `recordActivity adds today once and keeps order` | `registrarActividad agrega hoy una vez y mantiene el orden` |
+| `addDays crosses month boundaries` | `sumarDias cruza el fin de mes` |
+
+Copia también los datos, no solo la idea: si la web usa `'2026-12-14'`, tu prueba usa `'2026-12-14'`. Cuando un caso falle en Dart, poner los dos archivos lado a lado tiene que bastar para ver la diferencia.
+
+Los casos de la web son el piso, no el techo. En la lección 3 viste un porte de SM-2 que pasaba los seis casos de `srs.test.ts` con dos errores. Pasa lo mismo con la racha: los casos se escribieron para el código TypeScript, y un porte tiene sus propios puntos débiles (el manejo de fechas de `DateTime` no es el de `Date`, una lista de Dart no se ordena sola, un `int` de JSON no es un `double`). Esta vez no portas el código: escribes las pruebas, y los mutantes del módulo 10 te dicen cuáles faltan.
+
+```flutter ejercicio id="m12l4-racha" titulo="Los casos de la web y los que faltan"
+import 'package:flutter_test/flutter_test.dart';
+
+/// Las tres funciones de campus/src/lib/streak.ts, portadas a Dart.
+/// Los días son fechas locales con forma AAAA-MM-DD.
+abstract class Calendario {
+  String sumarDias(String dia, int n);
+  List<String> registrarActividad(List<String> actividad, String dia);
+  int rachaActual(List<String> actividad, String hoy);
+}
+
+class CalendarioAcademia implements Calendario {
+  const CalendarioAcademia();
+
+  @override
+  String sumarDias(String dia, int n) {
+    final [a, m, d] = dia.split('-').map(int.parse).toList();
+    final fecha = DateTime(a, m, d + n);
+    String dos(int x) => x.toString().padLeft(2, '0');
+    return '${fecha.year}-${dos(fecha.month)}-${dos(fecha.day)}';
+  }
+
+  @override
+  List<String> registrarActividad(List<String> actividad, String dia) =>
+      actividad.contains(dia) ? actividad : ([...actividad, dia]..sort());
+
+  @override
+  int rachaActual(List<String> actividad, String hoy) {
+    final dias = actividad.toSet();
+    var cursor = dias.contains(hoy) ? hoy : sumarDias(hoy, -1);
+    var cuenta = 0;
+    while (dias.contains(cursor)) {
+      cuenta++;
+      cursor = sumarDias(cursor, -1);
+    }
+    return cuenta;
+  }
+}
+
+// 1. Porta los seis casos de campus/src/lib/streak.test.ts (la tabla de la
+//    lección tiene los nombres). Ya está el primero.
+// 2. Pulsa Probar: dos mutantes sobreviven a los casos de la web.
+//    Agrega los casos que los detectan.
+// Usa siempre el parámetro `c`, nunca CalendarioAcademia directamente.
+void pruebasDelAlumno(Calendario c) {
+  group('racha', () {
+    test('es cero sin actividad', () {
+      expect(c.rachaActual([], '2026-12-14'), 0);
+    });
+  });
+}
+```
+
+```dart prueba para="m12l4-racha"
+// ignore_for_file: implementation_imports, depend_on_referenced_packages
+import 'package:flutter_test/flutter_test.dart';
+import 'package:test_api/src/backend/declarer.dart';
+import 'package:test_api/src/backend/group.dart';
+import 'package:test_api/src/backend/runtime.dart';
+import 'package:test_api/src/backend/suite.dart';
+import 'package:test_api/src/backend/suite_platform.dart';
+import 'package:test_api/src/backend/test.dart' as api;
+import 'package:ejercicio/ejercicio.dart';
+
+String dos(int x) => x.toString().padLeft(2, '0');
+
+class SinAyer extends CalendarioAcademia {
+  @override
+  int rachaActual(List<String> actividad, String hoy) {
+    final dias = actividad.toSet();
+    var cursor = hoy;
+    var cuenta = 0;
+    while (dias.contains(cursor)) {
+      cuenta++;
+      cursor = sumarDias(cursor, -1);
+    }
+    return cuenta;
+  }
+}
+
+class CuentaTodo extends CalendarioAcademia {
+  @override
+  int rachaActual(List<String> actividad, String hoy) =>
+      actividad.where((dia) => dia.compareTo(hoy) <= 0).length;
+}
+
+class Duplica extends CalendarioAcademia {
+  @override
+  List<String> registrarActividad(List<String> actividad, String dia) => [...actividad, dia]..sort();
+}
+
+class NoOrdena extends CalendarioAcademia {
+  @override
+  List<String> registrarActividad(List<String> actividad, String dia) =>
+      actividad.contains(dia) ? actividad : [...actividad, dia];
+}
+
+class SumaIngenua extends CalendarioAcademia {
+  @override
+  String sumarDias(String dia, int n) {
+    final [a, m, d] = dia.split('-').map(int.parse).toList();
+    return '$a-${dos(m)}-${dos(d + n)}';
+  }
+}
+
+class RestaSinCambiarDeMes extends CalendarioAcademia {
+  @override
+  String sumarDias(String dia, int n) {
+    if (n >= 0) return super.sumarDias(dia, n);
+    final [a, m, d] = dia.split('-').map(int.parse).toList();
+    return '$a-${dos(m)}-${dos(d + n)}';
+  }
+}
+
+void main() {
+  group('con la versión correcta', () {
+    pruebasDelAlumno(const CalendarioAcademia());
+  });
+
+  final mutantes = <String, Calendario>{
+    'la racha no cuenta si el último día fue ayer': SinAyer(),
+    'la racha cuenta todos los días, seguidos o no': CuentaTodo(),
+    'registrarActividad repite un día que ya estaba': Duplica(),
+    'sumarDias no cambia de mes ni de año (2026-12-32)': SumaIngenua(),
+    'registrarActividad no ordena (un caso que la web no tiene)': NoOrdena(),
+    'restar días no vuelve al mes anterior (otro caso que la web no tiene)': RestaSinCambiarDeMes(),
+  };
+  mutantes.forEach((error, version) {
+    test('tus pruebas detectan: $error', () async {
+      await exigirQueAlgunaFalle(() => pruebasDelAlumno(version));
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Herramienta del campus (la misma del módulo 10). Declara tus pruebas en un
+// grupo aparte y las corre una por una, sin que sus fallos cuenten como
+// fallos de este archivo.
+// ---------------------------------------------------------------------------
+
+Future<void> exigirQueAlgunaFalle(void Function() declarar) async {
+  final (:pasan, :fallan) = await correrAparte(declarar);
+  if (pasan + fallan == 0) fail('pruebasDelAlumno no declara ninguna prueba.');
+  if (fallan == 0) {
+    final cuantas = pasan == 1 ? 'Tu única prueba pasa' : 'Tus $pasan pruebas pasan';
+    fail('$cuantas también con esta versión equivocada. Falta una prueba que la detecte.');
+  }
+}
+
+Future<({int pasan, int fallan})> correrAparte(void Function() declarar) async {
+  final declarer = Declarer()..declare(declarar);
+  final raiz = declarer.build();
+  final suite = Suite(raiz, SuitePlatform(Runtime.vm));
+  var pasan = 0, fallan = 0;
+  final reportar = reportTestException;
+  reportTestException = (detalles, _) => registerException(detalles.exception, detalles.stack ?? StackTrace.empty);
+
+  Future<void> correr(Group grupo, List<Group> padres) async {
+    final ruta = [...padres, grupo];
+    if (grupo.setUpAll case final antes?) {
+      final vivo = antes.load(suite, groups: ruta);
+      await vivo.run();
+      if (vivo.state.result.isFailing) {
+        fallan++;
+        return;
+      }
+    }
+    for (final entrada in grupo.entries) {
+      if (entrada is Group) {
+        await correr(entrada, ruta);
+      } else if (entrada is api.Test) {
+        final vivo = entrada.load(suite, groups: ruta);
+        await vivo.run();
+        vivo.state.result.isFailing ? fallan++ : pasan++;
+      }
+    }
+    if (grupo.tearDownAll case final despues?) await despues.load(suite, groups: ruta).run();
+  }
+
+  try {
+    await correr(raiz, const []);
+  } finally {
+    reportTestException = reportar;
+  }
+  return (pasan: pasan, fallan: fallan);
+}
+```
+
+```flutter solucion para="m12l4-racha"
+import 'package:flutter_test/flutter_test.dart';
+
+abstract class Calendario {
+  String sumarDias(String dia, int n);
+  List<String> registrarActividad(List<String> actividad, String dia);
+  int rachaActual(List<String> actividad, String hoy);
+}
+
+class CalendarioAcademia implements Calendario {
+  const CalendarioAcademia();
+
+  @override
+  String sumarDias(String dia, int n) {
+    final [a, m, d] = dia.split('-').map(int.parse).toList();
+    final fecha = DateTime(a, m, d + n);
+    String dos(int x) => x.toString().padLeft(2, '0');
+    return '${fecha.year}-${dos(fecha.month)}-${dos(fecha.day)}';
+  }
+
+  @override
+  List<String> registrarActividad(List<String> actividad, String dia) =>
+      actividad.contains(dia) ? actividad : ([...actividad, dia]..sort());
+
+  @override
+  int rachaActual(List<String> actividad, String hoy) {
+    final dias = actividad.toSet();
+    var cursor = dias.contains(hoy) ? hoy : sumarDias(hoy, -1);
+    var cuenta = 0;
+    while (dias.contains(cursor)) {
+      cuenta++;
+      cursor = sumarDias(cursor, -1);
+    }
+    return cuenta;
+  }
+}
+
+void pruebasDelAlumno(Calendario c) {
+  group('racha', () {
+    // Los seis casos de streak.test.ts, con las mismas fechas.
+    test('es cero sin actividad', () {
+      expect(c.rachaActual([], '2026-12-14'), 0);
+    });
+
+    test('cuenta los días seguidos que terminan hoy', () {
+      expect(c.rachaActual(['2026-12-12', '2026-12-13', '2026-12-14'], '2026-12-14'), 3);
+    });
+
+    test('sigue contando si el último día fue ayer', () {
+      expect(c.rachaActual(['2026-12-12', '2026-12-13'], '2026-12-14'), 2);
+    });
+
+    test('se corta si faltó un día', () {
+      expect(c.rachaActual(['2026-12-10', '2026-12-11'], '2026-12-14'), 0);
+    });
+
+    test('registrarActividad agrega hoy una vez y mantiene el orden', () {
+      expect(c.registrarActividad(['2026-12-13'], '2026-12-14'), ['2026-12-13', '2026-12-14']);
+      expect(c.registrarActividad(['2026-12-14'], '2026-12-14'), ['2026-12-14']);
+    });
+
+    test('sumarDias cruza el fin de mes', () {
+      expect(c.sumarDias('2026-12-31', 1), '2027-01-01');
+    });
+
+    // Lo que la web no prueba y el porte puede romper.
+    test('registrarActividad ordena un día anterior al último', () {
+      expect(c.registrarActividad(['2026-12-14'], '2026-12-13'), ['2026-12-13', '2026-12-14']);
+    });
+
+    test('la racha cruza el cambio de año hacia atrás', () {
+      expect(c.rachaActual(['2026-12-30', '2026-12-31', '2027-01-01'], '2027-01-01'), 3);
+    });
+  });
+}
+```
+
+Los cuatro primeros mutantes caen con los casos de la web. Los otros dos no: `streak.test.ts` agrega siempre un día posterior al último (así que no nota si falta el `sort`) y todas sus rachas viven dentro de diciembre (así que nunca resta días a través de un cambio de mes). En TypeScript esos casos no hacían falta porque `addDays` y `recordActivity` eran obviamente correctos; en tu porte son justo donde puede fallar. Si mañana corriges algo en la versión web, agrega el caso nuevo en los dos archivos.
+
+<Nota tipo="dato">
+Para SM-2 tienes además la tabla del lab 6 (del 2027-01-10 al 2027-03-13), que salió de ejecutar `srs.ts`. Es una prueba de paridad más fuerte que los casos sueltos: una secuencia completa de calificaciones donde cada fila depende de la anterior. Si quieres llevarlo más lejos, genera con Node una tabla de cien repasos al azar, guárdala como JSON en `test/fixtures/` y compárala fila por fila desde Dart.
+</Nota>
+
+## Datos: el JSON que comparten las dos versiones
+
+El laboratorio pide que Ajustes importe y exporte el progreso **en el mismo formato que la web**: el de `data/progress.json`, que define `campus/src/progress/store.ts`. Es la frontera más delicada de la app, porque un error ahí no rompe una pantalla: corrompe el progreso del alumno o hace que la web rechace el archivo. El formato es este:
+
+```json
+{
+  "version": 1,
+  "lessons": {
+    "flutter/01-dart-esencial/01-variables-y-tipos": { "completedAt": "2026-12-14", "quiz": { "correctas": 4, "total": 5 } },
+    "flutter/04-widgets-layout/lab": { "checks": [0, 2] }
+  },
+  "cards": {
+    "m4-orden-ciclo-vida": { "ease": 2.5, "interval": 1, "reps": 1, "due": "2026-12-15" }
+  },
+  "activity": ["2026-12-13", "2026-12-14"]
+}
+```
+
+`isProgress` en `store.ts` acepta un objeto solo si `version` es 1, `lessons` y `cards` son objetos (no listas) y `activity` es una lista. Las claves quedan en inglés, como en la web, aunque tus clases de Dart usen nombres en español: el JSON es un contrato con otro programa, no parte de tu dominio.
+
+En la lección 3 escribiste `progresoDesdeJson` y `progresoAJson`. Aquí están completos (con `cards`) y envueltos en lo que usa Ajustes: `importar` recibe el texto pegado y `exportar` devuelve el texto que se copia. Las pruebas que escribas aquí son las que llevarás a `progreso_json_test.dart`.
+
+```flutter ejercicio id="m12l4-progreso" titulo="Pruebas del JSON de progreso"
+import 'dart:convert';
+
+import 'package:equatable/equatable.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class ResultadoQuiz extends Equatable {
+  const ResultadoQuiz(this.correctas, this.total);
+  final int correctas;
+  final int total;
+  @override
+  List<Object?> get props => [correctas, total];
+}
+
+class ProgresoLeccion extends Equatable {
+  const ProgresoLeccion({this.completadaEl, this.quiz, this.criterios = const []});
+  final String? completadaEl; // completedAt
+  final ResultadoQuiz? quiz; // quiz
+  final List<int> criterios; // checks: criterios marcados de un laboratorio
+  @override
+  List<Object?> get props => [completadaEl, quiz, criterios];
+}
+
+class EstadoTarjeta extends Equatable {
+  const EstadoTarjeta({
+    required this.facilidad,
+    required this.intervalo,
+    required this.repeticiones,
+    required this.vence,
+  });
+  final double facilidad; // ease
+  final int intervalo; // interval
+  final int repeticiones; // reps
+  final String vence; // due
+  @override
+  List<Object?> get props => [facilidad, intervalo, repeticiones, vence];
+}
+
+class Progreso extends Equatable {
+  const Progreso({this.lecciones = const {}, this.tarjetas = const {}, this.actividad = const []});
+  final Map<String, ProgresoLeccion> lecciones;
+  final Map<String, EstadoTarjeta> tarjetas;
+  final List<String> actividad;
+  @override
+  List<Object?> get props => [lecciones, tarjetas, actividad];
+}
+
+/// progresoDesdeJson y progresoAJson de la lección 3, con `cards`.
+/// Como isProgress de store.ts: null si no tiene la forma esperada.
+Progreso? progresoDesdeJson(Object? json) {
+  if (json case {
+    'version': 1,
+    'lessons': Map<String, Object?> lessons,
+    'cards': Map<String, Object?> cards,
+    'activity': List<Object?> activity,
+  }) {
+    return Progreso(
+      lecciones: {
+        for (final MapEntry(:key, :value) in lessons.entries)
+          if (value is Map<String, Object?>) key: _leccion(value),
+      },
+      tarjetas: {
+        for (final MapEntry(:key, :value) in cards.entries)
+          if (_tarjeta(value) case final tarjeta?) key: tarjeta,
+      },
+      actividad: [...activity.whereType<String>()],
+    );
+  }
+  return null;
+}
+
+ProgresoLeccion _leccion(Map<String, Object?> json) => ProgresoLeccion(
+  completadaEl: json['completedAt'] as String?,
+  quiz: switch (json['quiz']) {
+    {'correctas': int correctas, 'total': int total} => ResultadoQuiz(correctas, total),
+    _ => null,
+  },
+  criterios: [...?(json['checks'] as List<Object?>?)?.whereType<int>()],
+);
+
+EstadoTarjeta? _tarjeta(Object? json) => switch (json) {
+  {'ease': num ease, 'interval': int interval, 'reps': int reps, 'due': String due} =>
+    EstadoTarjeta(facilidad: ease.toDouble(), intervalo: interval, repeticiones: reps, vence: due),
+  _ => null,
+};
+
+Map<String, Object?> progresoAJson(Progreso p) => {
+  'version': 1,
+  'lessons': {
+    for (final MapEntry(:key, :value) in p.lecciones.entries)
+      key: {
+        if (value.completadaEl case final dia?) 'completedAt': dia,
+        if (value.quiz case final quiz?) 'quiz': {'correctas': quiz.correctas, 'total': quiz.total},
+        if (value.criterios.isNotEmpty) 'checks': value.criterios,
+      },
+  },
+  'cards': {
+    for (final MapEntry(:key, :value) in p.tarjetas.entries)
+      key: {'ease': value.facilidad, 'interval': value.intervalo, 'reps': value.repeticiones, 'due': value.vence},
+  },
+  'activity': p.actividad,
+};
+
+/// Lo que usa Ajustes al importar: el texto pegado o el de data/progress.json.
+/// Devuelve null si no es JSON o no tiene la forma del progreso.
+Progreso? importar(String texto) {
+  final Object? json;
+  try {
+    json = jsonDecode(texto);
+  } on FormatException {
+    return null;
+  }
+  return progresoDesdeJson(json);
+}
+
+/// Lo que usa Ajustes al exportar: sangría de 2 espacios, como el campus.
+String exportar(Progreso p) => const JsonEncoder.withIndent('  ').convert(progresoAJson(p));
+
+// Escribe las pruebas de importar y exportar. Hay siete mutantes: cuatro
+// aceptan o rechazan lo que no deben y tres exportan algo que la web no
+// entiende o pierde datos. Los parámetros se llaman igual que las funciones
+// de arriba a propósito: dentro de pruebasDelAlumno siempre usas la versión
+// que te pasan.
+void pruebasDelAlumno(
+  Progreso? Function(String texto) importar,
+  String Function(Progreso progreso) exportar,
+) {
+  group('progreso', () {
+    test('importa el progreso vacío de un data/progress.json nuevo', () {
+      expect(importar('{"version": 1, "lessons": {}, "cards": {}, "activity": []}'), const Progreso());
+    });
+  });
+}
+```
+
+```dart prueba para="m12l4-progreso"
+// ignore_for_file: implementation_imports, depend_on_referenced_packages
+import 'dart:convert';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:test_api/src/backend/declarer.dart';
+import 'package:test_api/src/backend/group.dart';
+import 'package:test_api/src/backend/runtime.dart';
+import 'package:test_api/src/backend/suite.dart';
+import 'package:test_api/src/backend/suite_platform.dart';
+import 'package:test_api/src/backend/test.dart' as api;
+import 'package:ejercicio/ejercicio.dart';
+
+Object? decodificar(String texto) {
+  try {
+    return jsonDecode(texto);
+  } on FormatException {
+    return null;
+  }
+}
+
+// Cada mutante envuelve la versión correcta y le cambia una cosa.
+Progreso? aceptaCualquierVersion(String texto) {
+  final json = decodificar(texto);
+  if (json is Map<String, Object?> && json['version'] is int) {
+    return importar(jsonEncode({...json, 'version': 1}));
+  }
+  return importar(texto);
+}
+
+Progreso? aceptaSinActivity(String texto) {
+  final json = decodificar(texto);
+  if (json is Map<String, Object?> && !json.containsKey('activity')) {
+    return importar(jsonEncode({...json, 'activity': <String>[]}));
+  }
+  return importar(texto);
+}
+
+Progreso? lanzaSiNoEsJson(String texto) {
+  jsonDecode(texto);
+  return importar(texto);
+}
+
+Progreso? descartaFacilidadEntera(String texto) {
+  final json = decodificar(texto);
+  if (json is Map<String, Object?> && json['cards'] is Map<String, Object?>) {
+    final cards = json['cards'] as Map<String, Object?>;
+    final filtradas = {
+      for (final MapEntry(:key, :value) in cards.entries)
+        if (!(value is Map<String, Object?> && value['ease'] is int)) key: value,
+    };
+    return importar(jsonEncode({...json, 'cards': filtradas}));
+  }
+  return importar(texto);
+}
+
+String escribeLecciones(Progreso p) {
+  final json = jsonDecode(exportar(p)) as Map<String, Object?>;
+  final lessons = json.remove('lessons');
+  return jsonEncode({...json, 'lecciones': lessons});
+}
+
+String pierdeElQuiz(Progreso p) => exportar(Progreso(
+  lecciones: {
+    for (final MapEntry(:key, :value) in p.lecciones.entries)
+      key: ProgresoLeccion(completadaEl: value.completadaEl, criterios: value.criterios),
+  },
+  tarjetas: p.tarjetas,
+  actividad: p.actividad,
+));
+
+String pierdeLosCriterios(Progreso p) => exportar(Progreso(
+  lecciones: {
+    for (final MapEntry(:key, :value) in p.lecciones.entries)
+      key: ProgresoLeccion(completadaEl: value.completadaEl, quiz: value.quiz),
+  },
+  tarjetas: p.tarjetas,
+  actividad: p.actividad,
+));
+
+void main() {
+  group('con la versión correcta', () {
+    pruebasDelAlumno(importar, exportar);
+  });
+
+  final mutantes = <String, void Function()>{
+    'acepta un archivo con "version": 2': () => pruebasDelAlumno(aceptaCualquierVersion, exportar),
+    'acepta un archivo sin "activity"': () => pruebasDelAlumno(aceptaSinActivity, exportar),
+    'lanza FormatException con un texto que no es JSON': () => pruebasDelAlumno(lanzaSiNoEsJson, exportar),
+    'descarta las tarjetas con facilidad entera ("ease": 2)': () => pruebasDelAlumno(descartaFacilidadEntera, exportar),
+    'exporta la clave "lecciones" en vez de "lessons"': () => pruebasDelAlumno(importar, escribeLecciones),
+    'pierde el quiz al exportar': () => pruebasDelAlumno(importar, pierdeElQuiz),
+    'pierde los criterios de un laboratorio al exportar': () => pruebasDelAlumno(importar, pierdeLosCriterios),
+  };
+  mutantes.forEach((error, declarar) {
+    test('tus pruebas detectan: $error', () async {
+      await exigirQueAlgunaFalle(declarar);
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Herramienta del campus (la misma del módulo 10).
+// ---------------------------------------------------------------------------
+
+Future<void> exigirQueAlgunaFalle(void Function() declarar) async {
+  final (:pasan, :fallan) = await correrAparte(declarar);
+  if (pasan + fallan == 0) fail('pruebasDelAlumno no declara ninguna prueba.');
+  if (fallan == 0) {
+    final cuantas = pasan == 1 ? 'Tu única prueba pasa' : 'Tus $pasan pruebas pasan';
+    fail('$cuantas también con esta versión equivocada. Falta una prueba que la detecte.');
+  }
+}
+
+Future<({int pasan, int fallan})> correrAparte(void Function() declarar) async {
+  final declarer = Declarer()..declare(declarar);
+  final raiz = declarer.build();
+  final suite = Suite(raiz, SuitePlatform(Runtime.vm));
+  var pasan = 0, fallan = 0;
+  final reportar = reportTestException;
+  reportTestException = (detalles, _) => registerException(detalles.exception, detalles.stack ?? StackTrace.empty);
+
+  Future<void> correr(Group grupo, List<Group> padres) async {
+    final ruta = [...padres, grupo];
+    if (grupo.setUpAll case final antes?) {
+      final vivo = antes.load(suite, groups: ruta);
+      await vivo.run();
+      if (vivo.state.result.isFailing) {
+        fallan++;
+        return;
+      }
+    }
+    for (final entrada in grupo.entries) {
+      if (entrada is Group) {
+        await correr(entrada, ruta);
+      } else if (entrada is api.Test) {
+        final vivo = entrada.load(suite, groups: ruta);
+        await vivo.run();
+        vivo.state.result.isFailing ? fallan++ : pasan++;
+      }
+    }
+    if (grupo.tearDownAll case final despues?) await despues.load(suite, groups: ruta).run();
+  }
+
+  try {
+    await correr(raiz, const []);
+  } finally {
+    reportTestException = reportar;
+  }
+  return (pasan: pasan, fallan: fallan);
+}
+```
+
+```flutter solucion para="m12l4-progreso"
+import 'dart:convert';
+
+import 'package:equatable/equatable.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class ResultadoQuiz extends Equatable {
+  const ResultadoQuiz(this.correctas, this.total);
+  final int correctas;
+  final int total;
+  @override
+  List<Object?> get props => [correctas, total];
+}
+
+class ProgresoLeccion extends Equatable {
+  const ProgresoLeccion({this.completadaEl, this.quiz, this.criterios = const []});
+  final String? completadaEl;
+  final ResultadoQuiz? quiz;
+  final List<int> criterios;
+  @override
+  List<Object?> get props => [completadaEl, quiz, criterios];
+}
+
+class EstadoTarjeta extends Equatable {
+  const EstadoTarjeta({
+    required this.facilidad,
+    required this.intervalo,
+    required this.repeticiones,
+    required this.vence,
+  });
+  final double facilidad;
+  final int intervalo;
+  final int repeticiones;
+  final String vence;
+  @override
+  List<Object?> get props => [facilidad, intervalo, repeticiones, vence];
+}
+
+class Progreso extends Equatable {
+  const Progreso({this.lecciones = const {}, this.tarjetas = const {}, this.actividad = const []});
+  final Map<String, ProgresoLeccion> lecciones;
+  final Map<String, EstadoTarjeta> tarjetas;
+  final List<String> actividad;
+  @override
+  List<Object?> get props => [lecciones, tarjetas, actividad];
+}
+
+Progreso? progresoDesdeJson(Object? json) {
+  if (json case {
+    'version': 1,
+    'lessons': Map<String, Object?> lessons,
+    'cards': Map<String, Object?> cards,
+    'activity': List<Object?> activity,
+  }) {
+    return Progreso(
+      lecciones: {
+        for (final MapEntry(:key, :value) in lessons.entries)
+          if (value is Map<String, Object?>) key: _leccion(value),
+      },
+      tarjetas: {
+        for (final MapEntry(:key, :value) in cards.entries)
+          if (_tarjeta(value) case final tarjeta?) key: tarjeta,
+      },
+      actividad: [...activity.whereType<String>()],
+    );
+  }
+  return null;
+}
+
+ProgresoLeccion _leccion(Map<String, Object?> json) => ProgresoLeccion(
+  completadaEl: json['completedAt'] as String?,
+  quiz: switch (json['quiz']) {
+    {'correctas': int correctas, 'total': int total} => ResultadoQuiz(correctas, total),
+    _ => null,
+  },
+  criterios: [...?(json['checks'] as List<Object?>?)?.whereType<int>()],
+);
+
+EstadoTarjeta? _tarjeta(Object? json) => switch (json) {
+  {'ease': num ease, 'interval': int interval, 'reps': int reps, 'due': String due} =>
+    EstadoTarjeta(facilidad: ease.toDouble(), intervalo: interval, repeticiones: reps, vence: due),
+  _ => null,
+};
+
+Map<String, Object?> progresoAJson(Progreso p) => {
+  'version': 1,
+  'lessons': {
+    for (final MapEntry(:key, :value) in p.lecciones.entries)
+      key: {
+        if (value.completadaEl case final dia?) 'completedAt': dia,
+        if (value.quiz case final quiz?) 'quiz': {'correctas': quiz.correctas, 'total': quiz.total},
+        if (value.criterios.isNotEmpty) 'checks': value.criterios,
+      },
+  },
+  'cards': {
+    for (final MapEntry(:key, :value) in p.tarjetas.entries)
+      key: {'ease': value.facilidad, 'interval': value.intervalo, 'reps': value.repeticiones, 'due': value.vence},
+  },
+  'activity': p.actividad,
+};
+
+/// Lo que usa Ajustes al importar: el texto pegado o el de data/progress.json.
+/// Devuelve null si no es JSON o no tiene la forma del progreso.
+Progreso? importar(String texto) {
+  final Object? json;
+  try {
+    json = jsonDecode(texto);
+  } on FormatException {
+    return null;
+  }
+  return progresoDesdeJson(json);
+}
+
+/// Lo que usa Ajustes al exportar: sangría de 2 espacios, como el campus.
+String exportar(Progreso p) => const JsonEncoder.withIndent('  ').convert(progresoAJson(p));
+
+void pruebasDelAlumno(
+  Progreso? Function(String texto) importar,
+  String Function(Progreso progreso) exportar,
+) {
+  // Un progreso con todo lo que puede llevar: lección con quiz, laboratorio
+  // con criterios, una tarjeta y dos días de actividad.
+  const completo = Progreso(
+    lecciones: {
+      'flutter/01-dart-esencial/01-variables-y-tipos': ProgresoLeccion(
+        completadaEl: '2026-12-14',
+        quiz: ResultadoQuiz(4, 5),
+      ),
+      'flutter/04-widgets-layout/lab': ProgresoLeccion(criterios: [0, 2]),
+    },
+    tarjetas: {
+      'm4-orden-ciclo-vida': EstadoTarjeta(facilidad: 2.5, intervalo: 1, repeticiones: 1, vence: '2026-12-15'),
+    },
+    actividad: ['2026-12-13', '2026-12-14'],
+  );
+
+  group('importar', () {
+    test('importa el progreso vacío de un data/progress.json nuevo', () {
+      expect(importar('{"version": 1, "lessons": {}, "cards": {}, "activity": []}'), const Progreso());
+    });
+
+    test('rechaza otra versión del formato', () {
+      expect(importar('{"version": 2, "lessons": {}, "cards": {}, "activity": []}'), isNull);
+    });
+
+    test('rechaza un archivo sin activity', () {
+      expect(importar('{"version": 1, "lessons": {}, "cards": {}}'), isNull);
+    });
+
+    test('devuelve null, sin lanzar, si el texto no es JSON', () {
+      expect(importar('esto no es json'), isNull);
+    });
+
+    test('acepta una facilidad entera, como la escribe JavaScript', () {
+      final progreso = importar(
+        '{"version": 1, "lessons": {}, "activity": [], '
+        '"cards": {"m1-final": {"ease": 2, "interval": 6, "reps": 2, "due": "2026-12-20"}}}',
+      );
+      expect(
+        progreso?.tarjetas['m1-final'],
+        const EstadoTarjeta(facilidad: 2.0, intervalo: 6, repeticiones: 2, vence: '2026-12-20'),
+      );
+    });
+  });
+
+  group('exportar', () {
+    test('usa las claves de la web', () {
+      final json = jsonDecode(exportar(completo)) as Map<String, Object?>;
+      expect(json.keys, unorderedEquals(['version', 'lessons', 'cards', 'activity']));
+    });
+
+    test('ida y vuelta: importar lo exportado da el mismo progreso', () {
+      expect(importar(exportar(completo)), completo);
+    });
+  });
+}
+```
+
+La prueba de ida y vuelta (`importar(exportar(p))` igual a `p`) atrapa tres mutantes de golpe, pero solo si `p` lleva de todo: un quiz, criterios de un laboratorio, una tarjeta. Con un progreso vacío pasaría con cualquier versión de `exportar`. Y la de la facilidad entera no es teórica: `JSON.stringify` escribe `2` y no `2.0` cuando un número no tiene decimales, así que la web puede exportar `"ease": 2` en cualquier momento.
+
+## Widgets: cada pantalla con un MockCubit
+
+En el módulo 10 probaste una pantalla de préstamos con un `MockCubit`. En la academia el patrón es el mismo para las seis pantallas: el Cubit real ya tiene sus `blocTest`, así que la prueba de widgets responde dos preguntas por pantalla: **qué muestra en cada estado** y **qué método llama cada control**. Una prueba por estado (cargando, vacío, con datos, error) y una por acción.
+
+La pantalla de Repaso es la que más estados tiene. Aquí el `RepasoCubit` es abstracto porque solo importa su forma: la pantalla lo lee del árbol y le llama `voltear` y `calificar`.
+
+Una diferencia con los ejercicios del módulo 10: aquí un mutante cuenta como detectado **solo si falla un `expect` o un `verify`**. Si tus pruebas fallan con un mutante por otra cosa (un `tap` sobre un botón que no existe, un provider que falta), el informe te lo dice: eso es fallar por la razón equivocada, y la sección siguiente explica por qué importa.
+
+```flutter ejercicio id="m12l4-repaso" titulo="La pantalla de Repaso con MockCubit"
+import 'package:bloc_test/bloc_test.dart';
+import 'package:equatable/equatable.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+
+class Tarjeta extends Equatable {
+  const Tarjeta({required this.id, required this.frente, required this.reverso});
+  final String id;
+  final String frente;
+  final String reverso;
+  @override
+  List<Object?> get props => [id, frente, reverso];
+}
+
+enum Calificacion { otraVez, dificil, bien, facil }
+
+const etiquetas = {
+  Calificacion.otraVez: 'Otra vez',
+  Calificacion.dificil: 'Difícil',
+  Calificacion.bien: 'Bien',
+  Calificacion.facil: 'Fácil',
+};
+
+sealed class EstadoRepaso extends Equatable {
+  const EstadoRepaso();
+  @override
+  List<Object?> get props => [];
+}
+
+final class RepasoCargando extends EstadoRepaso {
+  const RepasoCargando();
+}
+
+final class RepasoVacio extends EstadoRepaso {
+  const RepasoVacio();
+}
+
+final class RepasoConTarjetas extends EstadoRepaso {
+  const RepasoConTarjetas({required this.cola, this.volteada = false});
+  final List<Tarjeta> cola;
+  final bool volteada;
+  @override
+  List<Object?> get props => [cola, volteada];
+}
+
+abstract class RepasoCubit extends Cubit<EstadoRepaso> {
+  RepasoCubit() : super(const RepasoCargando());
+  void voltear();
+  void calificar(Calificacion calificacion);
+}
+
+class MockRepasoCubit extends MockCubit<EstadoRepaso> implements RepasoCubit {}
+
+/// La pantalla bajo prueba (correcta).
+class PantallaRepaso extends StatelessWidget {
+  const PantallaRepaso({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: BlocBuilder<RepasoCubit, EstadoRepaso>(
+        builder: (context, estado) => switch (estado) {
+          RepasoCargando() => const Center(child: CircularProgressIndicator()),
+          RepasoVacio() => const Center(child: Text('No hay tarjetas para hoy')),
+          RepasoConTarjetas(:final cola, :final volteada) => Column(
+            children: [
+              Text('Quedan ${cola.length}'),
+              Text(volteada ? cola.first.reverso : cola.first.frente),
+              if (!volteada)
+                FilledButton(
+                  onPressed: () => context.read<RepasoCubit>().voltear(),
+                  child: const Text('Voltear'),
+                )
+              else
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final MapEntry(key: calificacion, value: texto) in etiquetas.entries)
+                      OutlinedButton(
+                        onPressed: () => context.read<RepasoCubit>().calificar(calificacion),
+                        child: Text(texto),
+                      ),
+                  ],
+                ),
+            ],
+          ),
+        },
+      ),
+    );
+  }
+}
+
+// Escribe las pruebas de la pantalla. Hay cinco mutantes. `crearPantalla`
+// devuelve la versión a probar: móntala siempre con ella.
+void pruebasDelAlumno(Widget Function() crearPantalla) {
+  late MockRepasoCubit cubit;
+  setUp(() => cubit = MockRepasoCubit());
+
+  Future<void> montar(WidgetTester tester, EstadoRepaso estado) async {
+    when(() => cubit.state).thenReturn(estado);
+    await tester.pumpWidget(
+      MaterialApp(home: BlocProvider<RepasoCubit>.value(value: cubit, child: crearPantalla())),
+    );
+  }
+
+  testWidgets('mientras carga muestra el indicador', (tester) async {
+    await montar(tester, const RepasoCargando());
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+  });
+}
+```
+
+```dart prueba para="m12l4-repaso"
+// ignore_for_file: implementation_imports, depend_on_referenced_packages
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:test_api/src/backend/declarer.dart';
+import 'package:test_api/src/backend/group.dart';
+import 'package:test_api/src/backend/runtime.dart';
+import 'package:test_api/src/backend/suite.dart';
+import 'package:test_api/src/backend/suite_platform.dart';
+import 'package:test_api/src/backend/test.dart' as api;
+import 'package:ejercicio/ejercicio.dart';
+
+/// La pantalla con cinco interruptores, uno por mutante.
+class PantallaMutante extends StatelessWidget {
+  const PantallaMutante({
+    super.key,
+    this.vacioConIndicador = false,
+    this.reversoSinVoltear = false,
+    this.cuentaUnaMenos = false,
+    this.voltearNoLlama = false,
+    this.bienEsFacil = false,
+  });
+
+  final bool vacioConIndicador;
+  final bool reversoSinVoltear;
+  final bool cuentaUnaMenos;
+  final bool voltearNoLlama;
+  final bool bienEsFacil;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: BlocBuilder<RepasoCubit, EstadoRepaso>(
+        builder: (context, estado) => switch (estado) {
+          RepasoCargando() => const Center(child: CircularProgressIndicator()),
+          RepasoVacio() => vacioConIndicador
+              ? const Center(child: CircularProgressIndicator())
+              : const Center(child: Text('No hay tarjetas para hoy')),
+          RepasoConTarjetas(:final cola, :final volteada) => Column(
+            children: [
+              Text('Quedan ${cuentaUnaMenos ? cola.length - 1 : cola.length}'),
+              Text(volteada || reversoSinVoltear ? cola.first.reverso : cola.first.frente),
+              if (!volteada)
+                FilledButton(
+                  onPressed: () {
+                    if (!voltearNoLlama) context.read<RepasoCubit>().voltear();
+                  },
+                  child: const Text('Voltear'),
+                )
+              else
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final MapEntry(key: calificacion, value: texto) in etiquetas.entries)
+                      OutlinedButton(
+                        onPressed: () => context.read<RepasoCubit>().calificar(
+                          bienEsFacil && calificacion == Calificacion.bien ? Calificacion.facil : calificacion,
+                        ),
+                        child: Text(texto),
+                      ),
+                  ],
+                ),
+            ],
+          ),
+        },
+      ),
+    );
+  }
+}
+
+void main() {
+  group('con la versión correcta', () {
+    pruebasDelAlumno(() => const PantallaRepaso());
+  });
+
+  final mutantes = <String, Widget Function()>{
+    'sin tarjetas para hoy se queda en el indicador de carga': () => const PantallaMutante(vacioConIndicador: true),
+    'muestra el reverso antes de voltear': () => const PantallaMutante(reversoSinVoltear: true),
+    'el contador dice una tarjeta menos de las que quedan': () => const PantallaMutante(cuentaUnaMenos: true),
+    'el botón Voltear no llama a voltear()': () => const PantallaMutante(voltearNoLlama: true),
+    'el botón Bien califica como Fácil': () => const PantallaMutante(bienEsFacil: true),
+  };
+  mutantes.forEach((error, version) {
+    test('tus pruebas detectan: $error', () async {
+      await exigirQueFalleUnExpect(() => pruebasDelAlumno(version));
+    });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Herramienta del campus (la del módulo 10, con una diferencia): un mutante
+// cuenta como detectado solo si alguna prueba falla en un expect o un verify
+// (una TestFailure), no por un error de montaje.
+// ---------------------------------------------------------------------------
+
+Future<void> exigirQueFalleUnExpect(void Function() declarar) async {
+  final (:pasan, :porExpect, :porOtraCosa) = await correrAparte(declarar);
+  if (pasan + porExpect + porOtraCosa.length == 0) fail('pruebasDelAlumno no declara ninguna prueba.');
+  if (porExpect > 0) return;
+  if (porOtraCosa.isNotEmpty) {
+    fail('Tus pruebas fallan con esta versión, pero no en un expect ni en un verify. '
+        'Fallan por la razón equivocada:\n${porOtraCosa.first}');
+  }
+  final cuantas = pasan == 1 ? 'Tu única prueba pasa' : 'Tus $pasan pruebas pasan';
+  fail('$cuantas también con esta versión equivocada. Falta una prueba que la detecte.');
+}
+
+Future<({int pasan, int porExpect, List<String> porOtraCosa})> correrAparte(void Function() declarar) async {
+  final declarer = Declarer()..declare(declarar);
+  final raiz = declarer.build();
+  final suite = Suite(raiz, SuitePlatform(Runtime.vm));
+  var pasan = 0, porExpect = 0;
+  final porOtraCosa = <String>[];
+  final reportar = reportTestException;
+  reportTestException = (detalles, _) => registerException(detalles.exception, detalles.stack ?? StackTrace.empty);
+
+  void contar(String nombre, List<Object> errores) {
+    if (errores.isEmpty) {
+      pasan++;
+    } else if (errores.any((e) => e is TestFailure)) {
+      porExpect++;
+    } else {
+      porOtraCosa.add('"$nombre": ${errores.first.toString().split('\n').first}');
+    }
+  }
+
+  Future<void> correr(Group grupo, List<Group> padres) async {
+    final ruta = [...padres, grupo];
+    if (grupo.setUpAll case final antes?) {
+      final vivo = antes.load(suite, groups: ruta);
+      await vivo.run();
+      if (vivo.state.result.isFailing) {
+        contar('setUpAll', [for (final e in vivo.errors) e.error]);
+        return;
+      }
+    }
+    for (final entrada in grupo.entries) {
+      if (entrada is Group) {
+        await correr(entrada, ruta);
+      } else if (entrada is api.Test) {
+        final vivo = entrada.load(suite, groups: ruta);
+        await vivo.run();
+        contar(entrada.name, [for (final e in vivo.errors) e.error]);
+      }
+    }
+    if (grupo.tearDownAll case final despues?) await despues.load(suite, groups: ruta).run();
+  }
+
+  try {
+    await correr(raiz, const []);
+  } finally {
+    reportTestException = reportar;
+  }
+  return (pasan: pasan, porExpect: porExpect, porOtraCosa: porOtraCosa);
+}
+```
+
+```flutter solucion para="m12l4-repaso"
+import 'package:bloc_test/bloc_test.dart';
+import 'package:equatable/equatable.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+
+class Tarjeta extends Equatable {
+  const Tarjeta({required this.id, required this.frente, required this.reverso});
+  final String id;
+  final String frente;
+  final String reverso;
+  @override
+  List<Object?> get props => [id, frente, reverso];
+}
+
+enum Calificacion { otraVez, dificil, bien, facil }
+
+const etiquetas = {
+  Calificacion.otraVez: 'Otra vez',
+  Calificacion.dificil: 'Difícil',
+  Calificacion.bien: 'Bien',
+  Calificacion.facil: 'Fácil',
+};
+
+sealed class EstadoRepaso extends Equatable {
+  const EstadoRepaso();
+  @override
+  List<Object?> get props => [];
+}
+
+final class RepasoCargando extends EstadoRepaso {
+  const RepasoCargando();
+}
+
+final class RepasoVacio extends EstadoRepaso {
+  const RepasoVacio();
+}
+
+final class RepasoConTarjetas extends EstadoRepaso {
+  const RepasoConTarjetas({required this.cola, this.volteada = false});
+  final List<Tarjeta> cola;
+  final bool volteada;
+  @override
+  List<Object?> get props => [cola, volteada];
+}
+
+abstract class RepasoCubit extends Cubit<EstadoRepaso> {
+  RepasoCubit() : super(const RepasoCargando());
+  void voltear();
+  void calificar(Calificacion calificacion);
+}
+
+class MockRepasoCubit extends MockCubit<EstadoRepaso> implements RepasoCubit {}
+
+class PantallaRepaso extends StatelessWidget {
+  const PantallaRepaso({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: BlocBuilder<RepasoCubit, EstadoRepaso>(
+        builder: (context, estado) => switch (estado) {
+          RepasoCargando() => const Center(child: CircularProgressIndicator()),
+          RepasoVacio() => const Center(child: Text('No hay tarjetas para hoy')),
+          RepasoConTarjetas(:final cola, :final volteada) => Column(
+            children: [
+              Text('Quedan ${cola.length}'),
+              Text(volteada ? cola.first.reverso : cola.first.frente),
+              if (!volteada)
+                FilledButton(
+                  onPressed: () => context.read<RepasoCubit>().voltear(),
+                  child: const Text('Voltear'),
+                )
+              else
+                Wrap(
+                  spacing: 8,
+                  children: [
+                    for (final MapEntry(key: calificacion, value: texto) in etiquetas.entries)
+                      OutlinedButton(
+                        onPressed: () => context.read<RepasoCubit>().calificar(calificacion),
+                        child: Text(texto),
+                      ),
+                  ],
+                ),
+            ],
+          ),
+        },
+      ),
+    );
+  }
+}
+
+void pruebasDelAlumno(Widget Function() crearPantalla) {
+  late MockRepasoCubit cubit;
+  setUp(() => cubit = MockRepasoCubit());
+
+  const widgets = Tarjeta(id: 'm4-a', frente: '¿Qué es un widget?', reverso: 'Una descripción inmutable');
+  const restricciones = Tarjeta(id: 'm4-b', frente: '¿Quién fija el tamaño?', reverso: 'El padre, con restricciones');
+
+  Future<void> montar(WidgetTester tester, EstadoRepaso estado) async {
+    when(() => cubit.state).thenReturn(estado);
+    await tester.pumpWidget(
+      MaterialApp(home: BlocProvider<RepasoCubit>.value(value: cubit, child: crearPantalla())),
+    );
+  }
+
+  testWidgets('mientras carga muestra el indicador', (tester) async {
+    await montar(tester, const RepasoCargando());
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+  });
+
+  testWidgets('sin tarjetas avisa y no muestra el indicador', (tester) async {
+    await montar(tester, const RepasoVacio());
+    expect(find.text('No hay tarjetas para hoy'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
+  });
+
+  testWidgets('con tarjetas muestra cuántas quedan y el frente, no el reverso', (tester) async {
+    await montar(tester, const RepasoConTarjetas(cola: [widgets, restricciones]));
+    expect(find.text('Quedan 2'), findsOneWidget);
+    expect(find.text('¿Qué es un widget?'), findsOneWidget);
+    expect(find.text('Una descripción inmutable'), findsNothing);
+  });
+
+  testWidgets('Voltear llama a voltear() una vez', (tester) async {
+    await montar(tester, const RepasoConTarjetas(cola: [widgets]));
+    expect(find.text('Voltear'), findsOneWidget);
+    await tester.tap(find.text('Voltear'));
+    verify(() => cubit.voltear()).called(1);
+  });
+
+  testWidgets('volteada, Bien califica con Calificacion.bien', (tester) async {
+    await montar(tester, const RepasoConTarjetas(cola: [widgets], volteada: true));
+    expect(find.text('Una descripción inmutable'), findsOneWidget);
+    await tester.tap(find.text('Bien'));
+    verify(() => cubit.calificar(Calificacion.bien)).called(1);
+  });
+}
+```
+
+Fíjate en el `expect(find.text('Voltear'), findsOneWidget)` antes del `tap`. Si un día el botón desaparece, la prueba falla con un mensaje que dice exactamente eso, en vez de un `The finder ... (used in a call to "tap()") could not find any matching widgets`.
+
+## Golden de la tarjeta de módulo
+
+La tarjeta de módulo (número, título, barra de progreso y "3 de 6 lecciones") aparece en Inicio y en la Ruta, en claro y en oscuro, a 390 y a 1440 px. Es el componente que más se ve y el que un cambio de tema puede romper sin que ninguna prueba de texto lo note. Es el candidato natural para un golden. El módulo 10 explicó la mecánica; aplicada a la academia queda así:
+
+```dart
+// test/core/widgets/tarjeta_modulo_golden_test.dart
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ruta_flutter/core/widgets/tarjeta_modulo.dart';
+
+void main() {
+  testWidgets('la tarjeta de módulo no cambia', tags: ['golden'], (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        debugShowCheckedModeBanner: false,
+        home: Scaffold(
+          body: Center(
+            child: RepaintBoundary(
+              child: SizedBox(
+                width: 360,
+                child: TarjetaModulo(numero: 4, titulo: 'Widgets y layout', completadas: 3, total: 6),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await expectLater(find.byType(TarjetaModulo), matchesGoldenFile('goldens/tarjeta_modulo.png'));
+  });
+}
+```
+
+La ruta de `matchesGoldenFile` es relativa al archivo de la prueba: el PNG queda en `test/core/widgets/goldens/`. El `RepaintBoundary` limita la captura a la tarjeta; sin él, se capturaría la pantalla de prueba completa. La primera vez falla con `Could not be compared against non-existent file`; créalo con `flutter test --update-goldens` y revisa el PNG antes de subirlo. Si alguien cambia el progreso de 3 a 4 lecciones, la prueba falla con `Pixel test failed, 0.54%, 216px diff detected.` y deja en `failures/` la imagen esperada, la obtenida y la diferencia.
+
+La etiqueta `golden` necesita declararse en un `dart_test.yaml` en la raíz del proyecto; sin él, `flutter test` avisa `A tag was used that wasn't specified in dart_test.yaml`:
+
+```yaml
+# dart_test.yaml
+tags:
+  golden:
+```
+
+Con la etiqueta puedes decidir dónde corren: `flutter test --exclude-tags golden` en un CI de Linux si generaste las imágenes en Windows, o el revés. Como las pruebas usan la fuente Ahem, el PNG muestra bloques en lugar de letras: lo que fija es la disposición, los colores y los tamaños, que es lo que un cambio de tema rompe.
+
+<Nota tipo="cuidado">
+`--exclude-tags` sobre un archivo que solo tiene goldens no corre nada y termina con código de salida 79 (`No tests ran.`). En la suite completa no pasa porque hay otras pruebas, pero si separas los goldens en un paso propio del CI, ese paso debe usar `--tags golden`, no excluir el resto.
+</Nota>
+
+## El flujo completo
+
+Las pruebas anteriores aíslan cada pieza. Falta una que las junte: la app real, con get_it configurado en el entorno de prueba del lab 7, una fuente de contenido pequeña y shared_preferences simulado. Tres o cuatro flujos bastan, los que un usuario hace todos los días:
+
+1. Abrir Inicio sin progreso: "Empezar la primera lección", racha 0.
+2. Abrir esa lección, completarla y volver: racha 1, la siguiente lección cambia y la Ruta muestra "1 de N lecciones".
+3. Ir a Repaso: aparecen las tarjetas de la lección completada; calificarlas todas deja "No hay tarjetas para hoy".
+4. Exportar en Ajustes, borrar, importar lo exportado: el progreso vuelve.
+
+Con el robot del módulo 10, el segundo flujo se lee así (los nombres dependen de tu robot):
+
+```dart
+// test/flujo/completar_leccion_test.dart (ejemplo; adapta los nombres a tu app)
+testWidgets('completar la primera lección enciende la racha', (tester) async {
+  final academia = RobotAcademia(tester);
+  await academia.abrir(hoy: '2027-01-10');
+
+  academia.veRacha(0);
+  await academia.abrirSiguienteLeccion();
+  await academia.completarLeccion();
+  await academia.volverAInicio();
+
+  academia.veRacha(1);
+  academia.veSiguienteLeccion('Funciones y closures');
+});
+```
+
+El día se inyecta (`hoy`), igual que en el `RepasoCubit` del lab 6: una prueba de racha que depende de `DateTime.now()` falla los días que cruzan medianoche. El mismo archivo, con `IntegrationTestWidgetsFlutterBinding.ensureInitialized()`, corre en un dispositivo o en Windows desde `integration_test/` (módulo 10, lección 5).
+
+## Cobertura útil y cobertura por cumplir
+
+`flutter test --coverage` escribe `coverage/lcov.info` (módulo 11, lección 4). Un umbral sobre el total protege de que la cobertura baje, pero mezcla cosas muy distintas: el dominio de la academia, el código que genera `flutter gen-l10n`, el `main.dart` de cinco líneas. Un 75 % total puede esconder un repositorio de progreso con la mitad de sus caminos sin probar, y un 95 % puede conseguirse probando getters que no deciden nada.
+
+Lo útil es un mínimo **por capa**, alto donde están las reglas:
+
+| Capa | Mínimo razonable | Por qué |
+|---|---|---|
+| `domain` | 90 % | Funciones puras: probar cada rama es barato y es donde viven las reglas. |
+| `data` | 80 % | Los caminos de error (JSON corrupto, preferencias vacías) son los que fallan de verdad. |
+| `presentation` | 60 % | Las pruebas de widgets cubren los estados; perseguir el 100 % lleva a probar el padding. |
+| Generado y arranque | No cuenta | `l10n`, `*.g.dart`, `main.dart`: lo cubre el flujo completo o nadie lo escribió a mano. |
+
+Y recuerda lo que enseñaron los mutantes: la cobertura dice qué líneas se **ejecutaron**, no si alguna prueba habría notado que estaban mal. Una prueba que llama a `importar` sin ningún `expect` sube la cobertura de la capa de datos y no detecta nada.
+
+Una trampa de Windows: las rutas del informe usan barras invertidas. Esta es la salida real de `flutter test --coverage` en esta máquina:
+
+```text
+SF:lib\tarjeta.dart
+DA:4,1
+DA:10,1
+LF:18
+LH:10
+end_of_record
+```
+
+```dart ejercicio id="m12l4-cobertura" titulo="Cobertura por capa" esperado="domain: 31/32 (96.9 %) ok\ndata: 21/30 (70.0 %) bajo el mínimo de 80 %\npresentation: 26/40 (65.0 %) ok"
+// El informe de abajo salió de Windows. Ahora todas las capas dan 0/0.
+// Arregla capaDe para que:
+// 1. funcione con barras invertidas,
+// 2. no cuente archivos generados (los que terminan en .g.dart ni los de l10n),
+// 3. devuelva null para lo que no está en lib/features (main.dart).
+// Ojo con la constante: en '...' normal, \f es un carácter de control.
+
+const lcov = '''
+SF:lib\\features\\repaso\\domain\\srs.dart
+LF:20
+LH:19
+end_of_record
+SF:lib\\features\\inicio\\domain\\racha.dart
+LF:12
+LH:12
+end_of_record
+SF:lib\\features\\progreso\\data\\repositorio_progreso.dart
+LF:30
+LH:21
+end_of_record
+SF:lib\\features\\ruta\\data\\modelos.g.dart
+LF:50
+LH:10
+end_of_record
+SF:lib\\features\\repaso\\presentation\\pantalla_repaso.dart
+LF:40
+LH:26
+end_of_record
+SF:lib\\l10n\\app_localizations.dart
+LF:120
+LH:4
+end_of_record
+SF:lib\\main.dart
+LF:8
+LH:0
+end_of_record
+''';
+
+const minimos = {'domain': 90, 'data': 80, 'presentation': 60};
+
+/// La capa de un archivo del informe, o null si no cuenta.
+String? capaDe(String archivo) {
+  final partes = archivo.split('/');
+  for (final capa in minimos.keys) {
+    if (partes.contains(capa)) return capa;
+  }
+  return null;
+}
+
+void main() {
+  final encontradas = <String, int>{};
+  final cubiertas = <String, int>{};
+  String? capa;
+  for (final linea in lcov.split('\n')) {
+    if (linea.startsWith('SF:')) capa = capaDe(linea.substring(3));
+    if (capa == null) continue;
+    if (linea.startsWith('LF:')) encontradas[capa] = (encontradas[capa] ?? 0) + int.parse(linea.substring(3));
+    if (linea.startsWith('LH:')) cubiertas[capa] = (cubiertas[capa] ?? 0) + int.parse(linea.substring(3));
+  }
+  for (final MapEntry(key: capa, value: minimo) in minimos.entries) {
+    final lf = encontradas[capa] ?? 0;
+    final lh = cubiertas[capa] ?? 0;
+    final porcentaje = lf == 0 ? 0.0 : lh * 100 / lf;
+    final veredicto = porcentaje >= minimo ? 'ok' : 'bajo el mínimo de $minimo %';
+    print('$capa: $lh/$lf (${porcentaje.toStringAsFixed(1)} %) $veredicto');
+  }
+}
+```
+
+```dart solucion para="m12l4-cobertura"
+const lcov = r'''
+SF:lib\features\repaso\domain\srs.dart
+LF:20
+LH:19
+end_of_record
+SF:lib\features\inicio\domain\racha.dart
+LF:12
+LH:12
+end_of_record
+SF:lib\features\progreso\data\repositorio_progreso.dart
+LF:30
+LH:21
+end_of_record
+SF:lib\features\ruta\data\modelos.g.dart
+LF:50
+LH:10
+end_of_record
+SF:lib\features\repaso\presentation\pantalla_repaso.dart
+LF:40
+LH:26
+end_of_record
+SF:lib\l10n\app_localizations.dart
+LF:120
+LH:4
+end_of_record
+SF:lib\main.dart
+LF:8
+LH:0
+end_of_record
+''';
+
+const minimos = {'domain': 90, 'data': 80, 'presentation': 60};
+
+String? capaDe(String archivo) {
+  final ruta = archivo.replaceAll(r'\', '/');
+  if (!ruta.startsWith('lib/features/')) return null;
+  if (ruta.endsWith('.g.dart') || ruta.contains('/l10n/')) return null;
+  final partes = ruta.split('/');
+  for (final capa in minimos.keys) {
+    if (partes.contains(capa)) return capa;
+  }
+  return null;
+}
+
+void main() {
+  final encontradas = <String, int>{};
+  final cubiertas = <String, int>{};
+  String? capa;
+  for (final linea in lcov.split('\n')) {
+    if (linea.startsWith('SF:')) capa = capaDe(linea.substring(3));
+    if (capa == null) continue;
+    if (linea.startsWith('LF:')) encontradas[capa] = (encontradas[capa] ?? 0) + int.parse(linea.substring(3));
+    if (linea.startsWith('LH:')) cubiertas[capa] = (cubiertas[capa] ?? 0) + int.parse(linea.substring(3));
+  }
+  for (final MapEntry(key: capa, value: minimo) in minimos.entries) {
+    final lf = encontradas[capa] ?? 0;
+    final lh = cubiertas[capa] ?? 0;
+    final porcentaje = lf == 0 ? 0.0 : lh * 100 / lf;
+    final veredicto = porcentaje >= minimo ? 'ok' : 'bajo el mínimo de $minimo %';
+    print('$capa: $lh/$lf (${porcentaje.toStringAsFixed(1)} %) $veredicto');
+  }
+}
+```
+
+El código inicial escapa las barras (`\\`) para que la constante compile; la solución usa una cadena cruda (`r'''...'''`), que es lo que harías al pegar un informe real en una prueba. El resultado dice algo útil: el total sin filtrar (92 de 280, un 33 %) parecería un desastre por culpa de `l10n`, y filtrado, el dominio está bien y es el repositorio de progreso, el que importa y exporta, el que tiene nueve líneas sin probar. Ahí van las próximas pruebas.
+
+## Pruebas que fallan por la razón correcta
+
+Una prueba roja tiene que decirte qué comportamiento se rompió. Si falla por otra cosa, no detectó un error: tropezó con su propio montaje. Estos son los tropiezos que vas a ver en la academia, con el mensaje real:
+
+| Mensaje | Qué pasó | Arreglo |
+|---|---|---|
+| `pumpAndSettle timed out` | Había un `CircularProgressIndicator` en pantalla: su animación no termina. | `pump()` o `pump(duración)` mientras el estado sea de carga. |
+| `Could not find the correct Provider<RepasoCubit> above this BlocBuilder<RepasoCubit, EstadoRepaso> Widget` | Montaste la pantalla sin su `BlocProvider`. | `BlocProvider<RepasoCubit>.value(value: cubit, child: ...)` en la prueba. |
+| `type 'Null' is not a subtype of type 'EstadoRepaso'` | Al `MockCubit` le falta `state`. | `when(() => cubit.state).thenReturn(...)` o `whenListen`. |
+| `The finder "Found 0 widgets with text "Voltear": []" (used in a call to "tap()") could not find any matching widgets.` | Tocaste un botón que no estaba. | Un `expect(..., findsOneWidget)` antes del `tap`, que falla con un mensaje sobre la pantalla. |
+| `No matching calls (actually, no calls at all).` | Un `verify` sin llamadas: esta sí es la razón correcta si el botón debía llamar. | Revisa el `onPressed`, no la prueba. |
+
+Tres hábitos para que tus pruebas fallen bien:
+
+- **Mírala fallar una vez.** Rompe el código a propósito (cambia `Calificacion.bien` por `facil` en el botón) y lee el mensaje. Si no entiendes qué se rompió leyéndolo, mejora el nombre de la prueba o el matcher.
+- **Matchers exactos.** `findsOneWidget` y no `findsWidgets`; `verify(...).called(1)` y no un `verify` sin contar; `unorderedEquals([...])` con las claves exactas y no `isNotEmpty`.
+- **Un comportamiento por prueba.** "con tarjetas muestra cuántas quedan y el frente" es una prueba; meter también el volteo y la calificación hace que el primer fallo esconda los siguientes.
+
+<Quiz preguntas={[
+  {
+    p: "Portaste `streak.ts` y sus seis casos de `streak.test.ts` pasan en Dart. ¿Qué te garantiza eso?",
+    opciones: ["Que tu porte es correcto en todos los casos", "Que coincide con la web en esos seis casos; los puntos débiles propios del porte pueden seguir sin probar", "Nada, porque Vitest y flutter_test calculan las fechas distinto"],
+    correcta: 1,
+    explicacion: "Los casos de la web son el piso. En el ejercicio, un porte sin `sort` y otro que no resta días a través de un cambio de mes pasaban los seis casos."
+  },
+  {
+    p: "¿Dónde pruebas que el botón \"Bien\" de Repaso programa la tarjeta para dentro de 6 días en el segundo acierto?",
+    opciones: ["En una prueba de widgets que toca el botón y lee la fecha en pantalla", "Partido: el intervalo de 6 días en la prueba de SM-2 del dominio y, en la pantalla, que el botón llama a `calificar(Calificacion.bien)`", "En la prueba de flujo completo, porque es la única que usa todas las capas"],
+    correcta: 1,
+    explicacion: "Cada regla en la capa más baja donde vive. La pantalla solo decide qué método llama; el cálculo es de SM-2 y ya tiene su prueba pura."
+  },
+  {
+    p: "Tu prueba de ida y vuelta es `expect(importar(exportar(const Progreso())), const Progreso())`. ¿Qué problema tiene?",
+    opciones: ["Ninguno: si un progreso vacío sobrevive, cualquiera sobrevive", "Con un progreso vacío pasa aunque `exportar` pierda el quiz, los criterios o las tarjetas", "`const Progreso()` no se puede comparar con `==`"],
+    correcta: 1,
+    explicacion: "La ida y vuelta solo detecta lo que el dato de prueba contiene. Usa un progreso con quiz, criterios de laboratorio, tarjetas y actividad."
+  },
+  {
+    p: "Un mutante de la pantalla quita el botón Voltear y tu prueba falla en `tester.tap(find.text('Voltear'))`. ¿Qué conviene cambiar?",
+    opciones: ["Nada, la prueba ya falla", "Agregar `expect(find.text('Voltear'), findsOneWidget)` antes del `tap`, para que falle en una comprobación que describe el problema", "Cambiar `tap` por `tapAt` con coordenadas fijas"],
+    correcta: 1,
+    explicacion: "El `tap` sobre un finder vacío lanza un error de la herramienta, no una `TestFailure`. Con el `expect` antes, el informe dice qué falta en la pantalla."
+  }
+]} />

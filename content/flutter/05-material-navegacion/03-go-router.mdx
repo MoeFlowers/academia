@@ -1,0 +1,861 @@
+---
+titulo: Navegación con go_router
+resumen: Por qué una app con web y enlaces profundos necesita rutas basadas en URL, y cómo armarlas con go_router 17. Rutas y subrutas, parámetros, go frente a push, resultados al volver y redirect para proteger pantallas.
+minutos: 35
+tarjetas:
+  - id: m5-go-vs-push
+    frente: "¿Qué diferencia hay entre `context.go('/x')` y `context.push('/x')`?"
+    reverso: "`go` reemplaza la pila por la que corresponde a la URL `/x` (sus rutas padre debajo). `push` apila `/x` encima de lo que ya hay y devuelve un `Future` con el resultado del `pop`."
+  - id: m5-parametros-ruta
+    frente: "En la ruta `/modulos/:id`, ¿cómo lees `id` y cómo lees `?vista=notas`?"
+    reverso: "`state.pathParameters['id']` (un `String`, conviértelo con `int.parse`) y `state.uri.queryParameters['vista']` (puede ser `null`)."
+  - id: m5-redirect
+    frente: "¿Qué devuelve el `redirect` de `GoRouter`?"
+    reverso: "La ruta a la que hay que ir en su lugar (`'/entrar'`), o `null` para dejar pasar la navegación tal cual. Con `refreshListenable` se vuelve a evaluar cuando cambia la sesión."
+  - id: m5-subrutas
+    frente: "¿Por qué declarar `modulos/:id` como subruta de `/` y no como ruta suelta?"
+    reverso: "Porque `go('/modulos/5')` construye la pila con sus padres: Inicio queda debajo y el AppBar muestra el botón de volver. Una ruta suelta queda sola en la pila."
+  - id: m5-router-fuera-build
+    frente: "¿Dónde creas el `GoRouter` y por qué no en `build`?"
+    reverso: "Una sola vez, fuera de `build` (un campo final, una variable de nivel superior o un State). Si lo creas en `build`, cada reconstrucción (por ejemplo, un cambio de tema) crea un router nuevo y la app vuelve a la ruta inicial."
+---
+
+En el laboratorio del módulo 4 abriste el detalle de un módulo con `Navigator.push`. Funciona en un teléfono, pero esta academia también corre en web, y ahí aparecen preguntas que `Navigator.push` no contesta: ¿qué URL tiene el detalle del módulo 5? ¿Qué pasa si recargas la página? ¿Cómo abre alguien esa pantalla desde un enlace en un correo? Esta lección explica por qué conviene que cada pantalla tenga una dirección, y cómo armarlo con go_router, el paquete de rutas que mantiene el equipo de Flutter. Es el sistema de navegación que usarás en el resto del curso y en el proyecto final.
+
+## Por qué Navigator.push se queda corto
+
+`Navigator` mantiene una pila de rutas. `push` agrega una encima y `pop` la quita. Es un modelo **imperativo**: tú das las órdenes una por una.
+
+```dart
+Navigator.push(context, MaterialPageRoute(builder: (_) => DetalleModulo(id: 5)));
+```
+
+Esa ruta no tiene nombre ni dirección. En un teléfono da igual, pero en cuanto la app tiene web o enlaces profundos (deep links: un enlace `https://academia.ejemplo/modulos/5` que abre la app en esa pantalla), aparecen tres problemas:
+
+1. **La URL no dice dónde estás.** En web la barra de direcciones no cambia, y recargar la página te devuelve al inicio.
+2. **Un enlace no puede abrir una pantalla interna.** Para eso, alguien tiene que convertir el texto `/modulos/5` en la pila `[Inicio, DetalleModulo(5)]`. Con Navigator 1.0 lo escribes tú, a mano, en `onGenerateRoute`, comparando cadenas.
+3. **Las reglas de acceso quedan repartidas.** "Si no hay sesión, ve a la pantalla de entrar" hay que comprobarlo antes de cada `push`, y un enlace profundo se salta todas esas comprobaciones.
+
+Flutter tiene una API declarativa para esto (la API `Router`, a veces llamada Navigator 2.0), pero usarla directamente exige escribir un parser de rutas y un delegado con bastante código. go_router la envuelve: declaras la lista de rutas con sus URLs una vez, y el paquete se encarga de convertir la URL en pila, de actualizar la barra de direcciones y de aplicar las redirecciones.
+
+## MaterialApp.router y GoRouter
+
+```dart
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+final router = GoRouter(
+  routes: [
+    GoRoute(path: '/', builder: (context, state) => const Inicio()),
+    GoRoute(path: '/ajustes', builder: (context, state) => const Ajustes()),
+  ],
+);
+
+class AppAcademia extends StatelessWidget {
+  const AppAcademia({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp.router(
+      routerConfig: router,
+      theme: ThemeData(colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal)),
+    );
+  }
+}
+```
+
+- `MaterialApp.router` reemplaza a `MaterialApp`. No lleva `home` ni `routes`: las pantallas salen del router.
+- Cada `GoRoute` asocia un `path` con un `builder`, que recibe el `context` y un `GoRouterState` con los datos de la URL.
+- La app arranca en `/`, o en `initialLocation` si lo indicas. En web arranca en la URL de la barra de direcciones; en móvil, en la del enlace profundo que abrió la app.
+
+<Nota tipo="cuidado">
+Crea el `GoRouter` una sola vez, fuera de `build`: una variable de nivel superior como la de arriba, un campo `final` o el State de un widget. Si escribes `MaterialApp.router(routerConfig: GoRouter(...))` dentro de `build`, cada reconstrucción de la app (un cambio de tema, de idioma) crea un router nuevo y el usuario vuelve a la pantalla inicial sin entender por qué.
+</Nota>
+
+## Rutas, subrutas y parámetros
+
+Una ruta puede tener `routes` hijas. El `path` de una subruta no empieza con `/`: se concatena al del padre.
+
+```dart
+GoRoute(
+  path: '/',
+  builder: (context, state) => const Inicio(),
+  routes: [
+    GoRoute(
+      path: 'modulos/:id',             // la URL completa es /modulos/:id
+      builder: (context, state) {
+        final id = int.parse(state.pathParameters['id']!);
+        return DetalleModulo(id: id);
+      },
+    ),
+  ],
+)
+```
+
+Lo que importa de las subrutas no es la URL sino la pila. Al navegar a `/modulos/5`, go_router construye una página por cada nivel que coincide: `[Inicio, DetalleModulo(5)]`. Por eso el AppBar del detalle muestra el botón de volver aunque hayas llegado desde un enlace. Si declaras `/modulos/:id` como ruta suelta al mismo nivel que `/`, la pila es solo `[DetalleModulo(5)]` y no hay a dónde volver.
+
+`:id` es un **parámetro de ruta**: coincide con cualquier segmento y su valor llega en `state.pathParameters`, siempre como `String`. Convertirlo es tu trabajo, y conviene hacerlo en el `builder` para que la pantalla reciba un `int` y no sepa nada de URLs. Si `int.parse` puede fallar (alguien escribe `/modulos/abc`), usa `int.tryParse` y muestra un error.
+
+Desde go_router 15 las rutas distinguen mayúsculas: `/Modulos/5` no coincide con `/modulos/5`.
+
+```flutter ejercicio id="m5l3-parametro" titulo="Ir a /modulos/5"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+// 1. Agrega a la ruta '/' una subruta 'modulos/:id' que construya
+//    DetalleModulo con el id de la URL convertido a int.
+// 2. Haz que el botón "Ver módulo 5" de Inicio navegue con
+//    context.go('/modulos/5').
+GoRouter crearRouter() => GoRouter(
+  routes: [
+    GoRoute(
+      path: '/',
+      builder: (context, state) => const Inicio(),
+    ),
+  ],
+);
+
+class Inicio extends StatelessWidget {
+  const Inicio({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Inicio')),
+      body: Center(
+        child: FilledButton(onPressed: () {}, child: const Text('Ver módulo 5')),
+      ),
+    );
+  }
+}
+
+class DetalleModulo extends StatelessWidget {
+  const DetalleModulo({super.key, required this.id});
+
+  final int id;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text('Módulo $id')),
+      body: const Center(child: Text('Lecciones del módulo')),
+    );
+  }
+}
+```
+
+```dart prueba para="m5l3-parametro"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Future<GoRouter> montar(WidgetTester tester) async {
+  final router = crearRouter();
+  addTearDown(router.dispose);
+  await tester.pumpWidget(MaterialApp.router(routerConfig: router));
+  return router;
+}
+
+void main() {
+  testWidgets('el botón lleva a /modulos/5', (tester) async {
+    final router = await montar(tester);
+    await tester.tap(find.text('Ver módulo 5'));
+    await tester.pumpAndSettle();
+    expect(find.text('Módulo 5'), findsOneWidget);
+    expect(router.state.uri.toString(), '/modulos/5');
+  });
+
+  testWidgets('una URL directa abre el módulo que pide', (tester) async {
+    final router = await montar(tester);
+    router.go('/modulos/12');
+    await tester.pumpAndSettle();
+    expect(find.text('Módulo 12'), findsOneWidget);
+  });
+
+  testWidgets('desde el detalle se puede volver a Inicio', (tester) async {
+    final router = await montar(tester);
+    router.go('/modulos/12');
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('Inicio'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m5l3-parametro"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+GoRouter crearRouter() => GoRouter(
+  routes: [
+    GoRoute(
+      path: '/',
+      builder: (context, state) => const Inicio(),
+      routes: [
+        GoRoute(
+          path: 'modulos/:id',
+          builder: (context, state) => DetalleModulo(id: int.parse(state.pathParameters['id']!)),
+        ),
+      ],
+    ),
+  ],
+);
+
+class Inicio extends StatelessWidget {
+  const Inicio({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Inicio')),
+      body: Center(
+        child: FilledButton(onPressed: () => context.go('/modulos/5'), child: const Text('Ver módulo 5')),
+      ),
+    );
+  }
+}
+
+class DetalleModulo extends StatelessWidget {
+  const DetalleModulo({super.key, required this.id});
+
+  final int id;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text('Módulo $id')),
+      body: const Center(child: Text('Lecciones del módulo')),
+    );
+  }
+}
+```
+
+La prueba usa `router.go(...)` desde fuera del árbol, que es lo que pasa cuando llega un enlace profundo: nadie tocó un botón, la URL cambió y la pila se reconstruyó a partir de ella.
+
+### Parámetros de consulta
+
+Lo que va después de `?` no forma parte del `path` y no se declara en la ruta. Se lee de la URI completa:
+
+```dart
+GoRoute(
+  path: '/buscar',
+  builder: (context, state) {
+    final termino = state.uri.queryParameters['q']; // String? : puede no venir
+    return Busqueda(termino: termino);
+  },
+)
+```
+
+La regla práctica: lo que identifica el recurso va en el path (`/modulos/5`); lo opcional, como filtros, orden o la pestaña activa, va en la consulta (`/buscar?q=dart&orden=fecha`). Un parámetro de consulta siempre puede faltar, así que el tipo es `String?`.
+
+### Cuando la ruta no existe: errorBuilder
+
+Si la URL no coincide con ninguna ruta, go_router muestra su propia pantalla de error con el título "Page Not Found". En una app real la reemplazas con `errorBuilder`, que recibe el mismo `GoRouterState` (con `state.uri` y `state.error`):
+
+```dart
+GoRouter(
+  routes: [...],
+  errorBuilder: (context, state) => PaginaNoEncontrada(ruta: state.uri.path),
+)
+```
+
+```flutter ejercicio id="m5l3-consulta" titulo="Búsqueda por URL y página de error"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+// 1. En la ruta /buscar, pasa a Busqueda el parámetro de consulta q
+//    (state.uri.queryParameters). Sin q, termino debe ser null.
+// 2. Agrega un errorBuilder que muestre NoEncontrada con la ruta
+//    pedida (state.uri.path).
+GoRouter crearRouter() => GoRouter(
+  routes: [
+    GoRoute(path: '/', builder: (context, state) => const Center(child: Text('Inicio'))),
+    GoRoute(path: '/buscar', builder: (context, state) => const Busqueda(termino: null)),
+  ],
+);
+
+class Busqueda extends StatelessWidget {
+  const Busqueda({super.key, required this.termino});
+
+  final String? termino;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: Text(termino == null ? 'Escribe algo para buscar' : 'Resultados para $termino'),
+      ),
+    );
+  }
+}
+
+class NoEncontrada extends StatelessWidget {
+  const NoEncontrada({super.key, required this.ruta});
+
+  final String ruta;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(body: Center(child: Text('No existe la página $ruta')));
+  }
+}
+```
+
+```dart prueba para="m5l3-consulta"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Future<GoRouter> montar(WidgetTester tester) async {
+  final router = crearRouter();
+  addTearDown(router.dispose);
+  await tester.pumpWidget(MaterialApp.router(routerConfig: router));
+  return router;
+}
+
+void main() {
+  testWidgets('/buscar?q=dart busca dart', (tester) async {
+    final router = await montar(tester);
+    router.go('/buscar?q=dart');
+    await tester.pumpAndSettle();
+    expect(find.text('Resultados para dart'), findsOneWidget);
+  });
+
+  testWidgets('/buscar sin q pide un término', (tester) async {
+    final router = await montar(tester);
+    router.go('/buscar');
+    await tester.pumpAndSettle();
+    expect(find.text('Escribe algo para buscar'), findsOneWidget);
+  });
+
+  testWidgets('una ruta que no existe muestra NoEncontrada', (tester) async {
+    final router = await montar(tester);
+    router.go('/modulos/viejo');
+    await tester.pumpAndSettle();
+    expect(find.text('No existe la página /modulos/viejo'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m5l3-consulta"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+GoRouter crearRouter() => GoRouter(
+  routes: [
+    GoRoute(path: '/', builder: (context, state) => const Center(child: Text('Inicio'))),
+    GoRoute(
+      path: '/buscar',
+      builder: (context, state) => Busqueda(termino: state.uri.queryParameters['q']),
+    ),
+  ],
+  errorBuilder: (context, state) => NoEncontrada(ruta: state.uri.path),
+);
+
+class Busqueda extends StatelessWidget {
+  const Busqueda({super.key, required this.termino});
+
+  final String? termino;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Center(
+        child: Text(termino == null ? 'Escribe algo para buscar' : 'Resultados para $termino'),
+      ),
+    );
+  }
+}
+
+class NoEncontrada extends StatelessWidget {
+  const NoEncontrada({super.key, required this.ruta});
+
+  final String ruta;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(body: Center(child: Text('No existe la página $ruta')));
+  }
+}
+```
+
+## go frente a push, y pop con resultado
+
+go_router agrega métodos a `BuildContext` (`context.go`, `context.push`, `context.pop`) que llaman al router más cercano. Los dos primeros parecen iguales y no lo son:
+
+| | `context.go('/x')` | `context.push('/x')` |
+|---|---|---|
+| La pila | Se reemplaza por la que corresponde a `/x`: sus rutas padre y ella | Se mantiene, y `/x` se agrega encima |
+| Devuelve | `void` | `Future<T?>` con el valor del `pop` |
+| URL en web | Pasa a `/x` | No cambia (por defecto) |
+| Para qué | Cambiar de sección, seguir un enlace, después de entrar o salir | Una pantalla de la que se vuelve con un dato: elegir, editar, confirmar |
+
+Un ejemplo para verlo: estás en `/modulos/5` (pila `[Inicio, Módulo 5]`) y abres `/ajustes`, una ruta suelta. Con `go` la pila queda `[Ajustes]` y atrás no hay nada. Con `push` queda `[Inicio, Módulo 5, Ajustes]`, y al volver sigues en el módulo 5.
+
+`push` devuelve un `Future` igual que `showDialog` en la lección 1: la pantalla de encima se cierra con `context.pop(valor)` y el `await` de quien la abrió recibe ese valor. Si el usuario vuelve con el botón atrás del sistema o el del AppBar, el resultado es `null`.
+
+```dart
+final elegido = await context.push<String>('/elegir-color');
+if (!mounted) return;            // la pantalla pudo cerrarse mientras tanto
+if (elegido != null) setState(() => _color = elegido);
+```
+
+Es la misma comprobación de `mounted` del módulo 4: entre el `push` y la respuesta pueden pasar minutos.
+
+```flutter ejercicio id="m5l3-push" titulo="Volver con un resultado"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+// El color elegido nunca llega a la lista. Cambia la navegación para que:
+// 1. "Elegir color" abra /elegir con push y espere el resultado,
+// 2. cada botón de ElegirColor cierre la pantalla con context.pop(color),
+// 3. la lista muestre "Color: <el elegido>".
+GoRouter crearRouter() => GoRouter(
+  routes: [
+    GoRoute(path: '/', builder: (context, state) => const Lista()),
+    GoRoute(path: '/elegir', builder: (context, state) => const ElegirColor()),
+  ],
+);
+
+class Lista extends StatefulWidget {
+  const Lista({super.key});
+
+  @override
+  State<Lista> createState() => _ListaState();
+}
+
+class _ListaState extends State<Lista> {
+  String _color = 'ninguno';
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Etiqueta nueva')),
+      body: Column(
+        children: [
+          Text('Color: $_color'),
+          FilledButton(onPressed: () => context.go('/elegir'), child: const Text('Elegir color')),
+        ],
+      ),
+    );
+  }
+}
+
+class ElegirColor extends StatelessWidget {
+  const ElegirColor({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Elige un color')),
+      body: Column(
+        children: [
+          for (final color in ['Rojo', 'Verde', 'Azul'])
+            ListTile(title: Text(color), onTap: () => context.go('/')),
+        ],
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m5l3-push"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Future<void> montar(WidgetTester tester) async {
+  final router = crearRouter();
+  addTearDown(router.dispose);
+  await tester.pumpWidget(MaterialApp.router(routerConfig: router));
+}
+
+void main() {
+  testWidgets('ElegirColor se abre encima de la lista', (tester) async {
+    await montar(tester);
+    await tester.tap(find.text('Elegir color'));
+    await tester.pumpAndSettle();
+    expect(find.text('Elige un color'), findsOneWidget);
+    expect(find.byType(BackButton), findsOneWidget, reason: 'con push, la lista queda debajo');
+  });
+
+  testWidgets('el color elegido vuelve a la lista', (tester) async {
+    await montar(tester);
+    await tester.tap(find.text('Elegir color'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Azul'));
+    await tester.pumpAndSettle();
+    expect(find.text('Color: Azul'), findsOneWidget);
+  });
+
+  testWidgets('volver sin elegir deja el color como estaba', (tester) async {
+    await montar(tester);
+    await tester.tap(find.text('Elegir color'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('Color: ninguno'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m5l3-push"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+GoRouter crearRouter() => GoRouter(
+  routes: [
+    GoRoute(path: '/', builder: (context, state) => const Lista()),
+    GoRoute(path: '/elegir', builder: (context, state) => const ElegirColor()),
+  ],
+);
+
+class Lista extends StatefulWidget {
+  const Lista({super.key});
+
+  @override
+  State<Lista> createState() => _ListaState();
+}
+
+class _ListaState extends State<Lista> {
+  String _color = 'ninguno';
+
+  Future<void> _elegir() async {
+    final elegido = await context.push<String>('/elegir');
+    if (!mounted || elegido == null) return;
+    setState(() => _color = elegido);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Etiqueta nueva')),
+      body: Column(
+        children: [
+          Text('Color: $_color'),
+          FilledButton(onPressed: _elegir, child: const Text('Elegir color')),
+        ],
+      ),
+    );
+  }
+}
+
+class ElegirColor extends StatelessWidget {
+  const ElegirColor({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Elige un color')),
+      body: Column(
+        children: [
+          for (final color in ['Rojo', 'Verde', 'Azul'])
+            ListTile(title: Text(color), onTap: () => context.pop(color)),
+        ],
+      ),
+    );
+  }
+}
+```
+
+Con el código inicial, `go('/elegir')` reemplazaba la pila: la lista dejaba de existir, su State se desechaba y, al volver con `go('/')`, se creaba una lista nueva con `'ninguno'`. No había a quién devolverle el color.
+
+## redirect: proteger rutas
+
+`redirect` es una función que go_router llama antes de cada navegación, incluida la primera y la de un enlace profundo. Recibe el `GoRouterState` de la ruta pedida y devuelve otra ruta a la que ir en su lugar, o `null` para dejar pasar.
+
+```dart
+GoRouter crearRouter(Sesion sesion) => GoRouter(
+  refreshListenable: sesion,
+  redirect: (context, state) {
+    final enEntrar = state.matchedLocation == '/entrar';
+    if (!sesion.activa) return enEntrar ? null : '/entrar';
+    if (enEntrar) return '/';
+    return null;
+  },
+  routes: [...],
+);
+```
+
+Las dos ramas importan:
+
+- Sin sesión, cualquier ruta salvo `/entrar` manda a `/entrar`, y `/entrar` se deja pasar.
+- Con sesión, `/entrar` ya no tiene sentido y manda a `/`.
+
+Cuidado con los ciclos. Si en el mismo estado una regla manda de `/` a `/entrar` y otra de `/entrar` a `/`, go_router lo detecta y muestra la página de error con `GoException: redirect loop detected /entrar => / => /entrar`. Una cadena de redirecciones sin ciclo también se corta al pasar de `redirectLimit` (5 por defecto). Antes de devolver una ruta, pregúntate si, en el mismo estado, esa ruta volvería a redirigir.
+
+`refreshListenable` recibe cualquier `Listenable` (un `ChangeNotifier`, por ejemplo). Cada vez que notifica, go_router vuelve a evaluar `redirect` sobre la ruta actual. Así, al iniciar o cerrar sesión no tienes que navegar a mano: cambias el estado de la sesión y la redirección hace el resto. En el módulo 6 la sesión vivirá en un Cubit; aquí basta un `ChangeNotifier` con un `bool`.
+
+Una mejora habitual: guardar a dónde iba el usuario para devolverlo ahí después de entrar, con un parámetro de consulta (`'/entrar?desde=${state.matchedLocation}'`). La lees en la pantalla de entrar con `state.uri.queryParameters['desde']`.
+
+<Nota tipo="dato">
+Un `redirect` en el cliente mejora la experiencia, pero no es seguridad: los datos protegidos tienen que estar protegidos en el servidor, que es quien decide qué devuelve a cada usuario. La redirección solo evita mostrar una pantalla vacía o un error a quien no ha entrado.
+</Nota>
+
+```flutter ejercicio id="m5l3-redirect" titulo="Mandar a /entrar sin sesión"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+// Una sesión falsa: solo un bool que avisa cuando cambia.
+class Sesion extends ChangeNotifier {
+  bool _activa = false;
+  bool get activa => _activa;
+
+  void entrar() {
+    _activa = true;
+    notifyListeners();
+  }
+
+  void salir() {
+    _activa = false;
+    notifyListeners();
+  }
+}
+
+// Agrega a crearRouter:
+// 1. un redirect: sin sesión, cualquier ruta salvo /entrar va a /entrar;
+//    con sesión, /entrar va a /.
+// 2. refreshListenable: sesion, para que entrar y salir redirijan solos.
+GoRouter crearRouter(Sesion sesion) => GoRouter(
+  routes: [
+    GoRoute(path: '/', builder: (context, state) => const Pagina(titulo: 'Inicio')),
+    GoRoute(path: '/perfil', builder: (context, state) => Perfil(sesion: sesion)),
+    GoRoute(path: '/entrar', builder: (context, state) => Entrar(sesion: sesion)),
+  ],
+);
+
+class Pagina extends StatelessWidget {
+  const Pagina({super.key, required this.titulo});
+
+  final String titulo;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(body: Center(child: Text(titulo)));
+}
+
+class Perfil extends StatelessWidget {
+  const Perfil({super.key, required this.sesion});
+
+  final Sesion sesion;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Column(
+        children: [
+          const Text('Tu perfil'),
+          TextButton(onPressed: sesion.salir, child: const Text('Salir')),
+        ],
+      ),
+    );
+  }
+}
+
+class Entrar extends StatelessWidget {
+  const Entrar({super.key, required this.sesion});
+
+  final Sesion sesion;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Column(
+        children: [
+          const Text('Entra para continuar'),
+          FilledButton(onPressed: sesion.entrar, child: const Text('Entrar')),
+        ],
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m5l3-redirect"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Future<GoRouter> montar(WidgetTester tester, Sesion sesion) async {
+  final router = crearRouter(sesion);
+  addTearDown(router.dispose);
+  await tester.pumpWidget(MaterialApp.router(routerConfig: router));
+  return router;
+}
+
+void main() {
+  testWidgets('sin sesión, /perfil manda a /entrar', (tester) async {
+    final router = await montar(tester, Sesion());
+    router.go('/perfil');
+    await tester.pumpAndSettle();
+    expect(find.text('Entra para continuar'), findsOneWidget);
+    expect(router.state.matchedLocation, '/entrar');
+  });
+
+  testWidgets('con sesión, /perfil se abre', (tester) async {
+    final router = await montar(tester, Sesion()..entrar());
+    router.go('/perfil');
+    await tester.pumpAndSettle();
+    expect(find.text('Tu perfil'), findsOneWidget);
+  });
+
+  testWidgets('al entrar, pasa de /entrar a Inicio sin navegar a mano', (tester) async {
+    await montar(tester, Sesion());
+    await tester.pumpAndSettle();
+    expect(find.text('Entra para continuar'), findsOneWidget);
+
+    await tester.tap(find.text('Entrar'));
+    await tester.pumpAndSettle();
+    expect(find.text('Inicio'), findsOneWidget);
+  });
+
+  testWidgets('al salir desde el perfil, vuelve a /entrar', (tester) async {
+    final router = await montar(tester, Sesion()..entrar());
+    router.go('/perfil');
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Salir'));
+    await tester.pumpAndSettle();
+    expect(find.text('Entra para continuar'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m5l3-redirect"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+class Sesion extends ChangeNotifier {
+  bool _activa = false;
+  bool get activa => _activa;
+
+  void entrar() {
+    _activa = true;
+    notifyListeners();
+  }
+
+  void salir() {
+    _activa = false;
+    notifyListeners();
+  }
+}
+
+GoRouter crearRouter(Sesion sesion) => GoRouter(
+  refreshListenable: sesion,
+  redirect: (context, state) {
+    final enEntrar = state.matchedLocation == '/entrar';
+    if (!sesion.activa) return enEntrar ? null : '/entrar';
+    if (enEntrar) return '/';
+    return null;
+  },
+  routes: [
+    GoRoute(path: '/', builder: (context, state) => const Pagina(titulo: 'Inicio')),
+    GoRoute(path: '/perfil', builder: (context, state) => Perfil(sesion: sesion)),
+    GoRoute(path: '/entrar', builder: (context, state) => Entrar(sesion: sesion)),
+  ],
+);
+
+class Pagina extends StatelessWidget {
+  const Pagina({super.key, required this.titulo});
+
+  final String titulo;
+
+  @override
+  Widget build(BuildContext context) => Scaffold(body: Center(child: Text(titulo)));
+}
+
+class Perfil extends StatelessWidget {
+  const Perfil({super.key, required this.sesion});
+
+  final Sesion sesion;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Column(
+        children: [
+          const Text('Tu perfil'),
+          TextButton(onPressed: sesion.salir, child: const Text('Salir')),
+        ],
+      ),
+    );
+  }
+}
+
+class Entrar extends StatelessWidget {
+  const Entrar({super.key, required this.sesion});
+
+  final Sesion sesion;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Column(
+        children: [
+          const Text('Entra para continuar'),
+          FilledButton(onPressed: sesion.entrar, child: const Text('Entrar')),
+        ],
+      ),
+    );
+  }
+}
+```
+
+## Rutas con nombre
+
+Escribir `'/modulos/$id'` en varios sitios funciona hasta que cambias la URL y te olvidas de uno. Si le das un `name` a la ruta, navegas por el nombre y go_router arma la URL:
+
+```dart
+GoRoute(
+  name: 'modulo',
+  path: 'modulos/:id',
+  builder: (context, state) => DetalleModulo(id: int.parse(state.pathParameters['id']!)),
+)
+
+// En cualquier pantalla:
+context.goNamed('modulo', pathParameters: {'id': '5'});
+context.pushNamed('modulo', pathParameters: {'id': '5'}, queryParameters: {'vista': 'notas'});
+final url = context.namedLocation('modulo', pathParameters: {'id': '5'}); // '/modulos/5'
+```
+
+Si falta un parámetro o el nombre no existe, en modo debug salta una aserción en ese momento (`unknown route name: nada`, `missing param "id"`), en vez de una pantalla de "Page Not Found" que alguien descubre en producción. Una alternativa es centralizar las URLs en constantes o funciones (`String rutaModulo(int id) => '/modulos/$id'`). go_router también tiene rutas tipadas con generación de código (`go_router_builder`), que en este curso no usamos porque exige `build_runner`.
+
+En la lección siguiente verás la navegación anidada: una barra inferior que conserva el estado de cada pestaña con `StatefulShellRoute`, y más sobre enlaces profundos y sesión. En el módulo 6 la sesión falsa se convertirá en un Cubit que el `redirect` escucha igual que aquí.
+
+<Quiz preguntas={[
+  {
+    p: "Estás en `/modulos/5` y quieres abrir un selector que devuelve un valor. ¿Qué usas?",
+    opciones: ["`context.go('/selector')`", "`final v = await context.push('/selector')`", "`Navigator.pushNamed(context, '/selector')`"],
+    correcta: 1,
+    explicacion: "`push` apila la pantalla y devuelve un `Future` con el valor de `context.pop(valor)`. `go` reemplazaría la pila y no devuelve nada."
+  },
+  {
+    p: "Sin sesión, tu `redirect` manda de `/` a `/entrar`. Por error, también manda de `/entrar` a `/`. ¿Qué pasa?",
+    opciones: ["go_router aplica la primera regla y muestra `/entrar`", "go_router detecta el ciclo y muestra la página de error con `redirect loop detected`", "La app se queda en blanco sin ningún mensaje"],
+    correcta: 1,
+    explicacion: "Una redirección que vuelve a una ruta ya visitada es un ciclo. go_router lo corta y muestra su página de error (o la de tu `errorBuilder`)."
+  },
+  {
+    p: "En la ruta `/productos/:id`, ¿de qué tipo es `state.pathParameters['id']`?",
+    opciones: ["`int`, porque go_router lo convierte", "`String?`: es un mapa de cadenas y la conversión es tuya", "`dynamic`"],
+    correcta: 1,
+    explicacion: "`pathParameters` es un `Map<String, String>`. El `!` es seguro si el parámetro está en el path; `int.parse` (o `int.tryParse`) va por tu cuenta."
+  },
+  {
+    p: "Cada vez que el usuario cambia el tema, la app vuelve a la pantalla inicial. ¿Qué es lo más probable?",
+    opciones: ["El `GoRouter` se crea dentro de un `build`", "Falta `refreshListenable`", "`themeMode` reinicia el `Navigator`"],
+    correcta: 0,
+    explicacion: "Un router nuevo empieza en la ruta inicial. Créalo una sola vez fuera de `build`."
+  },
+  {
+    p: "Inicias sesión en `/entrar` y la pantalla no cambia, aunque el `redirect` manda a `/` cuando hay sesión. ¿Qué falta?",
+    opciones: ["Llamar a `context.go('/')` dentro de `redirect`", "`refreshListenable: sesion`, para que go_router vuelva a evaluar el `redirect` cuando la sesión notifica", "Un `setState` en la pantalla de entrar"],
+    correcta: 1,
+    explicacion: "`redirect` solo se evalúa al navegar, salvo que le des un `Listenable` que lo dispare cuando cambia el estado del que depende."
+  }
+]} />

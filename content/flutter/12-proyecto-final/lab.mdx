@@ -1,0 +1,163 @@
+---
+titulo: La academia en Flutter
+resumen: El laboratorio final del curso. Terminas labs/ruta_flutter como una app completa y publicable con el contenido real de la academia, sus seis pantallas, el progreso compatible con el JSON de la versión web, capas con get_it, Cubits probados, diseño adaptable desde DESIGN.md, animaciones con propósito, accesibilidad, pruebas en todas las capas, CI y builds de web y Windows. Es el proyecto que muestras en tu portafolio.
+comando: cd labs/ruta_flutter && flutter pub add get_it flutter_bloc equatable go_router shared_preferences dev:bloc_test dev:mocktail dev:yaml && flutter test
+criterios:
+  - "`dart run tool/exportar_contenido.dart` lee `../../content/flutter` y escribe `assets/contenido/indice.json` (los 13 módulos en orden con sus lecciones, tarjetas y laboratorios) y un JSON de bloques por lección en `assets/contenido/lecciones/`. Los ids son los de la web (`flutter/04-widgets-layout/03-ciclo-de-vida`, `flutter/04-widgets-layout/lab`) y una prueba de `construirCurriculum`, `siguienteLeccion` y `buscarLeccion` reproduce los casos de `campus/src/content/curriculum.test.ts`."
+  - "La navegación es un `StatefulShellRoute` con cinco ramas: Inicio, Ruta (con la Lección en `/ruta/:modulo/:leccion`, que funciona como enlace directo), Repaso, Laboratorios (con el detalle de cada uno) y Ajustes. Una lección o un laboratorio que no existe muestra \"No encontrada\" con un enlace a Inicio. Por debajo de 600 px hay `NavigationBar`; de 600 a 839 px, `NavigationRail`; desde 840 px, `NavigationRail(extended: true)`; Repaso lleva un `Badge` con las tarjetas pendientes."
+  - "Inicio muestra la racha, las tarjetas para hoy y la siguiente lección con su botón, calculadas con `context.select` sobre el `ProgresoCubit` (sin `RachaCubit`). Sin progreso dice \"Empezar la primera lección\"; con todo completado, \"Terminaste todas las lecciones publicadas\". El día llega como `String Function() hoy` desde la raíz de composición, nunca de `DateTime.now()` dentro de un Cubit o un widget."
+  - "La Lección pinta sus bloques (párrafo, encabezado, código en fuente monoespaciada, nota con su variante, ejercicio según el ADR de la lección 1) y un tipo de bloque desconocido muestra un aviso sin romper la pantalla. \"Completar lección\" guarda `completedAt` sin pisar uno anterior y registra el día en `activity`. Repaso aplica SM-2 a las tarjetas de lecciones completadas, guarda cada estado en `cards` a través del `ProgresoCubit` y voltea con una animación que desaparece si `MediaQuery.disableAnimationsOf(context)` es `true`."
+  - "Laboratorios lista cada laboratorio con \"x/y criterios\" y en el detalle cada criterio se marca y desmarca guardando sus índices ordenados en `checks`, como `toggleCheck` de `store.ts`. Todo el progreso vive en la clave `academia.progress` de shared_preferences, sobrevive a cerrar la app y, si lo guardado está corrupto, se copia a `academia.progress.corrupto` antes de empezar de cero."
+  - "Ajustes cambia el tema (Sistema, Claro, Oscuro, persistido) y exporta e importa el progreso en el formato de `data/progress.json`: `version: 1`, `lessons`, `cards` y `activity`, con las claves en inglés y sangría de 2 espacios. Importar valida como `isProgress`, muestra \"Progreso importado: N lecciones.\" o un error sin tocar el progreso, y conserva los `quiz` que vienen de la web. Una prueba importa un archivo exportado por el campus, lo vuelve a exportar y obtiene el mismo JSON."
+  - "`lib/features/` sigue la lección 2 (`contenido`, `progreso`, `repaso`, `inicio`, `leccion`, `laboratorios`, `ajustes`) con `domain`, `data` y `presentation` donde hacen falta; la prueba de arquitectura del lab 7 pasa; `RepositorioProgreso` solo lee y guarda (las reglas están en `ProgresoCubit`); get_it solo aparece en `app/` y en el `create` de los providers; hay entornos `dev`, `test` y `demo` (este con progreso ficticio) elegidos con `--dart-define=ENTORNO`."
+  - "El tema sale de los tokens de DESIGN.md con `temaAcademia` y `TokensAcademia` (lección 1) y ningún widget escribe un color a mano. Hay pruebas de widgets de Inicio, Ruta y Repaso a 390 y a 1440 px, en claro y en oscuro, sin desbordes, y las pautas `labeledTapTargetGuideline`, `androidTapTargetGuideline` y `textContrastGuideline` pasan en las seis pantallas en los dos temas."
+  - "`flutter test --coverage` pasa con: los casos portados de `srs.test.ts`, `streak.test.ts` y `curriculum.test.ts` más los que agregaste en la lección 4; `blocTest` de cada Cubit; pruebas de widgets con `MockCubit` para cada estado de Inicio y Repaso; el golden de la tarjeta de módulo en claro y en oscuro; y un flujo completo con la app real (completar la primera lección enciende la racha y desbloquea sus tarjetas). La cobertura por capa es de al menos 90 % en `domain` y 80 % en `data`."
+  - "Un workflow de GitHub Actions corre formato, `flutter analyze`, las pruebas con el umbral de cobertura y los builds de web (con el `--base-href` del repositorio) y Windows, y publica la web del entorno `demo` en GitHub Pages. La etiqueta `v1.0.0` tiene su entrada en `CHANGELOG.md` y el zip de Windows en el release, y el README tiene capturas a 1440 y 390 px en claro y en oscuro y el enlace a la demo."
+---
+
+Este es el último laboratorio del curso. Desde el módulo 4 fuiste construyendo `labs/ruta_flutter` por partes: la Ruta con slivers (lab 4), la navegación y los ajustes (lab 5), el Repaso con Cubit (lab 6), las capas con get_it (lab 7), los datos con caché (lab 8) y lo que añadieron los módulos 9 a 11. Ahora lo terminas: la academia completa en Flutter, con el contenido real, las seis pantallas del campus y un progreso que puedes llevar y traer entre la versión web y la de Flutter. Al final tienes algo que funciona en el navegador y en Windows, con pruebas, CI y un README que puedes enseñar.
+
+La especificación no la inventas: es esta misma academia. Cada pantalla y cada regla tiene su versión en React dentro de `campus/`, y las lecciones de este módulo ya tomaron las decisiones grandes (el tema en la 1, la arquitectura y el contenido en la 2, el estado en la 3, las pruebas en la 4 y la publicación en la 5). Este enunciado las junta y dice qué tiene que existir al final.
+
+## Punto de partida
+
+Trabaja sobre `labs/ruta_flutter` y empieza con `flutter test` en verde. Los paquetes del comando ya los tienes casi todos de labs anteriores; `pub add` solo agrega los que falten. `yaml` es una dependencia de desarrollo que solo usa el script de contenido, y está en tu caché de pub: sin conexión, agrega `--offline`.
+
+Si algún lab anterior quedó a medias, no vuelvas a él: ve directo a la estructura de este.
+
+## La especificación es la web
+
+| En el campus | Qué es | En tu app |
+|---|---|---|
+| `campus/src/content/curriculum.ts` y su prueba | El árbol ruta, módulo, lección; los ids; `nextLesson` y `findLesson` | `features/contenido/domain` (lección 2) |
+| `campus/src/lib/streak.ts` y su prueba | Días, actividad y racha | `core/fechas.dart` (lección 3) |
+| `campus/src/lib/srs.ts` y su prueba | SM-2 | `features/repaso/domain` (lab 6 y lección 3) |
+| `campus/src/progress/store.ts` | El formato del progreso y cada operación que lo cambia | `features/progreso` (lección 3) |
+| `campus/src/progress/useDue.ts` | Qué tarjetas tocan hoy: las de lecciones completadas que vencen hoy o antes | Una función del dominio que usan Inicio, Repaso y el `Badge` |
+| `campus/src/pages/*.tsx` | Las seis pantallas, sus textos y sus estados vacíos | `features/*/presentation` |
+| `DESIGN.md` | Colores, tipografía, forma, movimiento | `app/tema.dart` (lección 1) |
+
+## Estructura final
+
+La de la lección 2, con lo que agrega este laboratorio:
+
+```text
+tool/
+  exportar_contenido.dart       content/ a assets/contenido/
+assets/
+  contenido/indice.json
+  contenido/lecciones/<id>.json
+lib/
+  main.dart
+  app/        app.dart, router.dart, marco.dart, tema.dart, dependencias.dart, entorno.dart
+  core/       fechas.dart, portapapeles.dart, widgets/tarjeta_modulo.dart
+  features/
+    contenido/    domain (curriculum, bloques), data (repositorio de assets)
+    progreso/     domain, data (prefs), presentation (ProgresoCubit)
+    repaso/       domain (srs), presentation (RepasoCubit, pantalla)
+    inicio/  leccion/  laboratorios/  ajustes/    presentation
+test/             el mapa de la lección 4
+```
+
+## Pasos sugeridos
+
+### 1. El contenido real
+
+La lección 2 eligió convertir el contenido en un paso de build: `tool/exportar_contenido.dart` lee los `.mdx`, separa el frontmatter con `loadYaml` y escribe un índice y un JSON de bloques por lección. Para que lo lea la app:
+
+1. El script se ejecuta desde `labs/ruta_flutter`, así que el contenido está en `../../content/flutter/`.
+2. Recorre las carpetas `NN-slug` y ordénalas por el número del nombre (`int.parse(nombre.split('-').first)`, como en la lección 2), no por el orden de `listSync`, que no está garantizado.
+3. Arma los ids igual que `buildCurriculum`. Si no coinciden con los de la web carácter por carácter, importar un progreso del campus "funciona" pero no marca nada.
+4. Valida el árbol con `construirCurriculum` del propio paquete (no depende de Flutter) antes de escribir: un módulo sin `modulo.json` tiene que hacer fallar el script, no la app.
+
+Para los bloques, reconoce lo que usan las lecciones de la academia y nada más:
+
+| En el `.mdx` | Qué hace el script |
+|---|---|
+| `##` y `###` | Bloque de encabezado con su nivel |
+| Líneas de texto seguidas | Un párrafo (el texto en línea, `**negrita**` y `` `código` ``, lo convierte la app a `TextSpan`) |
+| Un bloque de código normal | Bloque de código con su lenguaje |
+| Un bloque `ejercicio` | Bloque de ejercicio con su título y el código inicial |
+| Los bloques `prueba` y `solucion` | Los omite, o los guarda si tu ADR decidió mostrar la solución |
+| `<Nota tipo="...">` | Bloque de nota con su variante |
+| Listas y tablas | Un bloque propio cada una, o párrafos si prefieres empezar simple |
+| `<Quiz preguntas={[...]} />` | Lo omite (reto: convertir sus preguntas a JSON y hacerlo interactivo) |
+
+Escribe el conversor de bloques como una función pura, sin `dart:io`, y pruébala con cuerpos pequeños escritos en la prueba. El script solo lee archivos y la llama. En la app, el `RepositorioContenidoAssets` de la lección 2 lee el índice una sola vez y cada cuerpo cuando abres su lección; en el entorno `test`, get_it le pasa una función de lectura sobre un mapa en memoria con dos o tres módulos pequeños.
+
+### 2. El progreso, compatible con la web
+
+La lección 3 tiene casi todo: `ProgresoCubit` con `completarLeccion`, `guardarQuiz`, `alternarCriterio` y `guardarTarjeta`, cada uno con las reglas de `store.ts`, y `progresoAJson` y `progresoDesdeJson` en el formato de la web. La lección 4 añadió `importar` y `exportar` con sus pruebas. Lo que falta es conectarlo:
+
+- `RepositorioProgresoPrefs` guarda el JSON entero en la clave `academia.progress` (la misma que usa el campus en `localStorage`) y solo sabe leer y guardar.
+- Si lo guardado no se puede leer, cópialo a `academia.progress.corrupto` antes de devolver un progreso vacío, y avisa en Ajustes. El siguiente `guardar` sobrescribiría meses de estudio.
+- Una lección está completada si tiene `completedAt`, no si aparece en `lessons`: la web guarda ahí también los quiz y los criterios.
+- `quiz` no lo muestra tu app, pero tiene que sobrevivir a la ida y vuelta: si exportas lo que importaste del campus y lo vuelves a importar allí, el alumno no puede perder sus resultados.
+
+### 3. Las pantallas
+
+Abre cada página del campus al lado de tu pantalla y copia los textos y, sobre todo, los estados vacíos:
+
+- **Inicio** (`Inicio.tsx`): la siguiente lección como foco (título grande, resumen, botón "Abrir lección 4.3" o "Empezar la primera lección"), y al lado la racha y las tarjetas para hoy. Sin tarjetas: "Se desbloquean al completar lecciones". Debajo, el avance por módulo con la tarjeta de módulo.
+- **Ruta**: la del lab 4 con los datos reales y el progreso del Cubit. Los módulos sin lecciones se ven como "En preparación" y no navegan.
+- **Lección**: los bloques en un `ListView.builder`; el código en un contenedor con desplazamiento horizontal, porque las líneas largas no se parten; al final, "Completar lección" y los enlaces a la anterior y la siguiente (`buscarLeccion`).
+- **Repaso**: el `RepasoCubit` de la lección 3, que recibe una foto del progreso al entrar y le devuelve a `ProgresoCubit` cada tarjeta calificada. En escritorio, Espacio voltea y 1 a 4 califican (`CallbackShortcuts`, lección 1).
+- **Laboratorios**: la lista con "x/y" y el detalle con el comando (con un botón para copiarlo) y los criterios como `CheckboxListTile`.
+- **Ajustes**: tema y la sección de progreso de la lección 5.
+
+### 4. Importar y exportar
+
+Exportar llama a `exportar` y copia el texto al portapapeles; mostrarlo además en un diálogo con `SelectableText` ayuda a quien quiera guardarlo como archivo para importarlo en el campus. Importar abre un diálogo con un campo de texto multilínea donde se pega el JSON.
+
+No llames a `Clipboard` desde el Cubit ni desde el widget. Ponlo detrás de una interfaz en `core/` y regístrala en get_it:
+
+```dart
+abstract interface class Portapapeles {
+  Future<void> copiar(String texto);
+  Future<String?> pegar();
+}
+
+class PortapapelesSistema implements Portapapeles {
+  const PortapapelesSistema();
+
+  @override
+  Future<void> copiar(String texto) => Clipboard.setData(ClipboardData(text: texto));
+
+  @override
+  Future<String?> pegar() async => (await Clipboard.getData(Clipboard.kTextPlain))?.text;
+}
+```
+
+La razón es práctica: dentro de `testWidgets`, `Clipboard.getData` espera una respuesta de la plataforma que nunca llega y la prueba se queda colgada, sin error. Con la interfaz, la prueba registra un portapapeles falso que guarda el texto en una variable.
+
+Importar y exportar archivos `.json` con diálogos nativos, como el campus que descarga `academia-progreso-AAAA-MM-DD.json`, necesita un paquete de selección de archivos que no está en la caché del campus: queda como reto, con la parte comprobable (el JSON) ya probada.
+
+### 5. Diseño adaptable y animaciones
+
+El tema es el `temaAcademia` de la lección 1, con los colores que Material no cubre (`--line`, `--ok`, `--err`) y los radios en `TokensAcademia`. Un widget pide `Theme.of(context).extension<TokensAcademia>()!` y nunca un valor. El marco usa las tres clases de ancho de la lección 1, con el `Badge` de pendientes sobre Repaso.
+
+Cada animación de DESIGN.md tiene su equivalente, y todas leen `MediaQuery.disableAnimationsOf(context)`:
+
+| DESIGN.md | En Flutter |
+|---|---|
+| Trazo del árbol en la Ruta, una vez, hasta tu avance | Un `CustomPainter` con un `AnimationController` que corre una vez (módulo 9) |
+| Volteo de tarjeta | `AnimatedSwitcher` con `ValueKey(volteada)` en la cara visible |
+| Números de avance que cuentan | `TweenAnimationBuilder<int>` con `IntTween` |
+| Fundido corto al cambiar de página | `CustomTransitionPage` de go_router con `FadeTransition` |
+
+Nada se repite en bucle: el indicador de carga es la única excepción, y solo mientras carga.
+
+### 6. Pruebas, CI y publicación
+
+La lección 4 tiene el mapa de pruebas por capa y la lección 5, la lista de verificación, el workflow, el zip de Windows y el README. Dos consejos de orden: escribe las pruebas de dominio de cada porte **antes** de su pantalla (son las más baratas y las que más errores atrapan), y deja el golden de la tarjeta de módulo para cuando el diseño esté decidido, o lo regenerarás cada día.
+
+## Pistas
+
+- En Windows, `Directory.listSync` devuelve rutas con barras invertidas: normaliza con `replaceAll(r'\', '/')` antes de partir por `/`, como en la prueba de arquitectura del lab 7.
+- Si al importar un archivo del campus no se marca ninguna lección, compara un id de tu `indice.json` con uno del archivo: una barra de más, la extensión `.mdx` o el prefijo `flutter/` son los culpables habituales.
+- `JSON.stringify` escribe `2` y no `2.0`: lee la facilidad con `num` y `toDouble()` (lección 4).
+- Si una prueba de widgets se queda colgada sin error, busca una llamada a la plataforma sin simular (el portapapeles, el canal de un plugin) y ponla detrás de una interfaz.
+- La racha y el Repaso dependen del día. En las pruebas de flujo, la función `hoy` que registras en get_it puede leer una variable que cambias entre pasos para simular que pasó un día.
+- `ProgresoCubit` se registra con `registerFactory` y se crea una sola vez con un `BlocProvider` por encima del `MaterialApp.router` (lección 2). Si al salir de una pantalla dejas de ver cambios en las demás, alguna pantalla lo envolvió en otro `BlocProvider(create: ...)`.
+- El entorno `demo` es el que publicas: progreso ficticio verosímil, ningún dato tuyo. Si construyes con Git Bash, recuerda `MSYS_NO_PATHCONV=1` para el `--base-href` (lección 5).
+- Cuando todos los criterios estén marcados, haz la release `v1.0.0`, publica la demo y escribe el ADR de la decisión que más te costó. Esa es la pieza de portafolio.

@@ -1,0 +1,151 @@
+---
+titulo: La academia, pulida para cada pantalla
+resumen: Continúas labs/ruta_flutter. La app se adapta a teléfono, tableta y escritorio con los puntos de corte de Material 3 y atajos de teclado, la tarjeta de Repaso se voltea con un AnimationController, cada módulo muestra un anillo de progreso dibujado con CustomPainter, el avatar del módulo vuela a su detalle con Hero, y todo respeta "quitar animaciones" y pasa las pruebas de accesibilidad.
+comando: cd labs/ruta_flutter && flutter test
+criterios:
+  - "El shell usa los tres tamaños de Material 3: con menos de 600 px, `NavigationBar` abajo; de 600 a 839 px, `NavigationRail` a la izquierda; desde 840 px, `NavigationRail` extendido (`extended: true`) y, en la rama Ruta, lista y detalle lado a lado. Tres pruebas a 390, 700 y 1440 px comprueban el componente correcto y terminan sin excepciones de layout."
+  - "En escritorio, Ctrl+1 a Ctrl+4 (Cmd en macOS) cambian de rama con `navigationShell.goBranch`, y en Repaso la barra espaciadora voltea la tarjeta. Los atajos usan `CallbackShortcuts` con un `Focus(autofocus: true)` debajo, y una prueba envía las teclas con `sendKeyEvent` y `sendKeyDownEvent` y comprueba el cambio."
+  - "`TarjetaVolteable` recibe `volteada` del estado del `RepasoCubit` y, en `didUpdateWidget`, llama a `forward()` o `reverse()` de un `AnimationController` de 400 ms que gira la tarjeta sobre el eje Y con perspectiva. Hasta la mitad del giro se ve el frente y desde la mitad el reverso. Cada tarjeta lleva `ValueKey(tarjeta.id)`, así que la siguiente empieza sin voltear. El controller se libera en `dispose`."
+  - "Una prueba de `TarjetaVolteable` voltea la tarjeta, avanza 100 ms con `pump` y ve el frente; con `pumpAndSettle` ve el reverso; y quitar el widget a mitad del giro con `pumpWidget(const SizedBox())` no lanza `was disposed with an active Ticker`."
+  - "Cada módulo de la Ruta muestra un `AnilloProgreso` dibujado con un `CustomPainter` (pista con `drawCircle` y avance con `drawArc` desde `-math.pi / 2`) cuyo `shouldRepaint` compara el progreso y los colores. Al completar una lección, el anillo anima del valor viejo al nuevo. Pruebas: `shouldRepaint` con valores iguales y distintos, y el matcher `paints` comprueba que 3 de 6 lecciones dibuja un arco con `sweepAngle: math.pi`."
+  - "El avatar del módulo vuela de la lista a su detalle con un `Hero` de tag `'modulo-N'`. Una prueba a 390 px toca un módulo, espera con `pumpAndSettle` y encuentra en el destino un `Hero` con ese tag. Desde 840 px, donde lista y detalle comparten ruta, el panel desactiva su Hero con `HeroMode(enabled: false)`, y abrir una ruta encima de la Ruta y volver no lanza `multiple heroes that share the same tag`."
+  - "Con `tester.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true)`, la tarjeta muestra el reverso después de un solo `pump()` y el anillo muestra su valor final sin animar. La decisión vive en una sola función o extensión (por ejemplo, `context.duracionMovimiento(Durations.medium2)`) que usan todas tus animaciones."
+  - "`meetsGuideline(androidTapTargetGuideline)`, `meetsGuideline(labeledTapTargetGuideline)` y `meetsGuideline(textContrastGuideline)` pasan en Ruta y en Repaso a 390 y a 1440 px, con tema claro y oscuro. El anillo se anuncia con `Semantics(label: '3 de 6 lecciones')` y los botones de solo ícono tienen `tooltip`."
+  - "`flutter test` pasa con las pruebas de los labs anteriores más las de este, `flutter analyze` no muestra avisos y `flutter run -d windows` (o `-d chrome`) se ve sin desbordes a 390 y 1440 px de ancho, en claro y en oscuro."
+---
+
+La app ya tiene navegación, estado, capas y datos de red. Le falta lo que se nota al usarla: que se sienta hecha para la pantalla donde corre y que se mueva con intención. En este laboratorio aplicas el módulo entero sobre `labs/ruta_flutter`: el diseño adaptable de la lección 1 con los puntos de corte de Material 3 y atajos de teclado, la accesibilidad de la lección 3 convertida en pruebas, y las animaciones de las lecciones 4 a 6 en tres sitios concretos: el volteo de la tarjeta de Repaso, el anillo de progreso de cada módulo y el vuelo del avatar al detalle. Todo con "quitar animaciones" respetado desde el principio, no como parche al final.
+
+## Punto de partida
+
+```bash
+cd labs/ruta_flutter
+flutter test
+```
+
+Empieza en verde. Este laboratorio no necesita paquetes nuevos: todo está en Flutter, `flutter_test` y lo que ya instalaste (go_router, flutter_bloc). Lo nuevo puede quedar así:
+
+```
+lib/
+  app/
+    esqueleto_adaptable.dart     NavigationBar, NavigationRail y atajos
+    movimiento.dart              extensión duracionMovimiento sobre BuildContext
+  features/
+    ruta/presentation/
+      anillo_progreso.dart       AnilloPainter y AnilloProgreso
+    repaso/presentation/
+      tarjeta_volteable.dart
+test/
+  esqueleto_adaptable_test.dart  anchos y atajos
+  tarjeta_volteable_test.dart
+  anillo_progreso_test.dart
+  hero_modulo_test.dart
+  accesibilidad_test.dart
+```
+
+## Pasos sugeridos
+
+### 1. Tres tamaños en vez de dos
+
+En el lab 5 el corte estaba en 720 px. Ahora usas los de Material 3 (lección 1): compact, medium y expanded. Escribe la decisión una sola vez, como un enum con un constructor a partir del ancho, y que el esqueleto la consulte:
+
+```dart
+enum TamanoVentana {
+  compacto,
+  mediano,
+  expandido;
+
+  static TamanoVentana desdeAncho(double ancho) {
+    if (ancho < 600) return compacto;
+    if (ancho < 840) return mediano;
+    return expandido;
+  }
+}
+```
+
+El esqueleto recibe el `StatefulNavigationShell` del lab 5 y, según el tamaño, pone la `NavigationBar` en `bottomNavigationBar` o un `Row` con el `NavigationRail` y el shell en un `Expanded`. En expandido, la pantalla de Ruta reutiliza el diseño de lista y panel del lab 4, que ahora decide con el mismo enum en lugar de su propio número mágico.
+
+Para las pruebas de ancho, el `ponerAncho` del lab 4 sigue sirviendo. Agrega 700 px a los anchos que ya pruebas.
+
+### 2. Atajos de teclado
+
+En el esqueleto, envuelve el contenido en un `CallbackShortcuts` con un `Focus(autofocus: true)` debajo; sin un nodo con foco, el atajo no recibe nada (lección 1). Ctrl+1 a Ctrl+4 llaman a `navigationShell.goBranch(i)`. Para macOS, elige `meta: true` en lugar de `control: true` según `Theme.of(context).platform`.
+
+El atajo de la barra espaciadora es de Repaso, así que vive en la pantalla de Repaso y llama al método de voltear del Cubit. Cuidado: si un botón tiene el foco, la barra espaciadora también lo activa. Pon el `CallbackShortcuts` de Repaso por encima de los botones de calificar y comprueba en la prueba que voltear no califica.
+
+### 3. La tarjeta que se voltea
+
+El estado "volteada o no" ya vive en el `RepasoCubit` del lab 6. La animación no cambia eso: `TarjetaVolteable` recibe `volteada` como parámetro y anima cuando cambia, igual que un widget implícito, pero con su propio controller porque el giro tiene dos mitades distintas.
+
+- Crea el controller con `value: widget.volteada ? 1 : 0` para que una tarjeta que aparece ya volteada no anime.
+- En `didUpdateWidget`, si `oldWidget.volteada != widget.volteada`, llama a `forward()` o `reverse()`.
+- Pinta con un `AnimatedBuilder`. El giro es un `Transform` con perspectiva:
+
+```dart
+final verReverso = _giro.value >= 0.5;
+return Transform(
+  alignment: Alignment.center,
+  transform: Matrix4.identity()
+    ..setEntry(3, 2, 0.001) // perspectiva: lo que gira hacia ti se ve más grande
+    ..rotateY(_giro.value * math.pi),
+  child: verReverso
+      ? Transform(
+          alignment: Alignment.center,
+          transform: Matrix4.rotationY(math.pi), // si no, el reverso se lee en espejo
+          child: widget.reverso,
+        )
+      : widget.frente,
+);
+```
+
+En la pantalla, cada tarjeta lleva `key: ValueKey(tarjeta.id)`. Sin la key, al calificar, la tarjeta siguiente reutiliza el State de la anterior con el controller en 1 y aparece volteada o hace un giro de vuelta que nadie pidió: es el problema de las Keys del módulo 4, ahora con animación.
+
+Para la prueba no necesitas el Cubit: un StatefulWidget de prueba con un botón que cambia `volteada` basta, como el padre que se reconstruye en los ejercicios del módulo 4.
+
+### 4. El anillo de progreso
+
+Parte del `AnilloPainter` de la lección 6 y agrégale dos colores (pista y avance) que salgan del `ColorScheme`, para que funcione en claro y en oscuro. En el centro puede ir el texto "3/6" con un `Stack`.
+
+Para que anime al cambiar el progreso, la forma más corta es un `TweenAnimationBuilder<double>` (lección 4) que alimente al painter: anima desde el valor que muestra hasta el nuevo cada vez que el `ProgresoCubit` emite. Si prefieres un controller, es el `didUpdateWidget` de la lección 6.
+
+`CustomPaint` no dice nada a un lector de pantalla. Envuélvelo en `Semantics(label: '3 de 6 lecciones')` y, si el texto del centro repite lo mismo, exclúyelo con `ExcludeSemantics` para que no se anuncie dos veces.
+
+### 5. El avatar que vuela
+
+En la lista (compacto y mediano), el avatar o el anillo de cada módulo va dentro de `Hero(tag: 'modulo-${modulo.numero}')`, y el detalle tiene su pareja. Si el anillo es lo que vuela, recuerda la nota de la lección 6: durante el vuelo no hay `Material` alrededor, así que el texto del centro necesita un estilo propio o un `Material(type: MaterialType.transparency)`.
+
+En expandido, lista y detalle están en la misma ruta. Dos `Hero` con el mismo tag en una ruta no fallan mientras nadie navega, pero en cuanto se apila otra pantalla encima aparece `There are multiple heroes that share the same tag within a subtree`. Envuelve el Hero del panel en `HeroMode(enabled: false)` cuando el diseño es expandido.
+
+### 6. Quitar animaciones, en un solo lugar
+
+```dart
+extension Movimiento on BuildContext {
+  Duration duracionMovimiento(Duration normal) =>
+      MediaQuery.disableAnimationsOf(this) ? Duration.zero : normal;
+}
+```
+
+Úsala en el `TweenAnimationBuilder` del anillo, en tus transiciones de página y en la tarjeta. Para la tarjeta, que tiene un controller creado en `initState`, asigna `_giro.duration = context.duracionMovimiento(...)` en `didChangeDependencies`: es el método que corre después de `initState` y cada vez que cambia una dependencia como `MediaQuery` (módulo 4). En `initState` no puedes leer `MediaQuery`.
+
+### 7. Accesibilidad como prueba
+
+Las tres guías de la lección 3 se comprueban igual en cualquier pantalla. Un helper que reciba el ancho y el tema evita repetir el código en cuatro pruebas:
+
+```dart
+Future<void> revisarAccesibilidad(WidgetTester tester) async {
+  await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+  await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+  await expectLater(tester, meetsGuideline(textContrastGuideline));
+}
+```
+
+Lo más probable es que fallen primero por un `IconButton` sin `tooltip` o por un color de texto elegido a mano en el tema oscuro. Corrige la causa en el tema, no en la prueba.
+
+## Pistas
+
+- Un `CircularProgressIndicator` sin `value` (el de carga) se repite sin fin: mientras esté en pantalla, `pumpAndSettle` termina en `pumpAndSettle timed out`. Usa `pump(duración)` o haz que la carga termine antes de llamar a `pumpAndSettle`.
+- Si el volteo se ve plano, falta la perspectiva (`setEntry(3, 2, 0.001)`). Si el reverso se lee al revés, falta el segundo `Transform`.
+- Para la prueba del giro no midas matrices: comprueba qué cara se ve antes y después de la mitad.
+- `paints` compara los ángulos con igualdad exacta, sin tolerancia. Con progresos como 3 de 6 o 1 de 4 el barrido es exacto (`math.pi`, `math.pi / 2`) escribas la multiplicación en el orden que la escribas; con otros valores, calcula el esperado en la prueba con la misma expresión que el painter.
+- `FakeAccessibilityFeatures` se queda puesto entre pruebas si no lo limpias: `addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue)`.
+- Si una prueba a 700 px no encuentra el `NavigationRail`, revisa que el esqueleto decida con el ancho del `MediaQuery` o del `LayoutBuilder` que lo envuelve, no con un valor guardado al arrancar.

@@ -1,0 +1,1052 @@
+---
+titulo: Estados sellados y carga asíncrona
+resumen: Modelas una carga con una sealed class (Inicial, Cargando, Listo, Error), la pintas con un switch exhaustivo, escribes un Cubit que llama a un repositorio y emite cada fase, y evitas el emit después de close con isClosed.
+minutos: 35
+tarjetas:
+  - id: m6-sellado-vs-banderas
+    frente: "¿Qué problemas evita un estado sellado frente a uno con banderas (`cargando`, `error`, `libros`)?"
+    reverso: "Las combinaciones imposibles (cargando y con error a la vez) y el olvido de limpiar un campo al cambiar de fase. Cada subclase lleva solo sus datos y el `switch` exhaustivo obliga a pintar todos los casos."
+  - id: m6-cuando-campos
+    frente: "¿Cuándo conviene un estado con campos en vez de una jerarquía sellada?"
+    reverso: "Cuando dos situaciones conviven en pantalla: datos visibles mientras se recarga, un formulario que se envía, filtros con resultados. Si se excluyen, subclases; si conviven, campos."
+  - id: m6-orden-cargar
+    frente: "¿Qué estados emite un `cargar()` típico en un Cubit?"
+    reverso: "`Cargando` antes del `await`; después, `Listo(datos)` si el repositorio responde o `Error(mensaje)` si lanza una excepción esperada (`on Exception`)."
+  - id: m6-isclosed
+    frente: "¿Qué compruebas en un Cubit después de cada `await` antes de emitir?"
+    reverso: "`if (isClosed) return;`. Si la pantalla se cerró durante la espera, el Cubit ya está cerrado y `emit` lanzaría `Bad state: Cannot emit new states after calling close`."
+  - id: m6-promocion-state
+    frente: "¿Por qué `if (state is LibrosListo) state.libros` no compila y cómo se arregla?"
+    reverso: "`state` es un getter y Dart no promueve getters. Copia a una variable local (`final actual = state;`) o usa un patrón: `if (state case LibrosListo(:final libros))`."
+---
+
+En el módulo 2 modelaste "no empezó, cargando, listo, falló" con una `sealed class` y la recorriste con un `switch`. En el módulo 3 aprendiste a esperar un `Future` y a capturar sus errores. Esta lección junta las dos cosas dentro de un Cubit: el estado de una pantalla que carga datos, la interfaz que lo pinta caso por caso y el método `cargar` que pasa de una fase a otra. Es el patrón que vas a repetir en casi todas las pantallas de tu proyecto, así que conviene que cada detalle quede claro, incluido el error que aparece cuando el usuario se va antes de que lleguen los datos.
+
+## El estado con banderas
+
+La primera versión que escribe casi todo el mundo es una clase con un campo por cosa que puede pasar:
+
+```dart
+class EstadoLibros {
+  const EstadoLibros({this.cargando = false, this.libros = const [], this.error});
+
+  final bool cargando;
+  final List<String> libros;
+  final String? error;
+}
+```
+
+Parece flexible, y ese es el problema: admite combinaciones que no tienen sentido. `EstadoLibros(cargando: true, error: 'Sin conexión')` compila. ¿La pantalla muestra el indicador o el error? Depende del orden de los `if` en `build`, y cada desarrollador lo ordena distinto. Además, al pasar de error a cargando tienes que acordarte de limpiar `error`, y con un `copyWith` basado en `??` no puedes ponerlo en `null` (lo viste en el módulo 2). El resultado típico: reintentas, carga bien, y el mensaje de error sigue en pantalla.
+
+## El estado sellado
+
+Una `sealed class` dice exactamente lo contrario: el estado es **una** de estas fases, y cada fase lleva solo sus datos.
+
+```dart
+import 'package:equatable/equatable.dart';
+
+sealed class EstadoLibros extends Equatable {
+  const EstadoLibros();
+
+  @override
+  List<Object?> get props => [];
+}
+
+final class LibrosInicial extends EstadoLibros {
+  const LibrosInicial();
+}
+
+final class LibrosCargando extends EstadoLibros {
+  const LibrosCargando();
+}
+
+final class LibrosListo extends EstadoLibros {
+  const LibrosListo(this.libros);
+
+  final List<String> libros;
+
+  @override
+  List<Object?> get props => [libros];
+}
+
+final class LibrosError extends EstadoLibros {
+  const LibrosError(this.mensaje);
+
+  final String mensaje;
+
+  @override
+  List<Object?> get props => [mensaje];
+}
+```
+
+`LibrosCargando` no tiene `error`, así que no puede tener uno viejo colgado. `LibrosError` no tiene `libros`, así que nadie puede pintar una lista desactualizada debajo del mensaje. La base extiende `Equatable` con `props` vacío: dos `LibrosCargando()` son iguales, y `emit` descarta el segundo, como viste en la lección anterior. Cada subclase con datos sobrescribe `props`. En modo debug, `Equatable` también da un `toString` legible: `LibrosListo([Rayuela, Ficciones])`.
+
+Los nombres llevan el prefijo de la pantalla (`Libros...`) por la convención del módulo 2: en una app hay un `...Cargando` por pantalla, y `Error` a secas choca con la clase `Error` de Dart.
+
+## switch exhaustivo en la interfaz
+
+En la lección 4 vas a leer el estado del Cubit con `BlocBuilder`. Lo que ese `builder` devuelve es justo esto: un `switch` sobre el estado, un widget por caso. Puedes escribirlo ya, en un widget que reciba el estado por parámetro:
+
+```dart
+@override
+Widget build(BuildContext context) {
+  return switch (estado) {
+    LibrosInicial() => const Text('Pulsa Cargar para ver el catálogo'),
+    LibrosCargando() => const Center(child: CircularProgressIndicator()),
+    LibrosListo(libros: []) => const Text('Todavía no hay libros'),
+    LibrosListo(:final libros) => ListView(
+        children: [for (final titulo in libros) ListTile(title: Text(titulo))],
+      ),
+    LibrosError(:final mensaje) => Text(mensaje),
+  };
+}
+```
+
+Dos detalles de patrones del módulo 2:
+
+- `LibrosListo(:final libros)` comprueba el tipo **y** extrae el campo en una variable. No hace falta ningún cast.
+- `LibrosListo(libros: [])` es un patrón de lista vacía. Va antes que el caso general, porque los casos se prueban en orden.
+
+Y la razón de usar `switch` y no una cadena de `if`: si mañana agregas `LibrosSinConexion`, cada `switch` que no lo maneje deja de compilar con un mensaje como este:
+
+```
+Error: The type 'EstadoLibros' is not exhaustively matched by the switch cases since it doesn't match 'LibrosError()'.
+Try adding a wildcard pattern or cases that match 'LibrosError()'.
+```
+
+Con `if (estado is ...)` y un `return const SizedBox.shrink()` al final, el estado nuevo cae en la caja vacía y lo descubres cuando un usuario te manda una captura de una pantalla en blanco.
+
+<Nota tipo="cuidado">
+No agregues un `_ => ...` "por si acaso" al final del `switch`. El comodín hace que el `switch` sea exhaustivo siempre, y con eso pierdes justo el aviso del compilador cuando aparece un estado nuevo.
+</Nota>
+
+```flutter ejercicio id="m6l3-vista" titulo="Pintar cada estado con un switch"
+import 'package:equatable/equatable.dart';
+import 'package:flutter/material.dart';
+
+sealed class EstadoLibros extends Equatable {
+  const EstadoLibros();
+
+  @override
+  List<Object?> get props => [];
+}
+
+final class LibrosInicial extends EstadoLibros {
+  const LibrosInicial();
+}
+
+final class LibrosCargando extends EstadoLibros {
+  const LibrosCargando();
+}
+
+final class LibrosListo extends EstadoLibros {
+  const LibrosListo(this.libros);
+
+  final List<String> libros;
+
+  @override
+  List<Object?> get props => [libros];
+}
+
+final class LibrosError extends EstadoLibros {
+  const LibrosError(this.mensaje);
+
+  final String mensaje;
+
+  @override
+  List<Object?> get props => [mensaje];
+}
+
+// Reemplaza la cadena de if por un switch exhaustivo que pinte cada caso:
+// - LibrosInicial: el texto 'Pulsa Cargar para ver el catálogo'.
+// - LibrosCargando: un CircularProgressIndicator.
+// - LibrosListo sin libros: el texto 'Todavía no hay libros'.
+// - LibrosListo con libros: un ListView con un ListTile por título.
+// - LibrosError: el mensaje y un TextButton 'Reintentar' que llame a onReintentar.
+class VistaLibros extends StatelessWidget {
+  const VistaLibros({super.key, required this.estado, required this.onReintentar});
+
+  final EstadoLibros estado;
+  final VoidCallback onReintentar;
+
+  @override
+  Widget build(BuildContext context) {
+    if (estado is LibrosCargando) {
+      return const Center(child: CircularProgressIndicator());
+    }
+    if (estado is LibrosListo) {
+      final libros = (estado as LibrosListo).libros;
+      return ListView(
+        children: [for (final titulo in libros) ListTile(title: Text(titulo))],
+      );
+    }
+    return const SizedBox.shrink();
+  }
+}
+```
+
+```dart prueba para="m6l3-vista"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget app(EstadoLibros estado, {VoidCallback? onReintentar}) {
+  return MaterialApp(
+    home: Scaffold(body: VistaLibros(estado: estado, onReintentar: onReintentar ?? () {})),
+  );
+}
+
+void main() {
+  testWidgets('Inicial invita a cargar', (tester) async {
+    await tester.pumpWidget(app(const LibrosInicial()));
+    expect(find.text('Pulsa Cargar para ver el catálogo'), findsOneWidget);
+  });
+
+  testWidgets('Cargando muestra el indicador', (tester) async {
+    await tester.pumpWidget(app(const LibrosCargando()));
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+  });
+
+  testWidgets('Listo muestra un ListTile por libro', (tester) async {
+    await tester.pumpWidget(app(const LibrosListo(['Rayuela', 'Ficciones'])));
+    expect(find.byType(ListTile), findsNWidgets(2));
+    expect(find.text('Ficciones'), findsOneWidget);
+  });
+
+  testWidgets('Listo sin libros lo dice', (tester) async {
+    await tester.pumpWidget(app(const LibrosListo([])));
+    expect(find.text('Todavía no hay libros'), findsOneWidget);
+  });
+
+  testWidgets('Error muestra el mensaje y Reintentar llama al callback', (tester) async {
+    var reintentos = 0;
+    await tester.pumpWidget(app(const LibrosError('Sin conexión'), onReintentar: () => reintentos++));
+    expect(find.text('Sin conexión'), findsOneWidget);
+
+    await tester.tap(find.text('Reintentar'));
+    expect(reintentos, 1);
+  });
+}
+```
+
+```flutter solucion para="m6l3-vista"
+import 'package:equatable/equatable.dart';
+import 'package:flutter/material.dart';
+
+sealed class EstadoLibros extends Equatable {
+  const EstadoLibros();
+
+  @override
+  List<Object?> get props => [];
+}
+
+final class LibrosInicial extends EstadoLibros {
+  const LibrosInicial();
+}
+
+final class LibrosCargando extends EstadoLibros {
+  const LibrosCargando();
+}
+
+final class LibrosListo extends EstadoLibros {
+  const LibrosListo(this.libros);
+
+  final List<String> libros;
+
+  @override
+  List<Object?> get props => [libros];
+}
+
+final class LibrosError extends EstadoLibros {
+  const LibrosError(this.mensaje);
+
+  final String mensaje;
+
+  @override
+  List<Object?> get props => [mensaje];
+}
+
+class VistaLibros extends StatelessWidget {
+  const VistaLibros({super.key, required this.estado, required this.onReintentar});
+
+  final EstadoLibros estado;
+  final VoidCallback onReintentar;
+
+  @override
+  Widget build(BuildContext context) {
+    return switch (estado) {
+      LibrosInicial() => const Center(child: Text('Pulsa Cargar para ver el catálogo')),
+      LibrosCargando() => const Center(child: CircularProgressIndicator()),
+      LibrosListo(libros: []) => const Center(child: Text('Todavía no hay libros')),
+      LibrosListo(:final libros) => ListView(
+          children: [for (final titulo in libros) ListTile(title: Text(titulo))],
+        ),
+      LibrosError(:final mensaje) => Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(mensaje),
+              TextButton(onPressed: onReintentar, child: const Text('Reintentar')),
+            ],
+          ),
+        ),
+    };
+  }
+}
+```
+
+Fíjate en el código inicial: como `estado` es un campo público, Dart no lo promueve después de `is` y hace falta el cast `(estado as LibrosListo)`. El patrón `LibrosListo(:final libros)` lo evita.
+
+## Cuándo usar cada enfoque
+
+La jerarquía sellada no reemplaza siempre a la clase con campos. La pregunta que decide es: **¿estas situaciones se excluyen o conviven en la pantalla?**
+
+| Situación | Enfoque |
+|---|---|
+| Una pantalla que carga una vez: nada, cargando, datos o error | `sealed class`: las fases se excluyen |
+| Un formulario: campos, errores de validación, "enviando" | Una clase con campos y `copyWith`: todo se ve a la vez |
+| Filtros y resultados de una búsqueda | Una clase con campos |
+| Una lista que se recarga sin desaparecer, o que pagina | Híbrido: `sealed`, con una bandera dentro de `Listo` |
+
+Si se excluyen, subclases. Si conviven, campos. El caso híbrido lo practicarás al final de la lección: mientras se recarga, la lista sigue visible, así que "actualizando" no es una fase aparte, es un dato de `LibrosListo`.
+
+<Nota tipo="dato">
+En la documentación de bloc verás también un tercer estilo: una sola clase con un `enum` de fase (`EstadoCarga.inicial`, `.cargando`, `.listo`, `.error`) más los campos de datos. Es un punto medio: el `switch` sobre el enum es exhaustivo, pero los datos siguen en campos que pueden quedar desactualizados entre fases. Elige un estilo por proyecto y mantenlo.
+</Nota>
+
+## Un Cubit que carga datos
+
+El Cubit recibe el repositorio por el constructor, con el tipo abstracto, como en el módulo 2: en la app le pasas el que habla con el servidor y en las pruebas uno falso.
+
+```dart
+abstract class RepositorioLibros {
+  Future<List<String>> obtenerLibros();
+}
+
+class LibrosCubit extends Cubit<EstadoLibros> {
+  LibrosCubit(this._repositorio) : super(const LibrosInicial());
+
+  final RepositorioLibros _repositorio;
+
+  Future<void> cargar() async {
+    emit(const LibrosCargando());
+    try {
+      final libros = await _repositorio.obtenerLibros();
+      emit(LibrosListo(libros));
+    } on Exception {
+      emit(const LibrosError('No se pudieron cargar los libros'));
+    }
+  }
+}
+```
+
+El orden importa:
+
+1. **`Cargando` antes del `await`.** Si lo emites después, la pantalla se queda en el estado anterior durante toda la espera.
+2. **`Listo` con los datos** cuando el `Future` termina bien.
+3. **`Error` con un mensaje para el usuario** cuando falla. `on Exception` captura los fallos esperados (red, formato, un `ErrorDeRed` propio) y deja pasar los `Error` de programación, como un `RangeError`, que deben verse como bugs y no como "Sin conexión".
+
+El método devuelve `Future<void>`. El botón de la interfaz no necesita esperarlo (llama a `cargar()` y se olvida: la interfaz reacciona a los estados), pero la prueba sí: `blocTest` espera el `Future` que devuelve `act` antes de cerrar el Cubit y comparar.
+
+```dart
+blocTest<LibrosCubit, EstadoLibros>(
+  'cargar emite Cargando y luego Listo',
+  build: () => LibrosCubit(RepositorioFalso()),
+  act: (cubit) => cubit.cargar(),
+  expect: () => const [
+    LibrosCargando(),
+    LibrosListo(['Rayuela', 'Ficciones']),
+  ],
+);
+```
+
+Si la prueba falla, `Equatable` y el `toString` hacen que el mensaje se lea solo:
+
+```
+Expected: [LibrosCargando:LibrosCargando(), LibrosListo:LibrosListo([Rayuela])]
+  Actual: [
+            LibrosCargando:LibrosCargando(),
+            LibrosError:LibrosError(No se pudieron cargar los libros)
+          ]
+```
+
+Si además quieres que el `BlocObserver` se entere del fallo, llama a `addError(error, stackTrace)` en el `catch` (con `on Exception catch (error, stackTrace)`). En `blocTest` lo compruebas con `errors: () => [isA<ErrorDeRed>()]`.
+
+```flutter ejercicio id="m6l3-cargar" titulo="Cargar desde un repositorio"
+import 'package:bloc/bloc.dart';
+import 'package:equatable/equatable.dart';
+
+abstract class RepositorioLibros {
+  Future<List<String>> obtenerLibros();
+}
+
+class ErrorDeRed implements Exception {
+  const ErrorDeRed(this.detalle);
+
+  final String detalle;
+}
+
+sealed class EstadoLibros extends Equatable {
+  const EstadoLibros();
+
+  @override
+  List<Object?> get props => [];
+}
+
+final class LibrosInicial extends EstadoLibros {
+  const LibrosInicial();
+}
+
+final class LibrosCargando extends EstadoLibros {
+  const LibrosCargando();
+}
+
+final class LibrosListo extends EstadoLibros {
+  const LibrosListo(this.libros);
+
+  final List<String> libros;
+
+  @override
+  List<Object?> get props => [libros];
+}
+
+final class LibrosError extends EstadoLibros {
+  const LibrosError(this.mensaje);
+
+  final String mensaje;
+
+  @override
+  List<Object?> get props => [mensaje];
+}
+
+// cargar solo emite Listo y, si el repositorio falla, la excepción se escapa.
+// Haz que emita LibrosCargando antes de esperar, LibrosListo con los libros si todo
+// va bien y LibrosError('No se pudieron cargar los libros') si el repositorio
+// lanza una Exception.
+class LibrosCubit extends Cubit<EstadoLibros> {
+  LibrosCubit(this._repositorio) : super(const LibrosInicial());
+
+  final RepositorioLibros _repositorio;
+
+  Future<void> cargar() async {
+    final libros = await _repositorio.obtenerLibros();
+    emit(LibrosListo(libros));
+  }
+}
+```
+
+```dart prueba para="m6l3-cargar"
+import 'package:bloc_test/bloc_test.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+class RepositorioFalso implements RepositorioLibros {
+  RepositorioFalso({this.falla = false});
+
+  final bool falla;
+  int llamadas = 0;
+
+  @override
+  Future<List<String>> obtenerLibros() async {
+    llamadas++;
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    if (falla) throw const ErrorDeRed('sin conexión');
+    return ['Rayuela', 'Ficciones'];
+  }
+}
+
+void main() {
+  test('empieza en LibrosInicial', () {
+    final cubit = LibrosCubit(RepositorioFalso());
+    expect(cubit.state, const LibrosInicial());
+    cubit.close();
+  });
+
+  blocTest<LibrosCubit, EstadoLibros>(
+    'cargar emite Cargando y luego Listo con los libros',
+    build: () => LibrosCubit(RepositorioFalso()),
+    act: (cubit) => cubit.cargar(),
+    expect: () => const [
+      LibrosCargando(),
+      LibrosListo(['Rayuela', 'Ficciones']),
+    ],
+  );
+
+  blocTest<LibrosCubit, EstadoLibros>(
+    'si el repositorio falla, emite Cargando y luego Error',
+    build: () => LibrosCubit(RepositorioFalso(falla: true)),
+    act: (cubit) => cubit.cargar(),
+    expect: () => const [
+      LibrosCargando(),
+      LibrosError('No se pudieron cargar los libros'),
+    ],
+  );
+
+  final repositorio = RepositorioFalso();
+  blocTest<LibrosCubit, EstadoLibros>(
+    'reintentar después de un error vuelve a pasar por Cargando',
+    build: () => LibrosCubit(repositorio),
+    seed: () => const LibrosError('No se pudieron cargar los libros'),
+    act: (cubit) => cubit.cargar(),
+    expect: () => const [
+      LibrosCargando(),
+      LibrosListo(['Rayuela', 'Ficciones']),
+    ],
+    verify: (_) => expect(repositorio.llamadas, 1),
+  );
+}
+```
+
+```flutter solucion para="m6l3-cargar"
+import 'package:bloc/bloc.dart';
+import 'package:equatable/equatable.dart';
+
+abstract class RepositorioLibros {
+  Future<List<String>> obtenerLibros();
+}
+
+class ErrorDeRed implements Exception {
+  const ErrorDeRed(this.detalle);
+
+  final String detalle;
+}
+
+sealed class EstadoLibros extends Equatable {
+  const EstadoLibros();
+
+  @override
+  List<Object?> get props => [];
+}
+
+final class LibrosInicial extends EstadoLibros {
+  const LibrosInicial();
+}
+
+final class LibrosCargando extends EstadoLibros {
+  const LibrosCargando();
+}
+
+final class LibrosListo extends EstadoLibros {
+  const LibrosListo(this.libros);
+
+  final List<String> libros;
+
+  @override
+  List<Object?> get props => [libros];
+}
+
+final class LibrosError extends EstadoLibros {
+  const LibrosError(this.mensaje);
+
+  final String mensaje;
+
+  @override
+  List<Object?> get props => [mensaje];
+}
+
+class LibrosCubit extends Cubit<EstadoLibros> {
+  LibrosCubit(this._repositorio) : super(const LibrosInicial());
+
+  final RepositorioLibros _repositorio;
+
+  Future<void> cargar() async {
+    emit(const LibrosCargando());
+    try {
+      final libros = await _repositorio.obtenerLibros();
+      emit(LibrosListo(libros));
+    } on Exception {
+      emit(const LibrosError('No se pudieron cargar los libros'));
+    }
+  }
+}
+```
+
+## isClosed después de un await
+
+En el módulo 4 viste que un `State` puede desecharse mientras espera un `Future`, y que por eso compruebas `mounted` antes de `setState`. Con Cubit pasa lo mismo. El usuario abre el catálogo, `cargar` emite `Cargando` y queda esperando la red; el usuario vuelve atrás, y en la lección 4 verás que `BlocProvider` cierra el Cubit cuando su pantalla sale del árbol. Dos segundos después llega la respuesta, `cargar` sigue en la línea siguiente al `await` y llama a `emit` sobre un Cubit cerrado:
+
+```
+Bad state: Cannot emit new states after calling close
+```
+
+El error no rompe la pantalla (ya no existe), pero aparece como una excepción no capturada en la consola y en tu servicio de reportes, y en las pruebas hace fallar la prueba. La propiedad `isClosed` es el equivalente de `mounted`:
+
+```dart
+Future<void> cargar() async {
+  emit(const LibrosCargando());
+  try {
+    final libros = await _repositorio.obtenerLibros();
+    if (isClosed) return;
+    emit(LibrosListo(libros));
+  } on Exception {
+    if (isClosed) return;
+    emit(const LibrosError('No se pudieron cargar los libros'));
+  }
+}
+```
+
+La comprobación va después de **cada** `await`, en los dos caminos: el error también puede llegar con el Cubit cerrado. Fíjate en que el `StateError` de `emit` no es una `Exception`, así que el `on Exception` no lo atrapa; es justo lo que quieres, porque un `emit` tras `close` es un bug que hay que ver.
+
+```flutter ejercicio id="m6l3-isclosed" titulo="No emitir en un Cubit cerrado"
+import 'package:bloc/bloc.dart';
+import 'package:equatable/equatable.dart';
+
+abstract class RepositorioLibros {
+  Future<List<String>> obtenerLibros();
+}
+
+class ErrorDeRed implements Exception {
+  const ErrorDeRed(this.detalle);
+
+  final String detalle;
+}
+
+sealed class EstadoLibros extends Equatable {
+  const EstadoLibros();
+
+  @override
+  List<Object?> get props => [];
+}
+
+final class LibrosInicial extends EstadoLibros {
+  const LibrosInicial();
+}
+
+final class LibrosCargando extends EstadoLibros {
+  const LibrosCargando();
+}
+
+final class LibrosListo extends EstadoLibros {
+  const LibrosListo(this.libros);
+
+  final List<String> libros;
+
+  @override
+  List<Object?> get props => [libros];
+}
+
+final class LibrosError extends EstadoLibros {
+  const LibrosError(this.mensaje);
+
+  final String mensaje;
+
+  @override
+  List<Object?> get props => [mensaje];
+}
+
+// Si el Cubit se cierra mientras espera al repositorio, cargar llama a emit
+// sobre un Cubit cerrado y lanza un StateError. Pasa tanto si la respuesta
+// llega bien como si llega con error.
+// Agrega la comprobación de isClosed donde haga falta.
+class LibrosCubit extends Cubit<EstadoLibros> {
+  LibrosCubit(this._repositorio) : super(const LibrosInicial());
+
+  final RepositorioLibros _repositorio;
+
+  Future<void> cargar() async {
+    emit(const LibrosCargando());
+    try {
+      final libros = await _repositorio.obtenerLibros();
+      emit(LibrosListo(libros));
+    } on Exception {
+      emit(const LibrosError('No se pudieron cargar los libros'));
+    }
+  }
+}
+```
+
+```dart prueba para="m6l3-isclosed"
+import 'dart:async';
+
+import 'package:bloc_test/bloc_test.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+// La prueba decide cuándo responde el repositorio, como un servidor lento.
+class RepositorioControlado implements RepositorioLibros {
+  final respuesta = Completer<List<String>>();
+
+  @override
+  Future<List<String>> obtenerLibros() => respuesta.future;
+}
+
+void main() {
+  test('no falla si se cierra antes de que lleguen los libros', () async {
+    final repositorio = RepositorioControlado();
+    final cubit = LibrosCubit(repositorio);
+
+    final carga = cubit.cargar();
+    await cubit.close(); // el usuario volvió atrás
+    repositorio.respuesta.complete(['Rayuela']);
+
+    await carga;
+  });
+
+  test('no falla si se cierra antes de que llegue el error', () async {
+    final repositorio = RepositorioControlado();
+    final cubit = LibrosCubit(repositorio);
+
+    final carga = cubit.cargar();
+    await cubit.close();
+    repositorio.respuesta.completeError(const ErrorDeRed('sin conexión'));
+
+    await carga;
+  });
+
+  late RepositorioControlado repositorio;
+  blocTest<LibrosCubit, EstadoLibros>(
+    'si sigue abierto, emite Cargando y Listo como siempre',
+    setUp: () => repositorio = RepositorioControlado(),
+    build: () => LibrosCubit(repositorio),
+    act: (cubit) {
+      final carga = cubit.cargar();
+      repositorio.respuesta.complete(['Rayuela']);
+      return carga;
+    },
+    expect: () => const [
+      LibrosCargando(),
+      LibrosListo(['Rayuela']),
+    ],
+  );
+}
+```
+
+```flutter solucion para="m6l3-isclosed"
+import 'package:bloc/bloc.dart';
+import 'package:equatable/equatable.dart';
+
+abstract class RepositorioLibros {
+  Future<List<String>> obtenerLibros();
+}
+
+class ErrorDeRed implements Exception {
+  const ErrorDeRed(this.detalle);
+
+  final String detalle;
+}
+
+sealed class EstadoLibros extends Equatable {
+  const EstadoLibros();
+
+  @override
+  List<Object?> get props => [];
+}
+
+final class LibrosInicial extends EstadoLibros {
+  const LibrosInicial();
+}
+
+final class LibrosCargando extends EstadoLibros {
+  const LibrosCargando();
+}
+
+final class LibrosListo extends EstadoLibros {
+  const LibrosListo(this.libros);
+
+  final List<String> libros;
+
+  @override
+  List<Object?> get props => [libros];
+}
+
+final class LibrosError extends EstadoLibros {
+  const LibrosError(this.mensaje);
+
+  final String mensaje;
+
+  @override
+  List<Object?> get props => [mensaje];
+}
+
+class LibrosCubit extends Cubit<EstadoLibros> {
+  LibrosCubit(this._repositorio) : super(const LibrosInicial());
+
+  final RepositorioLibros _repositorio;
+
+  Future<void> cargar() async {
+    emit(const LibrosCargando());
+    try {
+      final libros = await _repositorio.obtenerLibros();
+      if (isClosed) return;
+      emit(LibrosListo(libros));
+    } on Exception {
+      if (isClosed) return;
+      emit(const LibrosError('No se pudieron cargar los libros'));
+    }
+  }
+}
+```
+
+La prueba usa un `Completer` (módulo 3) para reproducir la carrera exacta: primero cierra el Cubit y después llega la respuesta.
+
+## Recargar sin perder los datos
+
+Último caso, y el más común después del primero: el usuario ya ve la lista y tira hacia abajo para actualizar. Si `recargar` llama a `cargar`, la lista desaparece, aparece el indicador a pantalla completa y, si falla, el usuario pierde lo que estaba leyendo. Aquí la recarga y los datos **conviven**, así que la recarga es un campo de `LibrosListo`, no una fase:
+
+```dart
+final class LibrosListo extends EstadoLibros {
+  const LibrosListo(this.libros, {this.actualizando = false, this.aviso});
+
+  final List<String> libros;
+  final bool actualizando; // la interfaz pinta una barra fina encima de la lista
+  final String? aviso;     // un mensaje breve si la recarga falló
+
+  @override
+  List<Object?> get props => [libros, actualizando, aviso];
+}
+```
+
+Para leer los libros actuales dentro del Cubit necesitas saber que el estado es `LibrosListo`. `if (state is LibrosListo) state.libros` no compila:
+
+```
+Error: The getter 'libros' isn't defined for the type 'EstadoLibros'.
+```
+
+`state` es un getter, y Dart no promueve getters después de `is` (podría devolver otra cosa la segunda vez). Copia el estado a una variable local, que sí se promueve, o usa un patrón: `if (state case LibrosListo(:final libros))`.
+
+```flutter ejercicio id="m6l3-recargar" titulo="Recargar sin perder la lista"
+import 'package:bloc/bloc.dart';
+import 'package:equatable/equatable.dart';
+
+abstract class RepositorioLibros {
+  Future<List<String>> obtenerLibros();
+}
+
+class ErrorDeRed implements Exception {
+  const ErrorDeRed(this.detalle);
+
+  final String detalle;
+}
+
+sealed class EstadoLibros extends Equatable {
+  const EstadoLibros();
+
+  @override
+  List<Object?> get props => [];
+}
+
+final class LibrosInicial extends EstadoLibros {
+  const LibrosInicial();
+}
+
+final class LibrosCargando extends EstadoLibros {
+  const LibrosCargando();
+}
+
+final class LibrosListo extends EstadoLibros {
+  const LibrosListo(this.libros, {this.actualizando = false, this.aviso});
+
+  final List<String> libros;
+  final bool actualizando;
+  final String? aviso;
+
+  @override
+  List<Object?> get props => [libros, actualizando, aviso];
+}
+
+final class LibrosError extends EstadoLibros {
+  const LibrosError(this.mensaje);
+
+  final String mensaje;
+
+  @override
+  List<Object?> get props => [mensaje];
+}
+
+// recargar borra la lista mientras actualiza. Cámbialo:
+// - Si el estado actual no es LibrosListo, que haga lo mismo que cargar().
+// - Si es LibrosListo, emite la misma lista con actualizando: true y espera al repositorio.
+//   - Si responde, emite LibrosListo con los libros nuevos.
+//   - Si lanza una Exception, emite la lista anterior con aviso: 'No se pudo actualizar'.
+// No olvides isClosed después del await.
+class LibrosCubit extends Cubit<EstadoLibros> {
+  LibrosCubit(this._repositorio) : super(const LibrosInicial());
+
+  final RepositorioLibros _repositorio;
+
+  Future<void> cargar() async {
+    emit(const LibrosCargando());
+    try {
+      final libros = await _repositorio.obtenerLibros();
+      if (isClosed) return;
+      emit(LibrosListo(libros));
+    } on Exception {
+      if (isClosed) return;
+      emit(const LibrosError('No se pudieron cargar los libros'));
+    }
+  }
+
+  Future<void> recargar() => cargar();
+}
+```
+
+```dart prueba para="m6l3-recargar"
+import 'package:bloc_test/bloc_test.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+class RepositorioFalso implements RepositorioLibros {
+  RepositorioFalso({this.falla = false});
+
+  final bool falla;
+
+  @override
+  Future<List<String>> obtenerLibros() async {
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+    if (falla) throw const ErrorDeRed('sin conexión');
+    return ['Rayuela', 'Ficciones'];
+  }
+}
+
+void main() {
+  blocTest<LibrosCubit, EstadoLibros>(
+    'recargar con datos los mantiene visibles mientras actualiza',
+    build: () => LibrosCubit(RepositorioFalso()),
+    seed: () => const LibrosListo(['Rayuela']),
+    act: (cubit) => cubit.recargar(),
+    expect: () => const [
+      LibrosListo(['Rayuela'], actualizando: true),
+      LibrosListo(['Rayuela', 'Ficciones']),
+    ],
+  );
+
+  blocTest<LibrosCubit, EstadoLibros>(
+    'si la recarga falla, conserva la lista y avisa',
+    build: () => LibrosCubit(RepositorioFalso(falla: true)),
+    seed: () => const LibrosListo(['Rayuela']),
+    act: (cubit) => cubit.recargar(),
+    expect: () => const [
+      LibrosListo(['Rayuela'], actualizando: true),
+      LibrosListo(['Rayuela'], aviso: 'No se pudo actualizar'),
+    ],
+  );
+
+  blocTest<LibrosCubit, EstadoLibros>(
+    'sin datos todavía, recargar hace una carga normal',
+    build: () => LibrosCubit(RepositorioFalso()),
+    act: (cubit) => cubit.recargar(),
+    expect: () => const [
+      LibrosCargando(),
+      LibrosListo(['Rayuela', 'Ficciones']),
+    ],
+  );
+}
+```
+
+```flutter solucion para="m6l3-recargar"
+import 'package:bloc/bloc.dart';
+import 'package:equatable/equatable.dart';
+
+abstract class RepositorioLibros {
+  Future<List<String>> obtenerLibros();
+}
+
+class ErrorDeRed implements Exception {
+  const ErrorDeRed(this.detalle);
+
+  final String detalle;
+}
+
+sealed class EstadoLibros extends Equatable {
+  const EstadoLibros();
+
+  @override
+  List<Object?> get props => [];
+}
+
+final class LibrosInicial extends EstadoLibros {
+  const LibrosInicial();
+}
+
+final class LibrosCargando extends EstadoLibros {
+  const LibrosCargando();
+}
+
+final class LibrosListo extends EstadoLibros {
+  const LibrosListo(this.libros, {this.actualizando = false, this.aviso});
+
+  final List<String> libros;
+  final bool actualizando;
+  final String? aviso;
+
+  @override
+  List<Object?> get props => [libros, actualizando, aviso];
+}
+
+final class LibrosError extends EstadoLibros {
+  const LibrosError(this.mensaje);
+
+  final String mensaje;
+
+  @override
+  List<Object?> get props => [mensaje];
+}
+
+class LibrosCubit extends Cubit<EstadoLibros> {
+  LibrosCubit(this._repositorio) : super(const LibrosInicial());
+
+  final RepositorioLibros _repositorio;
+
+  Future<void> cargar() async {
+    emit(const LibrosCargando());
+    try {
+      final libros = await _repositorio.obtenerLibros();
+      if (isClosed) return;
+      emit(LibrosListo(libros));
+    } on Exception {
+      if (isClosed) return;
+      emit(const LibrosError('No se pudieron cargar los libros'));
+    }
+  }
+
+  Future<void> recargar() async {
+    final actual = state;
+    if (actual is! LibrosListo) return cargar();
+
+    emit(LibrosListo(actual.libros, actualizando: true));
+    try {
+      final libros = await _repositorio.obtenerLibros();
+      if (isClosed) return;
+      emit(LibrosListo(libros));
+    } on Exception {
+      if (isClosed) return;
+      emit(LibrosListo(actual.libros, aviso: 'No se pudo actualizar'));
+    }
+  }
+}
+```
+
+En la interfaz, el caso `LibrosListo(:final libros, :final actualizando)` pinta la lista y, si `actualizando` es `true`, una `LinearProgressIndicator` encima. El `aviso` se muestra como un `SnackBar`, que no es parte del `build` sino un efecto de una sola vez: eso es lo que resuelve `BlocListener` en la lección 5.
+
+<Quiz preguntas={[
+  {
+    p: "Tu estado es `EstadoLibros({bool cargando, List<String> libros, String? error})`. El usuario reintenta tras un error y la carga sale bien, pero el mensaje de error sigue en pantalla. ¿Causa más probable?",
+    opciones: ["`emit` descartó el estado por ser igual al anterior", "El `copyWith` con `??` no puede poner `error` en `null`, así que el error viejo se arrastra", "Falta `await` en el botón Reintentar"],
+    correcta: 1,
+    explicacion: "Con `error ?? this.error`, pasar `null` significa \"no lo cambies\". Con una jerarquía sellada el problema no existe: `LibrosListo` no tiene campo de error."
+  },
+  {
+    p: "En `cargar()` emites `LibrosCargando()` después del `await` en vez de antes. ¿Qué ve el usuario?",
+    opciones: ["El indicador durante toda la espera, igual que antes", "El estado anterior durante toda la espera; `Cargando` llega justo antes de `Listo` y casi no se ve", "Un error de compilación"],
+    correcta: 1,
+    explicacion: "Mientras el `await` espera, nada ha cambiado el estado. `Cargando` se emite cuando ya llegaron los datos y `Listo` lo reemplaza enseguida, así que el indicador no cumple su función."
+  },
+  {
+    p: "Agregas un estado `LibrosSinConexion` a la jerarquía sellada. ¿Qué pasa con los `switch` de la interfaz que no lo manejan?",
+    opciones: ["Caen en el último caso y pintan lo que haya", "Dejan de compilar con un error de exhaustividad", "Lanzan una excepción la primera vez que se emite ese estado"],
+    correcta: 1,
+    explicacion: "Una `sealed class` le dice al compilador todas las subclases posibles. Un `switch` sin comodín que no las cubre todas no compila."
+  },
+  {
+    p: "Un Cubit hace `final datos = await repo.obtener(); emit(Listo(datos));`. El usuario sale de la pantalla durante la espera. ¿Qué pasa al llegar los datos?",
+    opciones: ["Nada: `emit` ignora los Cubits cerrados", "`emit` lanza `Bad state: Cannot emit new states after calling close`", "La pantalla vuelve a abrirse"],
+    correcta: 1,
+    explicacion: "`emit` sobre un Cubit cerrado lanza un `StateError`. Por eso va `if (isClosed) return;` después de cada `await`."
+  },
+  {
+    p: "Una lista con \"tirar para actualizar\" debe seguir visible mientras recarga. ¿Cómo lo modelas?",
+    opciones: ["Una subclase `LibrosRecargando` sin datos", "Un campo `actualizando` dentro de `LibrosListo`", "Emitiendo `LibrosCargando` y luego `LibrosListo`"],
+    correcta: 1,
+    explicacion: "Los datos y la recarga conviven en pantalla, así que la recarga es un dato del estado `Listo`, no una fase que excluye a las demás."
+  }
+]} />

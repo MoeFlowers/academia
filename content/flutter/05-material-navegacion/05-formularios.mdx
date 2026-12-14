@@ -1,0 +1,953 @@
+---
+titulo: Formularios que no pierden datos
+resumen: Form y GlobalKey<FormState>, validadores, onSaved y autovalidateMode; TextEditingController y FocusNode con su dispose; pasar de un campo a otro con el teclado; validar contra un servidor sin bloquear la pantalla, y no borrarle al usuario lo que escribió.
+minutos: 35
+tarjetas:
+  - id: m5-formstate-validate
+    frente: "¿Cómo validas todos los campos de un `Form` al pulsar un botón?"
+    reverso: "Le das al `Form` una `GlobalKey<FormState>` y llamas a `_formKey.currentState!.validate()`: ejecuta el `validator` de cada campo, muestra los errores y devuelve `true` si ninguno falló."
+  - id: m5-validator-retorno
+    frente: "¿Qué devuelve el `validator` de un `TextFormField`?"
+    reverso: "Un `String?`: el mensaje de error si el valor no es válido, o `null` si es válido. Es síncrono: no puede esperar a un servidor."
+  - id: m5-autovalidate-patron
+    frente: "¿Qué `autovalidateMode` conviene en un formulario de registro?"
+    reverso: "Empezar en `disabled` para no mostrar errores antes de que el usuario escriba, y pasar a `onUserInteraction` tras el primer envío fallido, para que cada error desaparezca en cuanto lo corrige."
+  - id: m5-controller-en-build
+    frente: "¿Qué pasa si creas un `TextEditingController` dentro de `build`?"
+    reverso: "Cada reconstrucción crea uno nuevo y vacío: el texto del usuario desaparece con cualquier `setState`, y los controllers viejos nunca se liberan. Créalo como campo del State y llama a `dispose()` en `dispose`."
+  - id: m5-text-input-action
+    frente: "¿Cómo haces que la tecla del teclado pase al siguiente campo?"
+    reverso: "`textInputAction: TextInputAction.next` en el campo: el teclado muestra \"Siguiente\" y, sin más código, el foco pasa al siguiente campo. En el último, `TextInputAction.done` con `onFieldSubmitted` para enviar."
+  - id: m5-validacion-async
+    frente: "¿Cómo validas contra un servidor (un nombre de usuario ocupado) si el `validator` es síncrono?"
+    reverso: "Validas lo local con `validator`, luego haces el `await` en el método de envío con el botón desactivado, compruebas `mounted` y muestras el error del servidor con `forceErrorText` del campo. Lo limpias en `onChanged`."
+---
+
+Casi toda app tiene formularios: iniciar sesión, registrarse, editar un perfil, crear un pedido. Son también donde más se nota el descuido: errores que aparecen antes de escribir nada, un teclado que no pasa al siguiente campo, un botón que se puede pulsar tres veces mientras el servidor responde, o el texto que desaparece al girar el teléfono. En esta lección construyes formularios con `Form` y `TextFormField`, usas los controllers del módulo 4 con su `dispose`, mueves el foco con el teclado, validas contra un servidor simulado y te aseguras de no perder lo que el usuario escribió.
+
+## Form y `GlobalKey<FormState>`
+
+Un `TextField` suelto no sabe validar. `TextFormField` es un `TextField` envuelto en un `FormField`: añade `validator`, `onSaved` y un estado de error. `Form` agrupa a todos los `FormField` que tiene debajo y te deja tratarlos juntos.
+
+Para hablar con el `Form` desde un botón necesitas su `State`, y para eso una `GlobalKey<FormState>`. Es el uso típico de una `GlobalKey`: alcanzar el State de un widget concreto desde fuera de él.
+
+```dart
+class _RegistroState extends State<Registro> {
+  final _formKey = GlobalKey<FormState>();
+  String _nombre = '';
+
+  void _enviar() {
+    final form = _formKey.currentState!;
+    if (!form.validate()) return; // muestra los errores y para
+    form.save();                  // llama a cada onSaved
+    // aquí _nombre ya tiene el valor
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Form(
+      key: _formKey,
+      child: Column(
+        children: [
+          TextFormField(
+            decoration: const InputDecoration(labelText: 'Nombre'),
+            validator: (valor) =>
+                (valor == null || valor.trim().isEmpty) ? 'Escribe tu nombre' : null,
+            onSaved: (valor) => _nombre = valor!.trim(),
+          ),
+          FilledButton(onPressed: _enviar, child: const Text('Crear cuenta')),
+        ],
+      ),
+    );
+  }
+}
+```
+
+Los tres métodos de `FormState` que usarás:
+
+| Método | Qué hace |
+|---|---|
+| `validate()` | Ejecuta todos los `validator`, pinta los errores y devuelve `true` si no hay ninguno. |
+| `save()` | Llama al `onSaved` de cada campo. No valida: llámalo después de `validate()`. |
+| `reset()` | Devuelve cada campo a su valor inicial y borra los errores. |
+
+El `validator` recibe el texto (`String?`) y devuelve el mensaje de error, o `null` si el valor es válido. Esa firma tiene una consecuencia: es síncrono. Volveremos a eso al validar contra un servidor.
+
+### Cuándo se muestran los errores: autovalidateMode
+
+Por defecto (`AutovalidateMode.disabled`) los errores solo aparecen al llamar a `validate()`. Las otras opciones:
+
+| Modo | Cuándo valida |
+|---|---|
+| `always` | Siempre, también antes de que el usuario toque nada. |
+| `onUserInteraction` | Cada vez que el usuario cambia el campo. |
+| `onUnfocus` | Cuando el campo pierde el foco. |
+| `onUserInteractionIfError` | Al cambiar el campo, solo si ya tenía un error. |
+
+`always` en un formulario de registro es la experiencia que todos odian: pantalla nueva y ya está llena de rojo. Un patrón que funciona bien es empezar en `disabled` y, si el primer envío falla, pasar el `Form` a `onUserInteraction`. El usuario no ve errores hasta que intenta enviar, y después cada error se va en cuanto lo corrige, sin volver a pulsar el botón.
+
+```dart
+var _modo = AutovalidateMode.disabled;
+
+void _enviar() {
+  if (!_formKey.currentState!.validate()) {
+    setState(() => _modo = AutovalidateMode.onUserInteraction);
+    return;
+  }
+  // ...
+}
+
+// Form(key: _formKey, autovalidateMode: _modo, child: ...)
+```
+
+En las pruebas, `tester.enterText(finder, 'texto')` escribe en el campo como lo haría el teclado: cuenta como interacción del usuario y dispara `onChanged` y la validación automática. Para encontrar cada campo, dale una `Key`.
+
+```flutter ejercicio id="m5l5-registro" titulo="Formulario de registro"
+import 'package:flutter/material.dart';
+
+// El formulario crea la cuenta aunque los campos estén vacíos.
+// 1. Agrega un validator a cada campo:
+//    - nombre (sin espacios al inicio y al final) vacío: "Escribe tu nombre"
+//    - correo sin la forma texto@texto.texto: "Correo no válido"
+//    - contraseña de menos de 8 caracteres: "Mínimo 8 caracteres"
+// 2. En _enviar, valida antes de guardar. Si algo falla, no muestres el resultado
+//    y pasa el Form a AutovalidateMode.onUserInteraction.
+// 3. Guarda el nombre sin espacios al inicio y al final.
+class Registro extends StatefulWidget {
+  const Registro({super.key});
+
+  @override
+  State<Registro> createState() => _RegistroState();
+}
+
+class _RegistroState extends State<Registro> {
+  final _formKey = GlobalKey<FormState>();
+  String _nombre = '';
+  String _correo = '';
+  String? _resultado;
+
+  void _enviar() {
+    _formKey.currentState!.save();
+    setState(() => _resultado = 'Cuenta creada: $_nombre ($_correo)');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Form(
+          key: _formKey,
+          child: Column(
+            children: [
+              TextFormField(
+                key: const Key('nombre'),
+                decoration: const InputDecoration(labelText: 'Nombre'),
+                onSaved: (valor) => _nombre = valor!,
+              ),
+              TextFormField(
+                key: const Key('correo'),
+                decoration: const InputDecoration(labelText: 'Correo'),
+                keyboardType: TextInputType.emailAddress,
+                onSaved: (valor) => _correo = valor!.trim(),
+              ),
+              TextFormField(
+                key: const Key('clave'),
+                decoration: const InputDecoration(labelText: 'Contraseña'),
+                obscureText: true,
+              ),
+              const SizedBox(height: 16),
+              FilledButton(onPressed: _enviar, child: const Text('Crear cuenta')),
+              if (_resultado != null) Text(_resultado!),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m5l5-registro"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Future<void> rellenar(WidgetTester tester, {String nombre = '', String correo = '', String clave = ''}) async {
+  await tester.enterText(find.byKey(const Key('nombre')), nombre);
+  await tester.enterText(find.byKey(const Key('correo')), correo);
+  await tester.enterText(find.byKey(const Key('clave')), clave);
+}
+
+void main() {
+  testWidgets('con los campos vacíos muestra los tres errores y no crea la cuenta', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Registro()));
+    await tester.tap(find.text('Crear cuenta'));
+    await tester.pump();
+
+    expect(find.text('Escribe tu nombre'), findsOneWidget);
+    expect(find.text('Correo no válido'), findsOneWidget);
+    expect(find.text('Mínimo 8 caracteres'), findsOneWidget);
+    expect(find.textContaining('Cuenta creada'), findsNothing);
+  });
+
+  testWidgets('con un correo mal escrito solo marca el correo', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Registro()));
+    await rellenar(tester, nombre: 'Ana', correo: 'ana@correo', clave: 'secreta123');
+    await tester.tap(find.text('Crear cuenta'));
+    await tester.pump();
+
+    expect(find.text('Correo no válido'), findsOneWidget);
+    expect(find.text('Escribe tu nombre'), findsNothing);
+    expect(find.text('Mínimo 8 caracteres'), findsNothing);
+    expect(find.textContaining('Cuenta creada'), findsNothing);
+  });
+
+  testWidgets('con datos válidos crea la cuenta con el nombre sin espacios', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Registro()));
+    await rellenar(tester, nombre: '  Ana  ', correo: 'ana@correo.com', clave: 'secreta123');
+    await tester.tap(find.text('Crear cuenta'));
+    await tester.pump();
+
+    expect(find.text('Cuenta creada: Ana (ana@correo.com)'), findsOneWidget);
+  });
+
+  testWidgets('tras el primer intento, el error se va al corregir el campo', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Registro()));
+    await tester.tap(find.text('Crear cuenta'));
+    await tester.pump();
+    expect(find.text('Escribe tu nombre'), findsOneWidget);
+
+    await tester.enterText(find.byKey(const Key('nombre')), 'Ana');
+    await tester.pump();
+    expect(find.text('Escribe tu nombre'), findsNothing, reason: 'sin volver a pulsar el botón');
+    expect(find.text('Correo no válido'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m5l5-registro"
+import 'package:flutter/material.dart';
+
+final _formatoCorreo = RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$');
+
+class Registro extends StatefulWidget {
+  const Registro({super.key});
+
+  @override
+  State<Registro> createState() => _RegistroState();
+}
+
+class _RegistroState extends State<Registro> {
+  final _formKey = GlobalKey<FormState>();
+  var _modo = AutovalidateMode.disabled;
+  String _nombre = '';
+  String _correo = '';
+  String? _resultado;
+
+  void _enviar() {
+    final form = _formKey.currentState!;
+    if (!form.validate()) {
+      setState(() {
+        _modo = AutovalidateMode.onUserInteraction;
+        _resultado = null;
+      });
+      return;
+    }
+    form.save();
+    setState(() => _resultado = 'Cuenta creada: $_nombre ($_correo)');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: SingleChildScrollView(
+        padding: const EdgeInsets.all(16),
+        child: Form(
+          key: _formKey,
+          autovalidateMode: _modo,
+          child: Column(
+            children: [
+              TextFormField(
+                key: const Key('nombre'),
+                decoration: const InputDecoration(labelText: 'Nombre'),
+                validator: (valor) =>
+                    (valor == null || valor.trim().isEmpty) ? 'Escribe tu nombre' : null,
+                onSaved: (valor) => _nombre = valor!.trim(),
+              ),
+              TextFormField(
+                key: const Key('correo'),
+                decoration: const InputDecoration(labelText: 'Correo'),
+                keyboardType: TextInputType.emailAddress,
+                validator: (valor) =>
+                    _formatoCorreo.hasMatch(valor?.trim() ?? '') ? null : 'Correo no válido',
+                onSaved: (valor) => _correo = valor!.trim(),
+              ),
+              TextFormField(
+                key: const Key('clave'),
+                decoration: const InputDecoration(labelText: 'Contraseña'),
+                obscureText: true,
+                validator: (valor) =>
+                    (valor == null || valor.length < 8) ? 'Mínimo 8 caracteres' : null,
+              ),
+              const SizedBox(height: 16),
+              FilledButton(onPressed: _enviar, child: const Text('Crear cuenta')),
+              if (_resultado != null) Text(_resultado!),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+```
+
+La contraseña no tiene `onSaved` ni se guarda en un campo del State: en este formulario solo hace falta validarla. Cuando la envíes a un servidor, léela en el momento de enviar y no la guardes en ningún sitio más.
+
+<Nota tipo="cuidado">
+La expresión regular del correo solo descarta errores obvios (`ana@correo`, `ana correo.com`). La única validación real de un correo es enviarle un mensaje. No intentes una regex "completa": rechazará direcciones válidas y frustrará a usuarios reales.
+</Nota>
+
+## TextEditingController: cuándo y dónde
+
+Con `onSaved` lees el valor una vez, al enviar. Necesitas un `TextEditingController` cuando quieres leer o cambiar el texto en cualquier momento: un contador de caracteres, un botón "Limpiar", rellenar el campo con datos que llegaron de un servidor o leer el valor en un `onPressed` sin pasar por `save()`.
+
+```dart
+class _PerfilState extends State<Perfil> {
+  late final TextEditingController _nombre;
+
+  @override
+  void initState() {
+    super.initState();
+    _nombre = TextEditingController(text: widget.nombreActual);
+  }
+
+  @override
+  void dispose() {
+    _nombre.dispose();
+    super.dispose();
+  }
+
+  // TextFormField(controller: _nombre, ...)
+}
+```
+
+Dos reglas, las dos del módulo 4:
+
+- El controller es un recurso: se crea en el State (como campo o en `initState`) y se libera en `dispose`.
+- No le pases a la vez `controller` e `initialValue`: el constructor de `TextFormField` tiene un `assert` que lo prohíbe. El valor inicial va en el controller (`TextEditingController(text: ...)`).
+
+El error más común con controllers es crearlos dentro de `build`. Compila y parece funcionar, hasta que cualquier `setState` (un interruptor, un indicador de carga, el teclado que cambia el tamaño de la pantalla) reconstruye el widget: se crea un controller nuevo y vacío, y lo que el usuario escribió desaparece.
+
+```flutter ejercicio id="m5l5-conservar" titulo="El comentario que desaparece"
+import 'package:flutter/material.dart';
+
+// Escribe un comentario y activa "Vista previa": el texto desaparece.
+// El controller se crea en build, así que cada setState trae uno nuevo y vacío.
+// Muévelo a un campo del State y libéralo en dispose.
+class Comentario extends StatefulWidget {
+  const Comentario({super.key});
+
+  @override
+  State<Comentario> createState() => _ComentarioState();
+}
+
+class _ComentarioState extends State<Comentario> {
+  bool _vistaPrevia = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final texto = TextEditingController();
+    return Scaffold(
+      body: Column(
+        children: [
+          TextField(key: const Key('comentario'), controller: texto),
+          SwitchListTile(
+            title: const Text('Vista previa'),
+            value: _vistaPrevia,
+            onChanged: (valor) => setState(() => _vistaPrevia = valor),
+          ),
+          if (_vistaPrevia) Text('Vista previa: ${texto.text}'),
+        ],
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m5l5-conservar"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('el texto sigue en el campo después de activar la vista previa', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Comentario()));
+    await tester.enterText(find.byKey(const Key('comentario')), 'Buen módulo');
+    await tester.tap(find.text('Vista previa'));
+    await tester.pump();
+
+    expect(find.text('Buen módulo'), findsOneWidget, reason: 'el campo quedó vacío');
+    expect(find.text('Vista previa: Buen módulo'), findsOneWidget);
+  });
+
+  testWidgets('el campo sobrevive a varias reconstrucciones', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Comentario()));
+    await tester.enterText(find.byKey(const Key('comentario')), 'Hola');
+    await tester.tap(find.text('Vista previa'));
+    await tester.pump();
+    await tester.tap(find.text('Vista previa'));
+    await tester.pump();
+
+    expect(find.text('Hola'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+}
+```
+
+```flutter solucion para="m5l5-conservar"
+import 'package:flutter/material.dart';
+
+class Comentario extends StatefulWidget {
+  const Comentario({super.key});
+
+  @override
+  State<Comentario> createState() => _ComentarioState();
+}
+
+class _ComentarioState extends State<Comentario> {
+  final _texto = TextEditingController();
+  bool _vistaPrevia = false;
+
+  @override
+  void dispose() {
+    _texto.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Column(
+        children: [
+          TextField(key: const Key('comentario'), controller: _texto),
+          SwitchListTile(
+            title: const Text('Vista previa'),
+            value: _vistaPrevia,
+            onChanged: (valor) => setState(() => _vistaPrevia = valor),
+          ),
+          if (_vistaPrevia) Text('Vista previa: ${_texto.text}'),
+        ],
+      ),
+    );
+  }
+}
+```
+
+## El teclado y el foco
+
+En un teléfono, el usuario rellena el formulario con el teclado en pantalla. Tres propiedades del campo deciden si eso es cómodo:
+
+- `keyboardType`: qué teclado aparece. `TextInputType.emailAddress` pone la `@` a mano; `TextInputType.number`, solo dígitos.
+- `textInputAction`: qué tecla de acción muestra el teclado. Con `TextInputAction.next`, el teclado dice "Siguiente" y, si no defines `onEditingComplete`, Flutter mueve el foco al siguiente campo por su cuenta. En el último campo, `TextInputAction.done`.
+- `onFieldSubmitted`: qué pasa al pulsar esa tecla. En el último campo, enviar el formulario: el usuario no tiene que bajar el teclado para buscar el botón.
+
+`next` sigue el orden de lectura de la pantalla. Cuando necesitas llevar el foco a un campo concreto, por ejemplo al primer campo con error después de pulsar "Entrar", necesitas un `FocusNode`: el objeto que representa la posibilidad de tener el foco. Se lo pasas al campo con `focusNode:` y llamas a `requestFocus()` cuando quieras. Como el controller, es un recurso: créalo en el State y llama a su `dispose()`.
+
+```dart
+final _focoCorreo = FocusNode();
+
+@override
+void dispose() {
+  _focoCorreo.dispose();
+  super.dispose();
+}
+
+// TextFormField(focusNode: _focoCorreo, ...)
+// _focoCorreo.requestFocus();
+```
+
+Para quitar el foco (y cerrar el teclado), por ejemplo al tocar fuera de los campos: `FocusScope.of(context).unfocus()`.
+
+En las pruebas, `tester.testTextInput.receiveAction(TextInputAction.next)` simula la tecla de acción del teclado sobre el campo que tiene el foco. Para saber si un campo tiene el foco, busca su `EditableText` y mira `focusNode.hasFocus`.
+
+```flutter ejercicio id="m5l5-foco" titulo="De un campo a otro con el teclado"
+import 'package:flutter/material.dart';
+
+// 1. El correo muestra "Siguiente" en el teclado y la contraseña "Listo"
+//    (textInputAction).
+// 2. Pulsar "Listo" en la contraseña envía el formulario (onFieldSubmitted).
+// 3. Si al enviar hay errores, el foco va al primer campo inválido.
+//    Crea un FocusNode por campo y libéralos en dispose.
+class Acceso extends StatefulWidget {
+  const Acceso({super.key});
+
+  @override
+  State<Acceso> createState() => _AccesoState();
+}
+
+class _AccesoState extends State<Acceso> {
+  final _formKey = GlobalKey<FormState>();
+  final _correo = TextEditingController();
+  String? _mensaje;
+
+  @override
+  void dispose() {
+    _correo.dispose();
+    super.dispose();
+  }
+
+  String? _validarCorreo(String? valor) =>
+      (valor ?? '').contains('@') ? null : 'Correo no válido';
+
+  String? _validarClave(String? valor) =>
+      (valor ?? '').isEmpty ? 'Escribe tu contraseña' : null;
+
+  void _entrar() {
+    if (!_formKey.currentState!.validate()) return;
+    setState(() => _mensaje = 'Sesión iniciada: ${_correo.text}');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Form(
+        key: _formKey,
+        child: Column(
+          children: [
+            TextFormField(
+              key: const Key('correo'),
+              controller: _correo,
+              keyboardType: TextInputType.emailAddress,
+              validator: _validarCorreo,
+            ),
+            TextFormField(
+              key: const Key('clave'),
+              obscureText: true,
+              validator: _validarClave,
+            ),
+            FilledButton(onPressed: _entrar, child: const Text('Entrar')),
+            if (_mensaje != null) Text(_mensaje!),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m5l5-foco"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+EditableText campo(WidgetTester tester, String clave) => tester.widget<EditableText>(
+  find.descendant(of: find.byKey(Key(clave)), matching: find.byType(EditableText)),
+);
+
+void main() {
+  testWidgets('el correo usa "next" y la contraseña "done"', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Acceso()));
+    expect(campo(tester, 'correo').textInputAction, TextInputAction.next);
+    expect(campo(tester, 'clave').textInputAction, TextInputAction.done);
+  });
+
+  testWidgets('"next" pasa a la contraseña y "done" envía', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Acceso()));
+    await tester.enterText(find.byKey(const Key('correo')), 'ana@correo.com');
+    await tester.testTextInput.receiveAction(TextInputAction.next);
+    await tester.pump();
+    expect(campo(tester, 'clave').focusNode.hasFocus, isTrue);
+
+    await tester.enterText(find.byKey(const Key('clave')), 'secreta123');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(find.text('Sesión iniciada: ana@correo.com'), findsOneWidget);
+  });
+
+  testWidgets('con el correo vacío, el foco vuelve al correo', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Acceso()));
+    await tester.enterText(find.byKey(const Key('clave')), 'secreta123');
+    await tester.tap(find.text('Entrar'));
+    await tester.pump();
+
+    expect(find.text('Correo no válido'), findsOneWidget);
+    expect(campo(tester, 'correo').focusNode.hasFocus, isTrue);
+  });
+
+  testWidgets('con la contraseña vacía, el foco va a la contraseña', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Acceso()));
+    await tester.enterText(find.byKey(const Key('correo')), 'ana@correo.com');
+    await tester.tap(find.text('Entrar'));
+    await tester.pump();
+
+    expect(campo(tester, 'clave').focusNode.hasFocus, isTrue);
+  });
+}
+```
+
+```flutter solucion para="m5l5-foco"
+import 'package:flutter/material.dart';
+
+class Acceso extends StatefulWidget {
+  const Acceso({super.key});
+
+  @override
+  State<Acceso> createState() => _AccesoState();
+}
+
+class _AccesoState extends State<Acceso> {
+  final _formKey = GlobalKey<FormState>();
+  final _correo = TextEditingController();
+  final _focoCorreo = FocusNode();
+  final _focoClave = FocusNode();
+  String? _mensaje;
+
+  @override
+  void dispose() {
+    _correo.dispose();
+    _focoCorreo.dispose();
+    _focoClave.dispose();
+    super.dispose();
+  }
+
+  String? _validarCorreo(String? valor) =>
+      (valor ?? '').contains('@') ? null : 'Correo no válido';
+
+  String? _validarClave(String? valor) =>
+      (valor ?? '').isEmpty ? 'Escribe tu contraseña' : null;
+
+  void _entrar() {
+    if (!_formKey.currentState!.validate()) {
+      if (_validarCorreo(_correo.text) != null) {
+        _focoCorreo.requestFocus();
+      } else {
+        _focoClave.requestFocus();
+      }
+      return;
+    }
+    setState(() => _mensaje = 'Sesión iniciada: ${_correo.text}');
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Form(
+        key: _formKey,
+        child: Column(
+          children: [
+            TextFormField(
+              key: const Key('correo'),
+              controller: _correo,
+              focusNode: _focoCorreo,
+              keyboardType: TextInputType.emailAddress,
+              textInputAction: TextInputAction.next,
+              validator: _validarCorreo,
+            ),
+            TextFormField(
+              key: const Key('clave'),
+              focusNode: _focoClave,
+              obscureText: true,
+              textInputAction: TextInputAction.done,
+              onFieldSubmitted: (_) => _entrar(),
+              validator: _validarClave,
+            ),
+            FilledButton(onPressed: _entrar, child: const Text('Entrar')),
+            if (_mensaje != null) Text(_mensaje!),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+Fíjate en que la solución no usa el `FocusNode` para el paso de correo a contraseña: `TextInputAction.next` ya lo hace. El `FocusNode` aparece solo donde el orden de lectura no basta.
+
+## Validar contra un servidor sin bloquear la pantalla
+
+Algunas validaciones necesitan preguntar fuera: si un nombre de usuario ya existe, si un cupón es válido. El `validator` no sirve para eso, porque devuelve `String?` y no `Future<String?>`. El patrón:
+
+1. El `validator` comprueba lo que se puede comprobar en local (vacío, longitud, formato). No tiene sentido preguntar al servidor por un nombre de dos letras.
+2. El método de envío, si lo local pasa, marca un estado `_comprobando`, desactiva el botón (`onPressed: null`) y hace el `await`. La pantalla sigue respondiendo: el `await` no bloquea el hilo de la interfaz (módulo 3), solo pausa ese método.
+3. Después del `await`, `if (!mounted) return;` (módulo 4): el usuario pudo salir de la pantalla mientras esperaba.
+4. Si el servidor dice que no, el error se muestra en el campo con `forceErrorText`, una propiedad de `TextFormField` que pone el campo en estado de error con el texto que le des, por encima de lo que diga el `validator`.
+5. En `onChanged` del campo, limpias ese error: en cuanto el usuario cambia el nombre, el error del servidor ya no aplica.
+
+Desactivar el botón no es un detalle estético. Sin eso, un usuario impaciente pulsa tres veces y lanzas tres peticiones; en un formulario de pago, tres cobros.
+
+<Nota tipo="dato">
+Si el usuario puede seguir escribiendo mientras compruebas, la respuesta puede llegar para un texto que ya no está en el campo. Guarda el valor que consultaste y, después del `await`, compáralo con el texto actual: si cambió, descarta la respuesta. Es la misma carrera que el `mounted`, pero dentro del mismo widget.
+</Nota>
+
+```flutter ejercicio id="m5l5-usuario" titulo="Nombre de usuario libre"
+import 'package:flutter/material.dart';
+
+// Hoy el formulario reserva cualquier nombre de 3 letras o más sin preguntar.
+// Después de la validación local:
+// 1. Mientras esperas a estaLibre, el botón está desactivado y dice "Comprobando...".
+// 2. Si el nombre está ocupado, el campo muestra "Ese nombre ya está en uso"
+//    (usa forceErrorText) y no se reserva.
+// 3. Al cambiar el texto del campo, ese error desaparece.
+// 4. Comprueba mounted después del await.
+class ElegirUsuario extends StatefulWidget {
+  const ElegirUsuario({super.key, required this.estaLibre});
+
+  final Future<bool> Function(String usuario) estaLibre;
+
+  @override
+  State<ElegirUsuario> createState() => _ElegirUsuarioState();
+}
+
+class _ElegirUsuarioState extends State<ElegirUsuario> {
+  final _formKey = GlobalKey<FormState>();
+  final _usuario = TextEditingController();
+  String? _reservado;
+
+  @override
+  void dispose() {
+    _usuario.dispose();
+    super.dispose();
+  }
+
+  Future<void> _continuar() async {
+    if (!_formKey.currentState!.validate()) return;
+    setState(() => _reservado = _usuario.text.trim());
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Form(
+        key: _formKey,
+        child: Column(
+          children: [
+            TextFormField(
+              key: const Key('usuario'),
+              controller: _usuario,
+              decoration: const InputDecoration(labelText: 'Usuario'),
+              validator: (valor) =>
+                  (valor ?? '').trim().length < 3 ? 'Mínimo 3 letras' : null,
+            ),
+            FilledButton(
+              key: const Key('continuar'),
+              onPressed: _continuar,
+              child: const Text('Continuar'),
+            ),
+            if (_reservado != null) Text('Usuario reservado: $_reservado'),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m5l5-usuario"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+const espera = Duration(milliseconds: 300);
+
+void main() {
+  late List<String> consultas;
+
+  Future<bool> estaLibre(String usuario) {
+    consultas.add(usuario);
+    return Future.delayed(espera, () => usuario != 'ana');
+  }
+
+  setUp(() => consultas = []);
+
+  testWidgets('mientras comprueba, el botón se desactiva y dice "Comprobando..."', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: ElegirUsuario(estaLibre: estaLibre)));
+    await tester.enterText(find.byKey(const Key('usuario')), 'beto');
+    await tester.tap(find.byKey(const Key('continuar')));
+    await tester.pump();
+
+    expect(find.text('Comprobando...'), findsOneWidget);
+    expect(tester.widget<FilledButton>(find.byKey(const Key('continuar'))).onPressed, isNull);
+
+    await tester.pump(espera);
+    expect(find.text('Usuario reservado: beto'), findsOneWidget);
+    expect(find.text('Continuar'), findsOneWidget);
+  });
+
+  testWidgets('un nombre ocupado muestra el error en el campo y no se reserva', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: ElegirUsuario(estaLibre: estaLibre)));
+    await tester.enterText(find.byKey(const Key('usuario')), 'ana');
+    await tester.tap(find.byKey(const Key('continuar')));
+    await tester.pump();
+    await tester.pump(espera);
+
+    expect(find.text('Ese nombre ya está en uso'), findsOneWidget);
+    expect(find.textContaining('Usuario reservado'), findsNothing);
+  });
+
+  testWidgets('al escribir otro nombre el error se va', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: ElegirUsuario(estaLibre: estaLibre)));
+    await tester.enterText(find.byKey(const Key('usuario')), 'ana');
+    await tester.tap(find.byKey(const Key('continuar')));
+    await tester.pump();
+    await tester.pump(espera);
+
+    await tester.enterText(find.byKey(const Key('usuario')), 'anabel');
+    await tester.pump();
+    expect(find.text('Ese nombre ya está en uso'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('continuar')));
+    await tester.pump();
+    await tester.pump(espera);
+    expect(find.text('Usuario reservado: anabel'), findsOneWidget);
+  });
+
+  testWidgets('con menos de 3 letras no consulta al servidor', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: ElegirUsuario(estaLibre: estaLibre)));
+    await tester.enterText(find.byKey(const Key('usuario')), 'al');
+    await tester.tap(find.byKey(const Key('continuar')));
+    await tester.pump();
+
+    expect(find.text('Mínimo 3 letras'), findsOneWidget);
+    expect(consultas, isEmpty);
+  });
+}
+```
+
+```flutter solucion para="m5l5-usuario"
+import 'package:flutter/material.dart';
+
+class ElegirUsuario extends StatefulWidget {
+  const ElegirUsuario({super.key, required this.estaLibre});
+
+  final Future<bool> Function(String usuario) estaLibre;
+
+  @override
+  State<ElegirUsuario> createState() => _ElegirUsuarioState();
+}
+
+class _ElegirUsuarioState extends State<ElegirUsuario> {
+  final _formKey = GlobalKey<FormState>();
+  final _usuario = TextEditingController();
+  bool _comprobando = false;
+  String? _errorServidor;
+  String? _reservado;
+
+  @override
+  void dispose() {
+    _usuario.dispose();
+    super.dispose();
+  }
+
+  Future<void> _continuar() async {
+    if (!_formKey.currentState!.validate()) return;
+    final consultado = _usuario.text.trim();
+    setState(() => _comprobando = true);
+
+    final libre = await widget.estaLibre(consultado);
+    if (!mounted) return;
+
+    setState(() {
+      _comprobando = false;
+      if (consultado != _usuario.text.trim()) return; // el usuario cambió el texto
+      if (libre) {
+        _reservado = consultado;
+      } else {
+        _errorServidor = 'Ese nombre ya está en uso';
+      }
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Form(
+        key: _formKey,
+        child: Column(
+          children: [
+            TextFormField(
+              key: const Key('usuario'),
+              controller: _usuario,
+              decoration: const InputDecoration(labelText: 'Usuario'),
+              forceErrorText: _errorServidor,
+              onChanged: (_) {
+                if (_errorServidor != null) setState(() => _errorServidor = null);
+              },
+              validator: (valor) =>
+                  (valor ?? '').trim().length < 3 ? 'Mínimo 3 letras' : null,
+            ),
+            FilledButton(
+              key: const Key('continuar'),
+              onPressed: _comprobando ? null : _continuar,
+              child: Text(_comprobando ? 'Comprobando...' : 'Continuar'),
+            ),
+            if (_reservado != null) Text('Usuario reservado: $_reservado'),
+          ],
+        ),
+      ),
+    );
+  }
+}
+```
+
+La prueba simula el servidor con `Future.delayed` de 300 ms. En `flutter test` el reloj es falso: `await tester.pump(espera)` avanza esos 300 ms al instante, y entre el primer `pump()` y ese avance puedes comprobar cómo se ve la pantalla mientras espera.
+
+## No perder lo que el usuario escribió
+
+Un formulario largo a medio rellenar es trabajo del usuario. Las formas más comunes de tirarlo a la basura, y cómo evitarlas:
+
+- **Controllers creados en `build`.** Lo viste arriba: cualquier reconstrucción los vacía. Van en el State.
+- **Llamar a `reset()` o limpiar los campos cuando el envío falla.** Si el servidor responde con error, el usuario quiere corregir un dato, no volver a escribirlos todos. Limpia solo después de un envío correcto, y solo si el flujo lo pide.
+- **Un formulario en una pestaña con `ShellRoute`.** Cambiar de pestaña desecha la página y con ella los controllers. Con `StatefulShellRoute.indexedStack` (lección anterior) la rama sigue montada y el formulario conserva su texto.
+- **Salir sin avisar.** Si el usuario pulsa atrás con cambios sin guardar, pregúntale. `Form` tiene `canPop` y `onPopInvokedWithResult` para eso (los mismos que `PopScope`):
+
+```dart
+Form(
+  key: _formKey,
+  canPop: !_hayCambios,
+  onPopInvokedWithResult: (didPop, result) async {
+    if (didPop) return;
+    final salir = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('¿Descartar los cambios?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('Seguir editando')),
+          TextButton(onPressed: () => Navigator.pop(context, true), child: const Text('Descartar')),
+        ],
+      ),
+    );
+    if (salir == true && context.mounted) Navigator.of(context).pop();
+  },
+  child: /* ... */,
+)
+```
+
+`_hayCambios` lo pones a `true` en el `onChanged` de los campos (o en `Form.onChanged`, que se llama cuando cambia cualquiera). Lo que no cubre nada de esto es que el sistema cierre la app en segundo plano: para eso hace falta guardar un borrador en disco, que verás con `shared_preferences` en el módulo 8.
+
+<Quiz preguntas={[
+  {
+    p: "Llamas a `_formKey.currentState!.save()` y luego usas los valores, pero se guardan datos inválidos. ¿Qué falta?",
+    opciones: ["Nada: `save()` valida antes de guardar", "Llamar a `validate()` antes y no guardar si devuelve `false`", "Poner `autovalidateMode: AutovalidateMode.always`"],
+    correcta: 1,
+    explicacion: "`save()` solo llama a los `onSaved`. La validación la hace `validate()`, y el código decide qué hacer si falla. `autovalidateMode` solo cambia cuándo se pintan los errores."
+  },
+  {
+    p: "Cada vez que se activa un interruptor de la pantalla, el campo de texto se vacía. ¿Cuál es la causa más probable?",
+    opciones: ["El `TextEditingController` se crea dentro de `build`", "Falta `autovalidateMode`", "El campo no tiene `Key`"],
+    correcta: 0,
+    explicacion: "El `setState` del interruptor vuelve a ejecutar `build`, que crea un controller nuevo y vacío. El controller va en el State y se libera en `dispose`."
+  },
+  {
+    p: "Quieres comprobar en el servidor si un usuario existe. ¿Dónde va el `await`?",
+    opciones: ["Dentro del `validator`, marcándolo `async`", "En el método de envío, después de `validate()`, con el botón desactivado mientras espera", "En `build`, con un `FutureBuilder` por cada letra"],
+    correcta: 1,
+    explicacion: "El `validator` tiene que devolver `String?` al momento; un `async` devolvería un `Future` y no compila. La comprobación remota va en el envío, y su resultado se muestra con `forceErrorText`."
+  },
+  {
+    p: "El correo tiene `textInputAction: TextInputAction.next` y ningún `FocusNode`. ¿Qué pasa al pulsar \"Siguiente\" en el teclado?",
+    opciones: ["Nada, hace falta un `FocusNode` y `requestFocus()`", "El foco pasa al siguiente campo en orden de lectura", "Se envía el formulario"],
+    correcta: 1,
+    explicacion: "Si no defines `onEditingComplete`, `EditableText` mueve el foco al siguiente campo con la acción `next`. El `FocusNode` hace falta para saltos que no siguen ese orden."
+  }
+]} />

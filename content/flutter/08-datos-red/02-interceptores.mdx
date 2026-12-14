@@ -1,0 +1,798 @@
+---
+titulo: Interceptores de dio
+resumen: Escribir interceptores que agregan el token, registran peticiones, reintentan fallos transitorios con espera creciente y refrescan el token ante un 401 sin entrar en bucle.
+minutos: 35
+tarjetas:
+  - id: m8-interceptor-orden
+    frente: "Registras los interceptores A, B y C, en ese orden. ¿En qué orden corren `onRequest`, `onResponse` y `onError`?"
+    reverso: "Los tres en el mismo orden de la lista: A, B, C. dio no invierte el orden a la vuelta."
+  - id: m8-interceptor-handler
+    frente: "¿Qué pasa si un interceptor no llama a ningún método del `handler`? ¿Y si llama a dos?"
+    reverso: "Si no llama a ninguno, la petición se queda colgada para siempre. Si llama a dos, el segundo lanza `Bad state: The handler has already been called`. Cada `handler` se usa exactamente una vez."
+  - id: m8-reintento-que
+    frente: "¿Qué fallos tiene sentido reintentar automáticamente?"
+    reverso: "Los transitorios: timeouts, `connectionError` y respuestas 502, 503 o 504. Un 400, 401, 404 o 422 va a fallar igual la próxima vez. Y solo peticiones idempotentes: reintentar un POST puede duplicar el pedido."
+  - id: m8-espera-creciente
+    frente: "¿Qué es la espera creciente (backoff exponencial) en un reintento?"
+    reverso: "Esperar cada vez más entre intentos (por ejemplo 200 ms, 400 ms, 800 ms) para no saturar a un servidor que ya está en problemas. Se calcula como `base * 2^intento`."
+  - id: m8-refresco-bucle
+    frente: "¿Cómo evitas el bucle infinito al refrescar el token ante un 401?"
+    reverso: "La petición de refresco y la repetición de la petición original no pasan por el interceptor de refresco: usan otro `Dio` sin él (o una marca en `extra` que impide un segundo intento)."
+  - id: m8-queued-interceptor
+    frente: "¿Para qué sirve `QueuedInterceptor`?"
+    reverso: "Procesa sus llamadas de una en una. Si tres peticiones reciben 401 a la vez, la primera refresca el token y las otras dos esperan, ven el token nuevo y solo repiten. Con `Interceptor` normal habría tres refrescos."
+---
+
+En la lección anterior usaste un interceptor como servidor falso. Esa era solo una de sus caras. Un interceptor es código que dio ejecuta en cada petición, antes de enviarla, al recibir la respuesta y al recibir un error. Ahí va todo lo que no es de una petición concreta sino de todas: la cabecera de autorización, el registro, los reintentos y el refresco del token. Sin interceptores, ese código se repetiría en cada método de cada fuente remota.
+
+## Los tres momentos y el handler
+
+Un interceptor es una clase que extiende `Interceptor` y sobrescribe uno o más de estos métodos:
+
+```dart
+import 'package:dio/dio.dart';
+
+class MiInterceptor extends Interceptor {
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    // Antes de enviar: puedes cambiar options (cabeceras, query, extra).
+    handler.next(options);
+  }
+
+  @override
+  void onResponse(Response response, ResponseInterceptorHandler handler) {
+    // Llegó una respuesta válida (2xx).
+    handler.next(response);
+  }
+
+  @override
+  void onError(DioException err, ErrorInterceptorHandler handler) {
+    // Algo falló: badResponse, timeout, sin conexión...
+    handler.next(err);
+  }
+}
+```
+
+Cada método recibe un `handler` y decide qué pasa después llamando a uno de sus métodos:
+
+| Llamada | Efecto |
+|---|---|
+| `handler.next(x)` | Sigue con el siguiente interceptor (o con la red, si era el último `onRequest`). |
+| `handler.resolve(respuesta)` | Termina la petición con éxito con esa respuesta. |
+| `handler.reject(error)` | Termina la petición con ese error. |
+
+Si no sobrescribes un método, la versión de `Interceptor` llama a `next` por ti. Para casos cortos existe `InterceptorsWrapper`, que recibe funciones en vez de pedirte una clase:
+
+```dart
+dio.interceptors.add(
+  InterceptorsWrapper(
+    onRequest: (options, handler) {
+      options.headers['X-Version-App'] = '1.4.0';
+      handler.next(options);
+    },
+  ),
+);
+```
+
+<Nota tipo="cuidado">
+Llama al `handler` **exactamente una vez** en cada camino del método. Si te olvidas en una rama (un `if` sin `else`, un `return` temprano), la petición se queda esperando para siempre: no hay error, no hay timeout, solo un indicador de carga que no termina. Si lo llamas dos veces, la petición falla con `Bad state: The handler has already been called, make sure each handler gets called only once.`
+</Nota>
+
+## El orden de ejecución
+
+`dio.interceptors` es una lista, y el orden importa. Con tres interceptores que registran su nombre y un servidor al final:
+
+```dart
+dio.interceptors.addAll([registro('A'), registro('B'), servidorFalso]);
+```
+
+Una petición exitosa imprime:
+
+```
+A.onRequest, B.onRequest, A.onResponse, B.onResponse
+```
+
+y una que falla:
+
+```
+A.onRequest, B.onRequest, A.onError, B.onError
+```
+
+A la vuelta el orden **no** se invierte: `onResponse` y `onError` corren en el mismo orden de la lista. Dos consecuencias prácticas:
+
+- El interceptor que agrega el token va antes que el que registra, si quieres que el registro vea la cabecera.
+- En las pruebas, el servidor falso va **al final** de la lista: así todos tus interceptores ven la petición antes de que él responda.
+
+Hay un detalle más que explica las pruebas de esta lección. Un `resolve` o un `reject` dentro de `onRequest` corta la cadena: los `onResponse` y `onError` de los demás interceptores **no** corren. Si quieres que sí corran, pasa `true` como segundo argumento:
+
+```dart
+handler.resolve(respuesta, true); // los onResponse de la lista se ejecutan
+handler.reject(error, true);      // los onError de la lista se ejecutan
+```
+
+Con la red real no hace falta: la respuesta y el error de la red siempre recorren todos los interceptores. Por eso los servidores falsos de esta lección usan `true`, para comportarse como la red.
+
+## Agregar el token de autorización
+
+El caso más común: cada petición a una API protegida lleva `Authorization: Bearer <token>`. El token cambia (el usuario inicia sesión, se refresca), así que el interceptor no lo recibe como un `String` fijo: recibe el objeto que lo guarda y lo lee en cada petición.
+
+```flutter ejercicio id="m8l2-token" titulo="El token en la cabecera"
+import 'package:dio/dio.dart';
+
+class Sesion {
+  String? token;
+}
+
+// Agrega la cabecera "Authorization: Bearer <token>" a cada petición,
+// leyendo el token de la sesión en ese momento.
+// Si la sesión no tiene token, no agregues la cabecera.
+// No borres las cabeceras que ya traiga la petición.
+class TokenInterceptor extends Interceptor {
+  TokenInterceptor(this._sesion);
+
+  final Sesion _sesion;
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    handler.next(options);
+  }
+}
+```
+
+```dart prueba para="m8l2-token"
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+// Va al final de la lista: guarda las cabeceras con las que llegó la petición.
+class ServidorFalso extends Interceptor {
+  Map<String, dynamic> cabeceras = {};
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    cabeceras = Map.of(options.headers);
+    handler.resolve(Response(requestOptions: options, statusCode: 200, data: 'ok'), true);
+  }
+}
+
+void main() {
+  late Sesion sesion;
+  late ServidorFalso servidor;
+  late Dio dio;
+
+  setUp(() {
+    sesion = Sesion();
+    servidor = ServidorFalso();
+    dio = Dio(BaseOptions(baseUrl: 'https://api.academia.test'))
+      ..interceptors.addAll([TokenInterceptor(sesion), servidor]);
+  });
+
+  test('con sesión, el token llega en la cabecera', () async {
+    sesion.token = 'abc123';
+    await dio.get('/perfil');
+    expect(servidor.cabeceras['Authorization'], 'Bearer abc123');
+  });
+
+  test('sin sesión, no hay cabecera de autorización', () async {
+    await dio.get('/lecciones');
+    expect(servidor.cabeceras.containsKey('Authorization'), isFalse);
+  });
+
+  test('lee el token en cada petición, no al crearse', () async {
+    sesion.token = 'viejo';
+    await dio.get('/perfil');
+    sesion.token = 'nuevo';
+    await dio.get('/perfil');
+    expect(servidor.cabeceras['Authorization'], 'Bearer nuevo');
+  });
+
+  test('conserva las cabeceras propias de la petición', () async {
+    sesion.token = 'abc123';
+    await dio.get('/perfil', options: Options(headers: {'X-Idioma': 'es'}));
+    expect(servidor.cabeceras['X-Idioma'], 'es');
+    expect(servidor.cabeceras['Authorization'], 'Bearer abc123');
+  });
+}
+```
+
+```flutter solucion para="m8l2-token"
+import 'package:dio/dio.dart';
+
+class Sesion {
+  String? token;
+}
+
+class TokenInterceptor extends Interceptor {
+  TokenInterceptor(this._sesion);
+
+  final Sesion _sesion;
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    final token = _sesion.token;
+    if (token != null) {
+      options.headers['Authorization'] = 'Bearer $token';
+    }
+    handler.next(options);
+  }
+}
+```
+
+En una app real, `Sesion` sería un servicio que además guarda el token en el teléfono (el almacenamiento local llega en la lección 4), y el interceptor se registraría una vez, al crear el `Dio` en get_it.
+
+## Registrar las peticiones
+
+dio trae un `LogInterceptor` listo:
+
+```dart
+dio.interceptors.add(
+  LogInterceptor(
+    requestBody: true,
+    responseBody: true,
+    logPrint: (linea) => debugPrint(linea.toString()),
+  ),
+);
+```
+
+Imprime la URL, las cabeceras y, si lo pides, los cuerpos. Es útil mientras desarrollas, pero ten presente que también imprime la cabecera `Authorization`: no lo dejes activo en producción. Lo habitual es agregarlo solo en modo debug (`if (kDebugMode)`).
+
+Cuando quieres otra cosa (medir tiempos, mandar métricas, un formato propio), escribes tu interceptor. Es buen ejercicio para usar `onResponse` y `onError`:
+
+```flutter ejercicio id="m8l2-registro" titulo="Un registro propio"
+import 'package:dio/dio.dart';
+
+// Agrega una línea a `lineas` por cada petición que termina:
+// - Si sale bien: "GET /lecciones 200" (método, ruta y código).
+// - Si falla: "GET /nada error badResponse" (método, ruta, "error" y el
+//   nombre del tipo de DioException; usa e.type.name).
+// No cambies el resultado de la petición: siempre llama a handler.next.
+class RegistroInterceptor extends Interceptor {
+  final lineas = <String>[];
+}
+```
+
+```dart prueba para="m8l2-registro"
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+// /lecciones responde 200, /lento agota el tiempo y el resto responde 404.
+class ServidorFalso extends Interceptor {
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    switch (options.path) {
+      case '/lecciones':
+        handler.resolve(Response(requestOptions: options, statusCode: 200, data: []), true);
+      case '/lento':
+        handler.reject(
+          DioException.receiveTimeout(timeout: const Duration(seconds: 10), requestOptions: options),
+          true,
+        );
+      default:
+        handler.reject(
+          DioException.badResponse(
+            statusCode: 404,
+            requestOptions: options,
+            response: Response(requestOptions: options, statusCode: 404),
+          ),
+          true,
+        );
+    }
+  }
+}
+
+void main() {
+  late RegistroInterceptor registro;
+  late Dio dio;
+
+  setUp(() {
+    registro = RegistroInterceptor();
+    dio = Dio(BaseOptions(baseUrl: 'https://api.academia.test'))
+      ..interceptors.addAll([registro, ServidorFalso()]);
+  });
+
+  test('registra una petición exitosa', () async {
+    await dio.get('/lecciones');
+    expect(registro.lineas, ['GET /lecciones 200']);
+  });
+
+  test('registra un error con su tipo', () async {
+    await expectLater(dio.get('/nada'), throwsA(isA<DioException>()));
+    await expectLater(dio.post('/lento'), throwsA(isA<DioException>()));
+    expect(registro.lineas, ['GET /nada error badResponse', 'POST /lento error receiveTimeout']);
+  });
+
+  test('no cambia el resultado de la petición', () async {
+    final respuesta = await dio.get('/lecciones');
+    expect(respuesta.statusCode, 200);
+    await expectLater(
+      dio.get('/nada'),
+      throwsA(isA<DioException>().having((e) => e.response?.statusCode, 'statusCode', 404)),
+    );
+  });
+}
+```
+
+```flutter solucion para="m8l2-registro"
+import 'package:dio/dio.dart';
+
+class RegistroInterceptor extends Interceptor {
+  final lineas = <String>[];
+
+  @override
+  void onResponse(Response response, ResponseInterceptorHandler handler) {
+    final o = response.requestOptions;
+    lineas.add('${o.method} ${o.path} ${response.statusCode}');
+    handler.next(response);
+  }
+
+  @override
+  void onError(DioException err, ErrorInterceptorHandler handler) {
+    final o = err.requestOptions;
+    lineas.add('${o.method} ${o.path} error ${err.type.name}');
+    handler.next(err);
+  }
+}
+```
+
+## Reintentar fallos transitorios
+
+Una red móvil pierde paquetes, un servidor se reinicia durante un despliegue, un balanceador devuelve 503 un segundo. Esos fallos se arreglan solos si vuelves a intentar, y es mejor que el usuario no los vea. Un interceptor de reintento los atrapa en `onError` y repite la petición con `dio.fetch(err.requestOptions)`, que vuelve a recorrer todos los interceptores.
+
+Tres decisiones definen un buen reintento:
+
+1. **Qué reintentar.** Solo lo transitorio: timeouts, `connectionError`, 502, 503 y 504. Un 404 va a seguir siendo 404.
+2. **Cuántas veces.** Un máximo fijo (3 es lo habitual). Sin máximo, un servidor caído deja la app reintentando sin fin.
+3. **Cuánto esperar.** Cada vez más: `base * 2^intento` (200 ms, 400 ms, 800 ms). Si mil teléfonos reintentan a la vez sin esperar, el servidor que estaba en problemas recibe el triple de tráfico y no se recupera.
+
+¿Dónde guardas cuántas veces llevas? En `options.extra`, un `Map<String, dynamic>` que viaja con la petición y que dio no envía al servidor. Como `dio.fetch` recibe esas mismas opciones, el contador sobrevive entre intentos.
+
+<Nota tipo="clave">
+Reintenta solo peticiones **idempotentes**: GET, PUT y DELETE producen el mismo resultado si se repiten. Un POST que crea un pedido y agotó el tiempo pudo haber llegado al servidor; repetirlo crea un segundo pedido. Si la API no ofrece una clave de idempotencia, no reintentes los POST.
+</Nota>
+
+```flutter ejercicio id="m8l2-reintento" titulo="Reintento con espera creciente"
+import 'package:dio/dio.dart';
+
+// Implementa onError:
+// - Si el error es transitorio (esTransitorio) y la petición lleva menos de
+//   maxReintentos reintentos (guárdalos en options.extra['reintentos']):
+//   espera esperaPara(intento) con _esperar, suma uno al contador,
+//   repite la petición con _dio.fetch y resuelve con su respuesta.
+//   Si la repetición falla, pasa ese nuevo error con handler.next.
+// - Si no, pasa el error con handler.next.
+class ReintentoInterceptor extends Interceptor {
+  ReintentoInterceptor(
+    this._dio, {
+    this.maxReintentos = 3,
+    this.esperaBase = const Duration(milliseconds: 200),
+    Future<void> Function(Duration)? esperar,
+  }) : _esperar = esperar ?? ((d) => Future<void>.delayed(d));
+
+  final Dio _dio;
+  final int maxReintentos;
+  final Duration esperaBase;
+  final Future<void> Function(Duration) _esperar;
+
+  bool esTransitorio(DioException e) => switch (e.type) {
+        DioExceptionType.connectionTimeout ||
+        DioExceptionType.receiveTimeout ||
+        DioExceptionType.connectionError =>
+          true,
+        DioExceptionType.badResponse => const [502, 503, 504].contains(e.response?.statusCode),
+        _ => false,
+      };
+
+  // intento 0 -> base, 1 -> base * 2, 2 -> base * 4...
+  Duration esperaPara(int intento) => esperaBase * (1 << intento);
+
+  @override
+  void onError(DioException err, ErrorInterceptorHandler handler) {
+    handler.next(err);
+  }
+}
+```
+
+```dart prueba para="m8l2-reintento"
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+// Falla con `fallo` las primeras `fallosAntesDeResponder` veces y luego responde 200.
+class ServidorInestable extends Interceptor {
+  ServidorInestable(this.fallosAntesDeResponder, this.fallo);
+
+  final int fallosAntesDeResponder;
+  final DioException Function(RequestOptions) fallo;
+  int llamadas = 0;
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    llamadas++;
+    if (llamadas <= fallosAntesDeResponder) {
+      handler.reject(fallo(options), true);
+    } else {
+      handler.resolve(Response(requestOptions: options, statusCode: 200, data: 'ok'), true);
+    }
+  }
+}
+
+DioException sinRed(RequestOptions o) => DioException.connectionError(requestOptions: o, reason: 'sin red');
+
+DioException noEncontrado(RequestOptions o) => DioException.badResponse(
+      statusCode: 404,
+      requestOptions: o,
+      response: Response(requestOptions: o, statusCode: 404),
+    );
+
+void main() {
+  late List<Duration> esperas;
+
+  Dio crearDio(ServidorInestable servidor) {
+    final dio = Dio(BaseOptions(baseUrl: 'https://api.academia.test'));
+    dio.interceptors.addAll([
+      ReintentoInterceptor(
+        dio,
+        esperaBase: const Duration(milliseconds: 100),
+        esperar: (d) async => esperas.add(d),
+      ),
+      servidor,
+    ]);
+    return dio;
+  }
+
+  setUp(() => esperas = []);
+
+  test('tras dos fallos de conexión, el tercer intento responde', () async {
+    final servidor = ServidorInestable(2, sinRed);
+    final respuesta = await crearDio(servidor).get('/lecciones');
+    expect(respuesta.data, 'ok');
+    expect(servidor.llamadas, 3);
+  });
+
+  test('la espera crece en cada intento', () async {
+    final servidor = ServidorInestable(2, sinRed);
+    await crearDio(servidor).get('/lecciones');
+    expect(esperas, const [Duration(milliseconds: 100), Duration(milliseconds: 200)]);
+  });
+
+  test('se rinde después de tres reintentos', () async {
+    final servidor = ServidorInestable(99, sinRed);
+    await expectLater(
+      crearDio(servidor).get('/lecciones'),
+      throwsA(isA<DioException>().having((e) => e.type, 'type', DioExceptionType.connectionError)),
+    );
+    expect(servidor.llamadas, 4, reason: 'un intento original más tres reintentos');
+  });
+
+  test('un 404 no se reintenta', () async {
+    final servidor = ServidorInestable(99, noEncontrado);
+    await expectLater(crearDio(servidor).get('/lecciones/l-9'), throwsA(isA<DioException>()));
+    expect(servidor.llamadas, 1);
+    expect(esperas, isEmpty);
+  });
+}
+```
+
+```flutter solucion para="m8l2-reintento"
+import 'package:dio/dio.dart';
+
+class ReintentoInterceptor extends Interceptor {
+  ReintentoInterceptor(
+    this._dio, {
+    this.maxReintentos = 3,
+    this.esperaBase = const Duration(milliseconds: 200),
+    Future<void> Function(Duration)? esperar,
+  }) : _esperar = esperar ?? ((d) => Future<void>.delayed(d));
+
+  final Dio _dio;
+  final int maxReintentos;
+  final Duration esperaBase;
+  final Future<void> Function(Duration) _esperar;
+
+  bool esTransitorio(DioException e) => switch (e.type) {
+        DioExceptionType.connectionTimeout ||
+        DioExceptionType.receiveTimeout ||
+        DioExceptionType.connectionError =>
+          true,
+        DioExceptionType.badResponse => const [502, 503, 504].contains(e.response?.statusCode),
+        _ => false,
+      };
+
+  Duration esperaPara(int intento) => esperaBase * (1 << intento);
+
+  @override
+  Future<void> onError(DioException err, ErrorInterceptorHandler handler) async {
+    final options = err.requestOptions;
+    final intento = (options.extra['reintentos'] as int?) ?? 0;
+
+    if (!esTransitorio(err) || intento >= maxReintentos) {
+      handler.next(err);
+      return;
+    }
+
+    await _esperar(esperaPara(intento));
+    options.extra['reintentos'] = intento + 1;
+    try {
+      final respuesta = await _dio.fetch<dynamic>(options);
+      handler.resolve(respuesta);
+    } on DioException catch (nuevo) {
+      handler.next(nuevo);
+    }
+  }
+}
+```
+
+Fíjate en dos cosas de la solución. `onError` pasó a ser `async` y devuelve `Future<void>`: dio no espera ese `Future`, espera a que llames al `handler`, así que puedes hacer `await` dentro sin problema. Y la repetición vuelve a pasar por este mismo interceptor: si falla otra vez, ese `onError` anidado hace el siguiente reintento, hasta que el contador llega al máximo y el error sube por la cadena de `catch`.
+
+La espera se inyecta (`esperar`) para que la prueba no duerma de verdad: registra cada duración y sigue al instante. Es la misma idea del módulo 7 de pasar dependencias por constructor, aplicada al tiempo.
+
+## Refrescar el token ante un 401
+
+Las APIs con sesión suelen dar dos tokens: uno de acceso que dura minutos y uno de refresco que dura días. Cuando el de acceso vence, el servidor responde 401; la app pide uno nuevo con el de refresco, lo guarda y repite la petición. El usuario no se entera.
+
+Escrito ingenuamente, este interceptor tiene dos bucles esperando:
+
+- **El refresco pasa por el mismo interceptor.** Si `/auth/refrescar` responde 401 (el token de refresco también venció), el interceptor intenta refrescar para poder refrescar, y así sin fin.
+- **La repetición vuelve a fallar.** Si el token nuevo también es rechazado, la repetición recibe 401, el interceptor refresca otra vez, repite, recibe 401...
+
+La forma robusta de cortar los dos es que ni el refresco ni la repetición pasen por el interceptor de refresco: se hacen con otro `Dio` que no lo tiene. Si el refresco falla, se cierra la sesión y el 401 original llega a la interfaz, que manda al usuario a iniciar sesión.
+
+<Nota tipo="cuidado">
+Con un `Interceptor` normal también puedes repetir con el mismo `dio` y marcar la petición en `extra` para no intentarlo dos veces. Con `QueuedInterceptor` (lo verás enseguida) eso **cuelga la app**: la repetición falla, su `onError` se pone en la cola detrás del que está esperando esa misma repetición, y ninguno de los dos termina. No hay error ni timeout: la petición queda colgada. Repetir con un `Dio` aparte evita el problema en los dos casos.
+</Nota>
+
+### Varias peticiones a la vez: QueuedInterceptor
+
+Al abrir una pantalla es normal lanzar tres peticiones en paralelo (perfil, lecciones, progreso). Si el token venció, las tres reciben 401 casi al mismo tiempo. Con un `Interceptor` normal, los tres `onError` corren a la vez y cada uno pide un token nuevo: tres refrescos, y con algunas APIs el segundo invalida al primero.
+
+`QueuedInterceptor` es igual que `Interceptor`, pero procesa sus llamadas de una en una: el segundo `onError` no empieza hasta que el primero llamó a su `handler`. Con eso basta una comprobación: si el token con el que salió la petición ya no es el de la sesión, otra petición lo refrescó mientras esta esperaba en la cola, y solo hay que repetirla con el nuevo.
+
+```flutter ejercicio id="m8l2-refresco" titulo="Refrescar el token ante un 401"
+import 'package:dio/dio.dart';
+
+class Sesion {
+  String? token;
+}
+
+class TokenInterceptor extends Interceptor {
+  TokenInterceptor(this._sesion);
+
+  final Sesion _sesion;
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    final token = _sesion.token;
+    if (token != null) options.headers['Authorization'] = 'Bearer $token';
+    handler.next(options);
+  }
+}
+
+// Implementa onError:
+// 1. Si no es un 401, pasa el error con handler.next.
+// 2. Si la petición salió con el token actual de la sesión, pide uno nuevo
+//    con refrescar() y guárdalo en la sesión. Si salió con otro token, alguien
+//    ya lo refrescó: no refresques de nuevo.
+// 3. Repite la petición con dioReintento (no con el dio principal), con la
+//    cabecera Authorization nueva, y resuelve con su respuesta.
+// 4. Si refrescar falla, borra el token de la sesión y pasa el 401 original.
+//    Si la repetición falla, pasa ese nuevo error.
+// Tres peticiones que reciben 401 a la vez deben refrescar una sola vez.
+class RefrescoInterceptor extends Interceptor {
+  RefrescoInterceptor({required this.sesion, required this.refrescar, required this.dioReintento});
+
+  final Sesion sesion;
+  final Future<String> Function() refrescar;
+  final Dio dioReintento;
+
+  @override
+  void onError(DioException err, ErrorInterceptorHandler handler) {
+    handler.next(err);
+  }
+}
+```
+
+```dart prueba para="m8l2-refresco"
+import 'package:dio/dio.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+// Acepta solo "Bearer <tokenValido>"; con cualquier otro responde 401.
+// Lo comparten el dio principal y el de reintento.
+class ServidorFalso extends Interceptor {
+  ServidorFalso(this.tokenValido);
+
+  final String tokenValido;
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    if (options.headers['Authorization'] == 'Bearer $tokenValido') {
+      handler.resolve(Response(requestOptions: options, statusCode: 200, data: options.path), true);
+    } else {
+      handler.reject(
+        DioException.badResponse(
+          statusCode: 401,
+          requestOptions: options,
+          response: Response(requestOptions: options, statusCode: 401),
+        ),
+        true,
+      );
+    }
+  }
+}
+
+void main() {
+  late Sesion sesion;
+  late int refrescos;
+
+  Dio crearDio({required String tokenValido, required Future<String> Function() alRefrescar}) {
+    final servidor = ServidorFalso(tokenValido);
+    final dioReintento = Dio(BaseOptions(baseUrl: 'https://api.academia.test'))
+      ..interceptors.add(servidor);
+    return Dio(BaseOptions(baseUrl: 'https://api.academia.test'))
+      ..interceptors.addAll([
+        TokenInterceptor(sesion),
+        RefrescoInterceptor(
+          sesion: sesion,
+          refrescar: () {
+            refrescos++;
+            return alRefrescar();
+          },
+          dioReintento: dioReintento,
+        ),
+        servidor,
+      ]);
+  }
+
+  // Un refresco que tarda un poco, como uno real.
+  Future<String> devuelve(String token) =>
+      Future.delayed(const Duration(milliseconds: 20), () => token);
+
+  setUp(() {
+    sesion = Sesion()..token = 'vencido';
+    refrescos = 0;
+  });
+
+  test('ante un 401 refresca el token y repite la petición', () async {
+    final dio = crearDio(tokenValido: 'nuevo', alRefrescar: () => devuelve('nuevo'));
+    final respuesta = await dio.get('/perfil');
+    expect(respuesta.data, '/perfil');
+    expect(sesion.token, 'nuevo');
+    expect(refrescos, 1);
+  });
+
+  test('si el token nuevo también es rechazado, falla sin entrar en bucle', () async {
+    final dio = crearDio(tokenValido: 'nuevo', alRefrescar: () => devuelve('otro-invalido'));
+    await expectLater(
+      dio.get('/perfil'),
+      throwsA(isA<DioException>().having((e) => e.response?.statusCode, 'statusCode', 401)),
+    );
+    expect(refrescos, 1);
+  }, timeout: const Timeout(Duration(seconds: 5)));
+
+  test('si refrescar falla, borra la sesión y devuelve el 401', () async {
+    final dio = crearDio(
+      tokenValido: 'nuevo',
+      alRefrescar: () => Future.error(Exception('refresco vencido')),
+    );
+    await expectLater(
+      dio.get('/perfil'),
+      throwsA(isA<DioException>().having((e) => e.response?.statusCode, 'statusCode', 401)),
+    );
+    expect(sesion.token, isNull);
+  }, timeout: const Timeout(Duration(seconds: 5)));
+
+  test('tres peticiones con 401 a la vez refrescan una sola vez', () async {
+    final dio = crearDio(tokenValido: 'nuevo', alRefrescar: () => devuelve('nuevo'));
+    final respuestas = await Future.wait([dio.get('/perfil'), dio.get('/lecciones'), dio.get('/progreso')]);
+    expect(respuestas.map((r) => r.data), ['/perfil', '/lecciones', '/progreso']);
+    expect(refrescos, 1, reason: 'cada 401 pidió su propio token');
+  }, timeout: const Timeout(Duration(seconds: 5)));
+}
+```
+
+```flutter solucion para="m8l2-refresco"
+import 'package:dio/dio.dart';
+
+class Sesion {
+  String? token;
+}
+
+class TokenInterceptor extends Interceptor {
+  TokenInterceptor(this._sesion);
+
+  final Sesion _sesion;
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    final token = _sesion.token;
+    if (token != null) options.headers['Authorization'] = 'Bearer $token';
+    handler.next(options);
+  }
+}
+
+class RefrescoInterceptor extends QueuedInterceptor {
+  RefrescoInterceptor({required this.sesion, required this.refrescar, required this.dioReintento});
+
+  final Sesion sesion;
+  final Future<String> Function() refrescar;
+  final Dio dioReintento;
+
+  @override
+  Future<void> onError(DioException err, ErrorInterceptorHandler handler) async {
+    if (err.response?.statusCode != 401) {
+      handler.next(err);
+      return;
+    }
+
+    final options = err.requestOptions;
+    final salioCon = options.headers['Authorization'];
+    if (salioCon == 'Bearer ${sesion.token}') {
+      try {
+        sesion.token = await refrescar();
+      } catch (_) {
+        sesion.token = null;
+        handler.next(err);
+        return;
+      }
+    }
+
+    options.headers['Authorization'] = 'Bearer ${sesion.token}';
+    try {
+      handler.resolve(await dioReintento.fetch<dynamic>(options));
+    } on DioException catch (nuevo) {
+      handler.next(nuevo);
+    }
+  }
+}
+```
+
+En una app real, `refrescar` hace un POST a `/auth/refrescar` con su propio `Dio` (sin `TokenInterceptor` ni `RefrescoInterceptor`), y `dioReintento` lleva la misma `baseUrl` y los interceptores de registro, pero no el de refresco. Si el refresco falla, además de borrar el token conviene avisar a la capa de presentación (un `Stream` de la sesión que escucha un Cubit de autenticación) para llevar al usuario al inicio de sesión.
+
+## El orden completo en una app
+
+Con todo lo de esta lección, la lista de un `Dio` de producción suele quedar así:
+
+```dart
+dio.interceptors.addAll([
+  TokenInterceptor(sesion),         // 1. agrega la cabecera
+  RefrescoInterceptor(...),         // 2. ante un 401, refresca y repite
+  ReintentoInterceptor(dio),        // 3. ante un fallo transitorio, reintenta
+  if (kDebugMode) LogInterceptor(), // 4. registra lo que sale y lo que vuelve
+]);
+```
+
+El token va primero para que todos los demás vean la petición completa. El registro va al final, el último antes de la red, para que imprima la petición tal como sale. En la lección 5, sobre caché y modo sin conexión, verás qué hacer cuando la red no responde ni con reintentos.
+
+<Quiz preguntas={[
+  {
+    p: "Tu interceptor de token tiene `if (token != null) { options.headers[...] = ...; handler.next(options); }` y nada más. ¿Qué pasa con las peticiones sin sesión?",
+    opciones: ["Salen sin cabecera, que es lo correcto", "Se quedan colgadas: nadie llama al `handler`", "dio lanza `Bad state` por no llamar al handler"],
+    correcta: 1,
+    explicacion: "Si ningún camino llama a `next`, `resolve` o `reject`, la petición espera para siempre sin error. `handler.next(options)` tiene que ir fuera del `if`."
+  },
+  {
+    p: "Registras `[A, B, servidor]`. ¿En qué orden corren los `onResponse`?",
+    opciones: ["B y luego A, al revés que los `onRequest`", "A y luego B, en el orden de la lista", "Solo el del último interceptor"],
+    correcta: 1,
+    explicacion: "dio recorre la lista en el mismo orden en las tres fases. No es una cebolla que se deshace al revés."
+  },
+  {
+    p: "¿Cuál de estos fallos debería reintentar automáticamente un `ReintentoInterceptor`?",
+    opciones: ["Un 422 porque el formulario tiene un campo inválido", "Un `connectionTimeout` en un GET", "Un `connectionTimeout` en el POST que crea un pedido"],
+    correcta: 1,
+    explicacion: "Un 422 va a fallar igual. El POST pudo haber llegado al servidor antes del timeout, y repetirlo duplicaría el pedido. El GET es idempotente y el fallo es transitorio."
+  },
+  {
+    p: "Un `RefrescoInterceptor` extiende `QueuedInterceptor` y repite la petición con el mismo `dio` principal. La repetición vuelve a recibir 401. ¿Qué pasa?",
+    opciones: ["Entra en un bucle de refrescos", "La app se cuelga: el `onError` de la repetición espera en la cola detrás del que espera esa repetición", "dio detecta el ciclo y lanza un error"],
+    correcta: 1,
+    explicacion: "`QueuedInterceptor` no empieza el siguiente `onError` hasta que el actual llame a su `handler`, y el actual está esperando la repetición. Por eso se repite con un `Dio` aparte."
+  },
+  {
+    p: "Tres peticiones reciben 401 a la vez y el interceptor de refresco extiende `Interceptor`. ¿Qué pasa?",
+    opciones: ["Se pide un solo token nuevo", "Se piden tres tokens nuevos, uno por cada `onError`", "Las dos últimas peticiones fallan"],
+    correcta: 1,
+    explicacion: "Con `Interceptor` normal los tres `onError` corren a la vez y cada uno ve el token viejo. `QueuedInterceptor` los pone en fila y los dos últimos ven que el token ya cambió."
+  }
+]} />
