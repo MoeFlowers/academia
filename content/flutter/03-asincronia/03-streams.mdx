@@ -1,0 +1,253 @@
+---
+titulo: Streams
+resumen: Secuencias de eventos en el tiempo, cómo escucharlas, transformarlas y cancelarlas a tiempo para no dejar oyentes vivos en tu app.
+minutos: 30
+tarjetas:
+  - id: m3-stream-vs-future
+    frente: "¿Qué diferencia hay entre un `Future` y un `Stream`?"
+    reverso: "Un Future entrega un solo resultado. Un Stream entrega una secuencia de eventos (datos o errores) y al final, si termina, un evento de cierre."
+  - id: m3-single-vs-broadcast
+    frente: "¿Qué pasa si escuchas dos veces un stream de una sola suscripción?"
+    reverso: "La segunda llamada a `listen` lanza `StateError: Stream has already been listened to.` Para varios oyentes necesitas un stream broadcast."
+  - id: m3-await-for-fin
+    frente: "¿Cuándo termina un bucle `await for`?"
+    reverso: "Cuando el stream se cierra, con un `break` o con un error no capturado. Si el stream nunca se cierra, el bucle tampoco termina."
+  - id: m3-asyncmap
+    frente: "¿Qué hace `asyncMap` en un stream?"
+    reverso: "Como `map`, pero la función devuelve un Future: espera cada resultado antes de procesar el siguiente evento, así que conserva el orden."
+  - id: m3-cancelar-suscripcion
+    frente: "¿Por qué hay que cancelar una `StreamSubscription` que ya no usas?"
+    reverso: "Porque el oyente sigue vivo, recibiendo eventos y reteniendo memoria. En Flutter se cancela en el `dispose` del widget."
+---
+
+Un `Future` entrega un resultado. Un `Stream` entrega muchos, a lo largo del tiempo: los cambios de conectividad, la posición GPS, los mensajes de un chat, los documentos de una colección que se actualiza. En Flutter también son la base de la gestión de estado que verás en el módulo 6. Aquí trabajas los streams en Dart puro: cómo escucharlos, transformarlos y soltarlos cuando ya no los necesitas.
+
+## Escuchar un stream
+
+Un stream emite tres tipos de eventos: datos, errores y un evento de cierre (*done*). Con `listen` registras una función para cada uno, y recibes una `StreamSubscription` que representa esa escucha.
+
+```dart
+void main() {
+  final numeros = Stream.fromIterable(['1', '2', 'x', '4']).map(int.parse);
+
+  numeros.listen(
+    (n) => print('dato $n'),
+    onError: (Object e) => print('error de formato'),
+    onDone: () => print('fin'),
+  );
+}
+// dato 1
+// dato 2
+// error de formato
+// dato 4
+// fin
+```
+
+Un error no cierra el stream: después del error llegó el `4`. Si quieres que el primer error corte la escucha, pasa `cancelOnError: true`. En ese caso tampoco se llama a `onDone`, porque la suscripción se canceló antes del cierre.
+
+## Una suscripción o broadcast
+
+Hay dos clases de stream:
+
+| Tipo | Oyentes | Si nadie escucha | Ejemplos |
+|---|---|---|---|
+| Una sola suscripción | Uno | Guarda los eventos hasta que alguien escuche | El cuerpo de una respuesta HTTP, la lectura de un archivo |
+| Broadcast | Varios | Los eventos se pierden | Eventos de la interfaz, un bus de eventos |
+
+La mayoría son de una sola suscripción. Escuchar dos veces uno de ellos falla:
+
+```dart
+void main() {
+  final ticks = Stream.periodic(const Duration(milliseconds: 10)).take(2);
+  ticks.listen((_) {});
+  ticks.listen((_) {}); // StateError: Stream has already been listened to.
+}
+```
+
+Si necesitas varios oyentes, conviértelo con `asBroadcastStream()` o créalo broadcast desde el origen (lo verás con `StreamController` en la próxima lección). `isBroadcast` te dice de qué tipo es.
+
+<Nota tipo="dato">
+`Stream.fromIterable` es un caso especial: no es broadcast, pero cada `listen` recorre la colección desde el principio, así que puedes escucharlo varias veces sin error. No cuentes con eso en otros streams.
+</Nota>
+
+## await for
+
+Dentro de una función `async`, `await for` recorre un stream como si fuera una lista: el cuerpo corre una vez por cada dato, y el bucle termina cuando el stream se cierra.
+
+```dart
+Future<void> main() async {
+  final pasos = Stream.fromIterable(['conectar', 'autenticar', 'cargar']);
+  await for (final paso in pasos) {
+    print(paso);
+  }
+  print('listo'); // solo después del cierre del stream
+}
+```
+
+Un error del stream se lanza dentro del bucle, así que lo capturas con un `try` alrededor. Un `break` sale del bucle y cancela la suscripción.
+
+## Crear streams: fromIterable y periodic
+
+Para practicar y para pruebas, dos fábricas te bastan:
+
+- `Stream.fromIterable(lista)`: emite cada elemento y se cierra.
+- `Stream.periodic(intervalo, (i) => valor)`: emite cada `intervalo`, con `i` empezando en 0. No se cierra nunca, así que casi siempre va con `take(n)`.
+
+```dart
+Future<void> main() async {
+  final reloj = Stream.periodic(const Duration(milliseconds: 10), (i) => i).take(3);
+  await for (final i in reloj) {
+    print('tick $i');
+  }
+}
+// tick 0
+// tick 1
+// tick 2
+```
+
+```dart ejercicio id="m3l3-periodic" titulo="Un reloj que se detiene" esperado="tick 1\ntick 2\ntick 3\nfin"
+void main() {
+  // Crea un Stream.periodic cada 10 ms que emita "tick 1", "tick 2", ...
+  // Toma solo 3 eventos, escúchalo con listen e imprime cada uno.
+  // Al cerrarse el stream, imprime "fin" desde onDone.
+  print('fin');
+}
+```
+
+```dart solucion para="m3l3-periodic"
+void main() {
+  Stream.periodic(const Duration(milliseconds: 10), (i) => 'tick ${i + 1}')
+      .take(3)
+      .listen(print, onDone: () => print('fin'));
+}
+```
+
+## Transformar
+
+Los streams tienen casi los mismos métodos que las listas, y cada uno devuelve un stream nuevo:
+
+| Método | Qué hace |
+|---|---|
+| `map(f)` | Transforma cada dato |
+| `where(f)` | Deja pasar solo los datos que cumplen la condición |
+| `distinct()` | Descarta un dato si es igual al anterior |
+| `asyncMap(f)` | Como `map`, pero `f` devuelve un Future; espera cada uno en orden |
+| `take(n)`, `skip(n)` | Los primeros `n`, o todos menos los primeros `n` |
+
+```dart
+Future<void> main() async {
+  final resultado = await Stream.fromIterable([1, 1, 2, 2, 2, 3, 1])
+      .distinct()            // 1, 2, 3, 1
+      .where((n) => n != 3)  // 1, 2, 1
+      .asyncMap((n) async {
+        await Future.delayed(const Duration(milliseconds: 5)); // simula una consulta
+        return 'id-$n';
+      })
+      .toList();
+  print(resultado); // [id-1, id-2, id-1]
+}
+```
+
+`distinct` solo compara con el dato inmediatamente anterior, por eso el último `1` pasa. Cubit (módulo 6) aplica la misma idea: ignora un estado nuevo si es igual al actual, y así la pantalla no se reconstruye sin motivo.
+
+```dart ejercicio id="m3l3-transformar" titulo="Limpiar un sensor" esperado="20 °C\n21 °C\n22 °C"
+Future<void> main() async {
+  final lecturas = Stream.fromIterable([20, 20, 21, 21, 21, 35, 22, 22]);
+  // 1. Descarta lecturas repetidas consecutivas.
+  // 2. Descarta las de 30 o más (son errores del sensor).
+  // 3. Convierte cada una al texto "<n> °C".
+  // 4. Imprime cada resultado con await for.
+  await for (final valor in lecturas) {
+    print(valor);
+  }
+}
+```
+
+```dart solucion para="m3l3-transformar"
+Future<void> main() async {
+  final lecturas = Stream.fromIterable([20, 20, 21, 21, 21, 35, 22, 22]);
+  final limpias = lecturas
+      .distinct()
+      .where((n) => n < 30)
+      .map((n) => '$n °C');
+  await for (final texto in limpias) {
+    print(texto);
+  }
+}
+```
+
+## Cancelar la suscripción
+
+Un stream como `Stream.periodic` sin `take` no termina nunca. Si lo escuchas y no cancelas, el oyente sigue recibiendo eventos para siempre. En un programa de consola eso se nota porque el programa no termina: el temporizador pendiente mantiene vivo el isolate. En una app, el síntoma es peor porque no se ve: memoria que crece y callbacks que corren sobre pantallas que ya cerraste.
+
+`listen` devuelve una `StreamSubscription`. Guárdala y llama a `cancel()` cuando ya no la necesites:
+
+```dart
+import 'dart:async';
+
+Future<void> main() async {
+  final ubicaciones = Stream.periodic(const Duration(milliseconds: 10), (i) => i);
+  final StreamSubscription<int> suscripcion = ubicaciones.listen(print);
+
+  await Future.delayed(const Duration(milliseconds: 35));
+  await suscripcion.cancel(); // sin esta línea, el programa nunca termina
+}
+```
+
+<Nota tipo="cuidado">
+En Flutter, un widget que se suscribe a un stream en `initState` debe cancelar la suscripción en `dispose`. Olvidarlo es una de las fugas de memoria más comunes, y suele aparecer como el error *setState() called after dispose()*. `StreamBuilder` hace esa limpieza por ti; si llamas a `listen` a mano, la limpieza es tuya.
+</Nota>
+
+```dart ejercicio id="m3l3-cancelar" titulo="Cancelar a tiempo" esperado="1\n2\n3\ncancelado"
+import 'dart:async';
+
+void main() {
+  final contador = Stream.periodic(const Duration(milliseconds: 10), (i) => i + 1);
+  // Escucha `contador` e imprime cada número.
+  // Cuando llegue el 3, cancela la suscripción e imprime "cancelado".
+  // (Si no cancelas, el programa no termina nunca.)
+}
+```
+
+```dart solucion para="m3l3-cancelar"
+import 'dart:async';
+
+void main() {
+  final contador = Stream.periodic(const Duration(milliseconds: 10), (i) => i + 1);
+  late final StreamSubscription<int> suscripcion;
+  suscripcion = contador.listen((n) {
+    print(n);
+    if (n == 3) {
+      suscripcion.cancel();
+      print('cancelado');
+    }
+  });
+}
+```
+
+<Quiz preguntas={[
+  {
+    p: "Escuchas un stream con `listen(onData, onError: ..., onDone: ...)` y llega un error. Sin `cancelOnError`, ¿qué pasa después?",
+    opciones: ["El stream se cierra y se llama a `onDone`", "Siguen llegando datos si el stream emite más", "Se lanza una excepción no manejada"],
+    correcta: 1,
+    explicacion: "Un error es un evento más. Por defecto la suscripción sigue activa; solo con `cancelOnError: true` se corta."
+  },
+  {
+    p: "Tienes un `Stream.periodic` sin `take` dentro de un `await for`. ¿Qué pasa con el código que va después del bucle?",
+    opciones: ["Corre después del primer evento", "Nunca corre, salvo que salgas con `break` o un error", "Corre cuando el event loop se vacía"],
+    correcta: 1,
+    explicacion: "`await for` termina cuando el stream se cierra, y un `Stream.periodic` sin límite nunca se cierra."
+  },
+  {
+    p: "¿Qué emite `Stream.fromIterable([5, 5, 6, 5]).distinct()`?",
+    opciones: ["`5, 6`", "`5, 6, 5`", "`5, 5, 6, 5`"],
+    correcta: 1,
+    explicacion: "`distinct` compara cada dato solo con el anterior. El último `5` es distinto del `6` que lo precede, así que pasa."
+  },
+  {
+    p: "Un widget hace `stream.listen(...)` en `initState`. ¿Dónde debe cancelar la suscripción?",
+    opciones: ["En `build`", "En `dispose`", "No hace falta, el stream se cancela solo al cerrar la pantalla"],
+    correcta: 1,
+    explicacion: "`dispose` es el último momento de vida del widget. Si no cancelas ahí, el oyente sigue vivo después de que la pantalla desaparece."
+  }
+]} />

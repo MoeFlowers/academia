@@ -1,0 +1,244 @@
+---
+titulo: Isolates
+resumen: Mover trabajo pesado de CPU a otro isolate con Isolate.run para que la interfaz no se trabe, qué se puede enviar entre isolates y cuándo no vale la pena.
+minutos: 25
+tarjetas:
+  - id: m3-isolate-memoria
+    frente: "¿Comparten memoria dos isolates?"
+    reverso: "No. Cada isolate tiene su propia memoria y su propio event loop. Se comunican enviando mensajes, que normalmente se copian."
+  - id: m3-isolate-run
+    frente: "¿Qué hace `Isolate.run(f)`?"
+    reverso: "Crea un isolate, ejecuta `f` ahí, te devuelve su resultado como Future y cierra el isolate. Si `f` lanza, el Future falla con ese error."
+  - id: m3-compute
+    frente: "¿Qué función de Flutter hace lo mismo que `Isolate.run`, y qué pasa con ella en web?"
+    reverso: "`compute(funcion, mensaje)`. En web no hay isolates, así que corre en el mismo hilo."
+  - id: m3-isolate-cuando-no
+    frente: "¿Conviene un isolate para que una petición HTTP no trabe la interfaz?"
+    reverso: "No. La E/S ya es asíncrona y no ocupa el hilo mientras espera. Los isolates son para trabajo de CPU: parsear un JSON enorme, procesar imágenes, cálculos largos."
+  - id: m3-isolate-enviar
+    frente: "¿Qué no se puede enviar a otro isolate?"
+    reverso: "Objetos atados a recursos del sistema: `ReceivePort`, sockets, punteros FFI, `Finalizer`, entre otros. Una closure que capture uno de ellos tampoco se puede enviar."
+---
+
+En la primera lección viste que un bucle largo bloquea el hilo y congela la interfaz, y que `async` no lo arregla. La solución es un **isolate**: otro hilo de ejecución, con su propia memoria y su propio event loop, donde el cálculo pesado corre sin tocar el hilo de la interfaz. En Flutter lo usarás para parsear respuestas JSON grandes, comprimir imágenes o procesar archivos.
+
+## Por qué un cálculo largo traba la interfaz
+
+A 60 Hz, Flutter tiene unos 16 ms para cada frame. Esta función suma los primos menores que un millón con división de prueba:
+
+```dart
+bool esPrimo(int n) {
+  if (n < 2) return false;
+  for (var d = 2; d * d <= n; d++) {
+    if (n % d == 0) return false;
+  }
+  return true;
+}
+
+int sumaPrimos(int limite) {
+  var total = 0;
+  for (var n = 2; n < limite; n++) {
+    if (esPrimo(n)) total += n;
+  }
+  return total;
+}
+
+void main() {
+  print(sumaPrimos(1000000)); // 37550402023
+}
+```
+
+En un portátil tarda del orden de 150 ms; en un teléfono de gama media, bastante más. Son al menos nueve frames perdidos, y durante ese tiempo la app no responde a ningún toque. No hay `await` que ayude: es CPU pura, sin nada que esperar.
+
+## Isolate.run
+
+`Isolate.run` (Dart 2.19 o superior, en `dart:isolate`) crea un isolate, ejecuta la función que le pasas, te devuelve el resultado como Future y cierra el isolate. Mientras tanto, el isolate principal sigue libre para atender su event loop.
+
+```dart
+import 'dart:isolate';
+
+// esPrimo y sumaPrimos como arriba
+
+Future<void> main() async {
+  final total = await Isolate.run(() => sumaPrimos(1000000));
+  print(total);
+}
+```
+
+Como los isolates no comparten memoria, no hay variables compartidas ni condiciones de carrera, y tampoco locks. El costo es que crear un isolate toma algunos milisegundos y que los datos de entrada se copian. El resultado vuelve sin copia: `Isolate.run` lo entrega con `Isolate.exit`, que transfiere el objeto al isolate que espera.
+
+```dart ejercicio id="m3l5-run" titulo="Que la interfaz responda" esperado="la interfaz respondió\ntotal: 37550402023"
+import 'dart:async';
+import 'dart:isolate';
+
+bool esPrimo(int n) {
+  if (n < 2) return false;
+  for (var d = 2; d * d <= n; d++) {
+    if (n % d == 0) return false;
+  }
+  return true;
+}
+
+int sumaPrimos(int limite) {
+  var total = 0;
+  for (var n = 2; n < limite; n++) {
+    if (esPrimo(n)) total += n;
+  }
+  return total;
+}
+
+Future<void> main() async {
+  // Este temporizador simula un frame que la interfaz necesita pintar.
+  Timer(Duration.zero, () => print('la interfaz respondió'));
+
+  // Ahora el cálculo bloquea el hilo y el "frame" sale tarde.
+  // Muévelo a otro isolate con Isolate.run para que salga primero.
+  final total = sumaPrimos(1000000);
+  print('total: $total');
+}
+```
+
+```dart solucion para="m3l5-run"
+import 'dart:async';
+import 'dart:isolate';
+
+bool esPrimo(int n) {
+  if (n < 2) return false;
+  for (var d = 2; d * d <= n; d++) {
+    if (n % d == 0) return false;
+  }
+  return true;
+}
+
+int sumaPrimos(int limite) {
+  var total = 0;
+  for (var n = 2; n < limite; n++) {
+    if (esPrimo(n)) total += n;
+  }
+  return total;
+}
+
+Future<void> main() async {
+  Timer(Duration.zero, () => print('la interfaz respondió'));
+  final total = await Isolate.run(() => sumaPrimos(1000000));
+  print('total: $total');
+}
+```
+
+## Errores en Isolate.run
+
+Si la función lanza dentro del isolate, `Isolate.run` vuelve a lanzar ese error en el isolate que espera. Lo capturas con `try`/`catch` como cualquier error asíncrono, y con tus propias excepciones el tipo se conserva, así que `on MiExcepcion catch` funciona.
+
+```dart ejercicio id="m3l5-error" titulo="Un error que cruza de isolate" esperado="media: 4.0\nerror: no hay datos para promediar"
+import 'dart:isolate';
+
+class SinDatos implements Exception {
+  final String mensaje;
+  SinDatos(this.mensaje);
+}
+
+double media(List<int> valores) {
+  if (valores.isEmpty) throw SinDatos('no hay datos para promediar');
+  return valores.reduce((a, b) => a + b) / valores.length;
+}
+
+Future<void> main() async {
+  final datos = [2, 4, 6];
+  print('media: ${await Isolate.run(() => media(datos))}');
+
+  // Calcula también la media de una lista vacía con Isolate.run.
+  // Captura SinDatos con on ... catch e imprime "error: <mensaje>".
+}
+```
+
+```dart solucion para="m3l5-error"
+import 'dart:isolate';
+
+class SinDatos implements Exception {
+  final String mensaje;
+  SinDatos(this.mensaje);
+}
+
+double media(List<int> valores) {
+  if (valores.isEmpty) throw SinDatos('no hay datos para promediar');
+  return valores.reduce((a, b) => a + b) / valores.length;
+}
+
+Future<void> main() async {
+  final datos = [2, 4, 6];
+  print('media: ${await Isolate.run(() => media(datos))}');
+
+  final vacia = <int>[];
+  try {
+    await Isolate.run(() => media(vacia));
+  } on SinDatos catch (e) {
+    print('error: ${e.mensaje}');
+  }
+}
+```
+
+## Qué viaja entre isolates
+
+La función que pasas a `Isolate.run` es una closure, y todo lo que captura viaja con ella al otro isolate. Entre isolates del mismo programa puedes enviar casi cualquier objeto: números, textos, listas, mapas, records y tus propias clases. Lo que no se puede enviar son objetos atados a un recurso del sistema, como un `ReceivePort`, un socket, un puntero FFI o un `Finalizer`.
+
+La trampa está en lo que la closure captura sin que lo notes. Si la escribes dentro de un método y usa un campo, captura `this` entero, con todos sus campos:
+
+```dart
+import 'dart:isolate';
+
+class Servicio {
+  final puerto = ReceivePort();
+  final datos = [1, 2, 3];
+
+  // Falla: la closure usa `datos`, captura `this` y con él `puerto`.
+  // Lanza ArgumentError: Illegal argument in isolate message: object is unsendable
+  Future<int> sumarMal() => Isolate.run(() => datos.reduce((a, b) => a + b));
+
+  // Bien: copia a una variable local y captura solo la lista.
+  Future<int> sumarBien() {
+    final copia = datos;
+    return Isolate.run(() => copia.reduce((a, b) => a + b));
+  }
+}
+```
+
+Además del error, capturar de más tiene un costo: todo lo capturado se copia. Envía solo lo que la función necesita.
+
+<Nota tipo="dato">
+En Flutter verás `compute(funcion, mensaje)` de `package:flutter/foundation.dart`. Hace lo mismo que `Isolate.run` con una función de un argumento, y además funciona en web, donde no hay isolates: ahí corre en el mismo hilo. Un caso típico es `compute(parsearProductos, cuerpoDeLaRespuesta)` para decodificar un JSON de varios megas.
+</Nota>
+
+## Cuándo no usar un isolate
+
+- **E/S**: una petición HTTP, una lectura de archivo o una consulta a una base de datos local ya son asíncronas. Mientras esperan, el hilo está libre. Un isolate no las acelera.
+- **Trabajo corto**: crear el isolate y copiar los datos cuesta milisegundos. Si el cálculo tarda menos que eso, lo empeoras.
+- **Datos enormes de entrada**: copiar 50 MB hacia el isolate también ocupa el hilo principal. Conviene que el isolate lea o reciba los datos ya en un formato compacto.
+
+La regla práctica: si una operación síncrona tarda más que un frame (16 ms) en el dispositivo más lento que soportas, llévala a un isolate. Para un trabajador de larga vida que procesa muchos mensajes existe `Isolate.spawn` con puertos, pero `Isolate.run` cubre la mayoría de los casos.
+
+<Quiz preguntas={[
+  {
+    p: "Una pantalla se traba al procesar una imagen de 12 MP en Dart puro. ¿Qué la arregla?",
+    opciones: ["Marcar la función como `async`", "Ejecutarla con `Isolate.run`", "Envolverla en `Future(() => ...)`"],
+    correcta: 1,
+    explicacion: "`async` y `Future(...)` siguen corriendo en el mismo hilo; solo cambian cuándo. Un isolate la ejecuta en otro hilo."
+  },
+  {
+    p: "La función que pasas a `Isolate.run` lanza `SinDatos`. ¿Qué recibe el isolate que espera?",
+    opciones: ["El mismo error, que puede capturar con `on SinDatos catch`", "Nada, el isolate muere en silencio", "Siempre un `RemoteError` genérico"],
+    correcta: 0,
+    explicacion: "`Isolate.run` vuelve a lanzar el error de la función en el isolate que espera, con su tipo."
+  },
+  {
+    p: "Dentro de un método, haces `Isolate.run(() => procesar(lista))`, donde `lista` es un campo de la clase. La clase también tiene un `ReceivePort`. ¿Qué pasa?",
+    opciones: ["Funciona, solo se envía `lista`", "Falla, porque la closure captura `this` y con él el `ReceivePort`", "Funciona, pero `lista` llega vacía"],
+    correcta: 1,
+    explicacion: "Usar un campo captura `this` completo. Copia el campo a una variable local antes de crear la closure."
+  },
+  {
+    p: "¿En cuál de estos casos un isolate no aporta nada?",
+    opciones: ["Parsear un JSON de 8 MB", "Esperar una respuesta HTTP", "Calcular un hash sobre un archivo grande ya leído en memoria"],
+    correcta: 1,
+    explicacion: "Esperar una respuesta HTTP es E/S: el hilo queda libre mientras espera. Los otros dos son trabajo de CPU."
+  }
+]} />
