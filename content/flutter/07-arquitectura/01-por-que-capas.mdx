@@ -1,0 +1,607 @@
+---
+titulo: Por qué separar en capas
+resumen: Presentación, dominio y datos, la regla de dependencias que las mantiene separadas y la inyección por constructor, que es lo que permite probar una pantalla sin red.
+minutos: 30
+tarjetas:
+  - id: m7-tres-capas
+    frente: "¿Qué va en cada capa: presentación, dominio y datos?"
+    reverso: "Presentación: widgets y Cubits. Dominio: entidades, reglas de negocio, contratos de repositorio y casos de uso, en Dart puro. Datos: fuentes remotas y locales, DTOs e implementaciones de los repositorios."
+  - id: m7-regla-dependencias
+    frente: "¿Cuál es la regla de dependencias entre capas?"
+    reverso: "Las dependencias apuntan hacia el dominio. Presentación y datos importan el dominio; el dominio no importa Flutter, dio, shared_preferences ni nada de las otras capas."
+  - id: m7-inversion-contrato
+    frente: "Si el dominio no puede importar la capa de datos, ¿cómo usa un repositorio?"
+    reverso: "El dominio declara el contrato (una clase abstracta) y la capa de datos lo implementa. Quien arranca la app une las dos piezas pasando la implementación por constructor."
+  - id: m7-inyeccion-constructor
+    frente: "¿Qué es la inyección por constructor y qué problema resuelve?"
+    reverso: "Que una clase reciba sus dependencias como parámetros en vez de crearlas dentro. Así una prueba le pasa un falso y la clase no se entera."
+  - id: m7-feature-first
+    frente: "¿Qué diferencia hay entre organizar las carpetas por capa y por funcionalidad?"
+    reverso: "Por capa: `presentacion/`, `dominio/`, `datos/` en la raíz, con todas las funcionalidades mezcladas dentro. Por funcionalidad: una carpeta por función (`lecciones/`, `repaso/`) y las capas dentro de cada una. La segunda escala mejor."
+---
+
+En el módulo 6 hiciste Cubits que emiten estados, pero los datos salían de una lista fija o de una función que alguien te pasaba. En una app real esos datos vienen de un servidor, se guardan en el teléfono y pasan por reglas del negocio antes de llegar a la pantalla. Si todo eso vive dentro de los widgets, la app funciona en la demo y se vuelve imposible de cambiar y de probar a los tres meses. Esta lección explica cómo se reparte el código en tres capas, la única regla que las mantiene separadas y la técnica que lo hace posible: recibir las dependencias por constructor. Las lecciones siguientes bajan a cada pieza (repositorios, casos de uso, get_it).
+
+## Un widget que hace de todo
+
+Así se ve la primera versión de muchas pantallas:
+
+```dart
+import 'package:dio/dio.dart';
+import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class PantallaLecciones extends StatefulWidget {
+  const PantallaLecciones({super.key});
+
+  @override
+  State<PantallaLecciones> createState() => _PantallaLeccionesState();
+}
+
+class _PantallaLeccionesState extends State<PantallaLecciones> {
+  List<String> _titulos = [];
+  String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _cargar();
+  }
+
+  Future<void> _cargar() async {
+    try {
+      final respuesta = await Dio().get<List<dynamic>>('https://api.academia.test/lecciones');
+      final titulos = [for (final l in respuesta.data!) (l as Map)['title'] as String];
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList('lecciones', titulos);
+      if (!mounted) return;
+      setState(() => _titulos = titulos);
+    } on DioException {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      setState(() {
+        _titulos = prefs.getStringList('lecciones') ?? [];
+        if (_titulos.isEmpty) _error = 'Sin conexión';
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_error != null) return Center(child: Text(_error!));
+    return ListView(children: [for (final t in _titulos) ListTile(title: Text(t))]);
+  }
+}
+```
+
+Funciona. Los problemas aparecen después:
+
+- **No se puede probar.** El widget crea su propio `Dio()`. En `flutter test` no hay red real (las peticiones HTTP responden con error 400), así que no hay forma de probar la pantalla con datos conocidos ni de simular "sin conexión".
+- **El formato del servidor está en la interfaz.** El día que el backend cambie `title` por `name`, tocas un widget. Y si otra pantalla también muestra lecciones, copias el mismo parseo.
+- **Los errores de infraestructura llegan a la pantalla.** El widget sabe que existe `DioException`. Si cambias dio por otro cliente, cambias el widget.
+- **La regla de negocio está escondida.** "Si no hay red, usa lo guardado" es una decisión del producto, y vive en un `catch` dentro de un `State`.
+
+Separar en capas es poner cada una de esas responsabilidades en un sitio distinto, con límites que el compilador te ayuda a respetar.
+
+## Las tres capas
+
+| Capa | Qué contiene | Qué importa |
+|---|---|---|
+| Presentación | Widgets, pantallas, Cubits y sus estados | Flutter, flutter_bloc y el dominio |
+| Dominio | Entidades (`Leccion`), reglas de negocio, contratos de repositorio, casos de uso | Solo Dart |
+| Datos | Fuentes remotas (dio) y locales (shared_preferences), DTOs, implementaciones de los repositorios | dio, shared_preferences y el dominio |
+
+La pantalla de antes, repartida:
+
+- **Datos**: una `FuenteRemotaLecciones` que hace la petición con dio y devuelve el JSON; una `CacheLecciones` que lee y escribe en shared_preferences; un `RepositorioLeccionesImpl` que combina las dos y decide qué hacer sin red.
+- **Dominio**: la clase `Leccion` y el contrato `RepositorioLecciones` con un método `obtenerTodas()`.
+- **Presentación**: un `LeccionesCubit` que recibe un `RepositorioLecciones` y emite estados, y un widget que dibuja cada estado con `BlocBuilder`, como en el módulo 6.
+
+El Cubit ya no sabe que existe dio, y el widget ni siquiera sabe que existe un repositorio.
+
+## La regla de dependencias
+
+Las capas no se importan entre sí como quieran. La regla es una sola:
+
+> Las dependencias apuntan hacia el dominio. El dominio no depende de nadie.
+
+```
+presentación  ──►  dominio  ◄──  datos
+```
+
+En la práctica:
+
+- Un archivo de `dominio/` no tiene `import 'package:flutter/...'`, ni `package:dio`, ni `package:shared_preferences`, ni nada de `presentacion/` o `datos/`. Solo Dart (y, si el equipo lo acepta, paquetes de Dart puro como `equatable`).
+- La presentación importa el dominio, nunca la capa de datos directamente.
+- La capa de datos importa el dominio para implementar sus contratos.
+
+Aquí aparece la pregunta obvia: si el Cubit (presentación) necesita lecciones y la red está en la capa de datos, ¿cómo llegan sin que la presentación importe datos? La respuesta es que el **dominio declara el contrato** y **datos lo implementa**:
+
+```dart
+// dominio/repositorio_lecciones.dart
+abstract interface class RepositorioLecciones {
+  Future<List<Leccion>> obtenerTodas();
+}
+
+// datos/repositorio_lecciones_impl.dart
+class RepositorioLeccionesImpl implements RepositorioLecciones {
+  // usa dio y shared_preferences por dentro
+}
+```
+
+El Cubit conoce solo `RepositorioLecciones`. Quién es la implementación real lo decide el código que arranca la app (el `main`, o get_it en la lección 4). Es la "inversión de dependencias": en vez de que el dominio dependa de los detalles, los detalles dependen del contrato que el dominio define.
+
+<Nota tipo="clave">
+Si el dominio no importa Flutter, sus reglas se prueban con `dart test` en milisegundos, sin montar widgets ni simular plataformas. Es la parte de la app que más cambia por decisiones del negocio, y la que más barato sale probar.
+</Nota>
+
+Para revisar que nadie rompió la regla, basta un `grep` desde la raíz del proyecto:
+
+```bash
+grep -rn "package:flutter\|package:dio\|package:shared_preferences" lib/dominio
+```
+
+Si devuelve algo, hay una fuga. En un proyecto organizado por funcionalidad, la ruta sería `lib/*/dominio`.
+
+El siguiente ejercicio es una regla del dominio de la academia. Fíjate en que no hay ningún import: por eso corre con `dart run`, sin Flutter.
+
+```dart ejercicio id="m7l1-dominio" titulo="Una regla en Dart puro" esperado="1. Variables: abierta\n2. Funciones: abierta\n3. Clases: abierta\n4. Mixins: bloqueada\nProgreso: 50 %"
+class Leccion {
+  final int orden;
+  final String titulo;
+  final bool completada;
+
+  const Leccion({required this.orden, required this.titulo, this.completada = false});
+}
+
+// Regla de la academia: la lección 1 siempre está abierta; las demás,
+// solo si la lección anterior (orden - 1) está completada.
+bool estaDesbloqueada(Leccion leccion, List<Leccion> todas) {
+  return true;
+}
+
+// Porcentaje de lecciones completadas, redondeado al entero más cercano.
+// Si no hay lecciones, 0.
+int porcentajeCompletado(List<Leccion> todas) {
+  return 0;
+}
+
+void main() {
+  const lecciones = [
+    Leccion(orden: 1, titulo: 'Variables', completada: true),
+    Leccion(orden: 2, titulo: 'Funciones', completada: true),
+    Leccion(orden: 3, titulo: 'Clases'),
+    Leccion(orden: 4, titulo: 'Mixins'),
+  ];
+  for (final leccion in lecciones) {
+    final estado = estaDesbloqueada(leccion, lecciones) ? 'abierta' : 'bloqueada';
+    print('${leccion.orden}. ${leccion.titulo}: $estado');
+  }
+  print('Progreso: ${porcentajeCompletado(lecciones)} %');
+}
+```
+
+```dart solucion para="m7l1-dominio"
+class Leccion {
+  final int orden;
+  final String titulo;
+  final bool completada;
+
+  const Leccion({required this.orden, required this.titulo, this.completada = false});
+}
+
+bool estaDesbloqueada(Leccion leccion, List<Leccion> todas) {
+  if (leccion.orden == 1) return true;
+  final anterior = todas.where((l) => l.orden == leccion.orden - 1);
+  return anterior.isNotEmpty && anterior.first.completada;
+}
+
+int porcentajeCompletado(List<Leccion> todas) {
+  if (todas.isEmpty) return 0;
+  final hechas = todas.where((l) => l.completada).length;
+  return (hechas * 100 / todas.length).round();
+}
+
+void main() {
+  const lecciones = [
+    Leccion(orden: 1, titulo: 'Variables', completada: true),
+    Leccion(orden: 2, titulo: 'Funciones', completada: true),
+    Leccion(orden: 3, titulo: 'Clases'),
+    Leccion(orden: 4, titulo: 'Mixins'),
+  ];
+  for (final leccion in lecciones) {
+    final estado = estaDesbloqueada(leccion, lecciones) ? 'abierta' : 'bloqueada';
+    print('${leccion.orden}. ${leccion.titulo}: $estado');
+  }
+  print('Progreso: ${porcentajeCompletado(lecciones)} %');
+}
+```
+
+Esta regla la usarán la lista de lecciones, el botón "siguiente" y quizá una notificación. Si viviera en un widget, cada uno tendría su copia.
+
+## Inyección por constructor
+
+Toda la separación anterior descansa en una técnica sencilla: **una clase no crea sus dependencias, las recibe**.
+
+```dart
+// Crea su dependencia: imposible de reemplazar desde fuera.
+class LeccionesCubit extends Cubit<EstadoLecciones> {
+  LeccionesCubit() : super(const LeccionesInicial());
+
+  final _repositorio = RepositorioLeccionesImpl();
+}
+
+// La recibe: la prueba le pasa un falso, la app le pasa la real.
+class LeccionesCubit extends Cubit<EstadoLecciones> {
+  LeccionesCubit(this._repositorio) : super(const LeccionesInicial());
+
+  final RepositorioLecciones _repositorio;
+}
+```
+
+La segunda versión tiene dos diferencias que importan: el tipo del campo es el contrato (`RepositorioLecciones`), no la implementación, y el valor viene de fuera. Ahora alguien tiene que crear el repositorio real y pasarlo. Ese "alguien" es la **raíz de composición**: el único lugar de la app que conoce todas las implementaciones y las une.
+
+```dart
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final prefs = await SharedPreferences.getInstance();
+  final repositorio = RepositorioLeccionesImpl(
+    remota: FuenteRemotaLeccionesDio(Dio()),
+    cache: CacheLeccionesPreferencias(prefs),
+  );
+  runApp(
+    BlocProvider(
+      create: (_) => LeccionesCubit(repositorio)..cargar(),
+      child: const AppAcademia(),
+    ),
+  );
+}
+```
+
+`FuenteRemotaLeccionesDio` y `CacheLeccionesPreferencias` son las implementaciones concretas de las fuentes; en la lección 2 verás sus contratos. Con tres dependencias, la raíz de composición se escribe a mano sin problema. Con cuarenta, el `main` se vuelve una lista larga y frágil; para eso existe get_it, que verás en la lección 4. get_it no reemplaza la inyección por constructor: es una forma ordenada de construir la raíz de composición.
+
+El mismo principio vale para un widget. El siguiente ejercicio es una refactorización a medio hacer, algo que vas a encontrar en código real.
+
+```flutter ejercicio id="m7l1-constructor" titulo="Usar la dependencia que llega por constructor"
+import 'package:flutter/material.dart';
+
+abstract interface class FuenteCursos {
+  Future<List<String>> obtenerTitulos();
+}
+
+class FuenteCursosRemota implements FuenteCursos {
+  @override
+  Future<List<String>> obtenerTitulos() async {
+    // En la app real, aquí iría la petición con dio.
+    throw UnsupportedError('FuenteCursosRemota necesita red');
+  }
+}
+
+// Alguien empezó a refactorizar ListaCursos: ya recibe una FuenteCursos por
+// constructor, pero el State sigue creando su propia FuenteCursosRemota.
+// 1. Usa widget.fuente en vez de crear la remota.
+// 2. Si obtenerTitulos lanza una excepción, muestra el texto
+//    'No se pudieron cargar los cursos'.
+class ListaCursos extends StatefulWidget {
+  const ListaCursos({super.key, required this.fuente});
+
+  final FuenteCursos fuente;
+
+  @override
+  State<ListaCursos> createState() => _ListaCursosState();
+}
+
+class _ListaCursosState extends State<ListaCursos> {
+  List<String>? _titulos;
+
+  @override
+  void initState() {
+    super.initState();
+    _cargar();
+  }
+
+  Future<void> _cargar() async {
+    final fuente = FuenteCursosRemota();
+    final titulos = await fuente.obtenerTitulos();
+    if (!mounted) return;
+    setState(() => _titulos = titulos);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final titulos = _titulos;
+    if (titulos == null) return const Center(child: CircularProgressIndicator());
+    return ListView(children: [for (final titulo in titulos) ListTile(title: Text(titulo))]);
+  }
+}
+```
+
+```dart prueba para="m7l1-constructor"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+class FuenteFalsa implements FuenteCursos {
+  FuenteFalsa(this.titulos);
+
+  final List<String> titulos;
+  int llamadas = 0;
+
+  @override
+  Future<List<String>> obtenerTitulos() async {
+    llamadas++;
+    return titulos;
+  }
+}
+
+class FuenteQueFalla implements FuenteCursos {
+  @override
+  Future<List<String>> obtenerTitulos() async => throw Exception('sin red');
+}
+
+void main() {
+  testWidgets('muestra los cursos de la fuente que recibe', (tester) async {
+    final fuente = FuenteFalsa(['Dart esencial', 'Widgets']);
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: ListaCursos(fuente: fuente))));
+    await tester.pump();
+
+    expect(find.text('Dart esencial'), findsOneWidget);
+    expect(find.text('Widgets'), findsOneWidget);
+    expect(fuente.llamadas, 1, reason: 'la fuente se consulta una vez, en initState');
+  });
+
+  testWidgets('si la fuente falla, muestra un mensaje', (tester) async {
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: ListaCursos(fuente: FuenteQueFalla()))));
+    await tester.pump();
+
+    expect(find.text('No se pudieron cargar los cursos'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m7l1-constructor"
+import 'package:flutter/material.dart';
+
+abstract interface class FuenteCursos {
+  Future<List<String>> obtenerTitulos();
+}
+
+class FuenteCursosRemota implements FuenteCursos {
+  @override
+  Future<List<String>> obtenerTitulos() async {
+    throw UnsupportedError('FuenteCursosRemota necesita red');
+  }
+}
+
+class ListaCursos extends StatefulWidget {
+  const ListaCursos({super.key, required this.fuente});
+
+  final FuenteCursos fuente;
+
+  @override
+  State<ListaCursos> createState() => _ListaCursosState();
+}
+
+class _ListaCursosState extends State<ListaCursos> {
+  List<String>? _titulos;
+  bool _fallo = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _cargar();
+  }
+
+  Future<void> _cargar() async {
+    try {
+      final titulos = await widget.fuente.obtenerTitulos();
+      if (!mounted) return;
+      setState(() => _titulos = titulos);
+    } on Exception {
+      if (!mounted) return;
+      setState(() => _fallo = true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_fallo) return const Center(child: Text('No se pudieron cargar los cursos'));
+    final titulos = _titulos;
+    if (titulos == null) return const Center(child: CircularProgressIndicator());
+    return ListView(children: [for (final titulo in titulos) ListTile(title: Text(titulo))]);
+  }
+}
+```
+
+La prueba define sus propias fuentes falsas (`FuenteFalsa`, `FuenteQueFalla`) que implementan `FuenteCursos`. El widget no puede distinguirlas de la real, y eso es exactamente lo que buscas. Observa también que la solución captura `on Exception`, no un `catch` genérico: un `Error` (un bug) debe seguir rompiendo la prueba, como viste en el módulo 2.
+
+<Nota tipo="cuidado">
+Un falso que implementa el contrato es mejor que uno que hereda de la clase real (`class FuenteFalsa extends FuenteCursosRemota`). Si heredas, cualquier método que olvides sobrescribir ejecuta el código real, con su red y su disco. Con `implements`, el compilador te obliga a escribir todos los métodos. Además, `abstract interface class` impide `extends` fuera de su archivo (su biblioteca): el compilador responde "The class 'FuenteCursos' can't be extended outside of its library because it's an interface class".
+</Nota>
+
+### Dependencias que no parecen dependencias
+
+`Dio()` y `SharedPreferences` saltan a la vista. Hay otras más discretas que hacen igual de difícil probar: `DateTime.now()`, `Random()`, un `Timer` con duración fija. Si una regla depende de la hora ("las tarjetas de hoy", "buenos días"), la prueba depende de cuándo la corras. La salida es la misma: un contrato pequeño y una implementación real que se pasa por constructor.
+
+```flutter ejercicio id="m7l1-reloj" titulo="Inyectar el reloj" arranque="falla"
+import 'package:flutter/material.dart';
+
+abstract interface class Reloj {
+  DateTime ahora();
+}
+
+class RelojDelSistema implements Reloj {
+  const RelojDelSistema();
+
+  @override
+  DateTime ahora() => DateTime.now();
+}
+
+// Saludo depende de la hora real: una prueba de "Buenos días" pasa por la
+// mañana y falla por la noche. Haz que reciba un Reloj por constructor
+// (parámetro con nombre `reloj`, con valor por defecto const RelojDelSistema())
+// y que use reloj.ahora() en vez de DateTime.now().
+// La prueba ya usa el constructor nuevo: al principio verás un error de compilación.
+class Saludo extends StatelessWidget {
+  const Saludo({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final hora = DateTime.now().hour;
+    final texto = hora < 12
+        ? 'Buenos días'
+        : hora < 19
+            ? 'Buenas tardes'
+            : 'Buenas noches';
+    return Text(texto);
+  }
+}
+```
+
+```dart prueba para="m7l1-reloj"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+class RelojFijo implements Reloj {
+  RelojFijo(this.momento);
+
+  final DateTime momento;
+
+  @override
+  DateTime ahora() => momento;
+}
+
+Widget app(Reloj reloj) => MaterialApp(home: Saludo(reloj: reloj));
+
+void main() {
+  testWidgets('a las 9 dice buenos días', (tester) async {
+    await tester.pumpWidget(app(RelojFijo(DateTime(2027, 1, 15, 9))));
+    expect(find.text('Buenos días'), findsOneWidget);
+  });
+
+  testWidgets('a las 15 dice buenas tardes', (tester) async {
+    await tester.pumpWidget(app(RelojFijo(DateTime(2027, 1, 15, 15))));
+    expect(find.text('Buenas tardes'), findsOneWidget);
+  });
+
+  testWidgets('a las 21 dice buenas noches', (tester) async {
+    await tester.pumpWidget(app(RelojFijo(DateTime(2027, 1, 15, 21))));
+    expect(find.text('Buenas noches'), findsOneWidget);
+  });
+
+  testWidgets('sin reloj usa el del sistema', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Saludo()));
+    expect(find.byType(Text), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m7l1-reloj"
+import 'package:flutter/material.dart';
+
+abstract interface class Reloj {
+  DateTime ahora();
+}
+
+class RelojDelSistema implements Reloj {
+  const RelojDelSistema();
+
+  @override
+  DateTime ahora() => DateTime.now();
+}
+
+class Saludo extends StatelessWidget {
+  const Saludo({super.key, this.reloj = const RelojDelSistema()});
+
+  final Reloj reloj;
+
+  @override
+  Widget build(BuildContext context) {
+    final hora = reloj.ahora().hour;
+    final texto = hora < 12
+        ? 'Buenos días'
+        : hora < 19
+            ? 'Buenas tardes'
+            : 'Buenas noches';
+    return Text(texto);
+  }
+}
+```
+
+El valor por defecto `const RelojDelSistema()` es posible porque la clase tiene constructor `const`. Es cómodo para un widget pequeño que se usa en muchos sitios. En Cubits y repositorios conviene que el parámetro sea `required`: así nadie se olvida de pasar la dependencia correcta y la raíz de composición queda como el único lugar que decide.
+
+## Por capa o por funcionalidad
+
+Las capas son una división lógica. En disco hay dos formas habituales de reflejarla.
+
+**Por capa** (layer-first):
+
+```
+lib/
+  presentacion/
+    lecciones/pantalla_lecciones.dart
+    lecciones/lecciones_cubit.dart
+    repaso/pantalla_repaso.dart
+  dominio/
+    leccion.dart
+    tarjeta.dart
+    repositorio_lecciones.dart
+  datos/
+    repositorio_lecciones_impl.dart
+    fuente_remota_lecciones.dart
+```
+
+**Por funcionalidad** (feature-first):
+
+```
+lib/
+  lecciones/
+    presentacion/
+    dominio/
+    datos/
+  repaso/
+    presentacion/
+    dominio/
+    datos/
+  comun/
+```
+
+En una app de cinco pantallas da casi igual. Cuando crece, por capa obliga a saltar entre tres carpetas lejanas para cada cambio y mezcla en `dominio/` cosas que no tienen relación. Por funcionalidad, todo lo de "repaso" está junto: lo encuentras, lo cambias y, si un día sobra, lo borras entero. La regla de dependencias sigue igual dentro de cada funcionalidad. La lección 5 entra en el detalle: qué va en `comun/`, cómo se hablan dos funcionalidades y cuándo partir una.
+
+<Nota tipo="dato">
+Las capas tienen un costo: más archivos y más tipos para la misma pantalla. En un prototipo de una semana pueden sobrar. La señal de que ya hacen falta es que quieras probar algo y no puedas sin red, o que el mismo parseo de JSON aparezca en dos widgets.
+</Nota>
+
+<Quiz preguntas={[
+  {
+    p: "¿Cuál de estos imports rompe la regla de dependencias si aparece en `lib/lecciones/dominio/leccion.dart`?",
+    opciones: ["`import 'dart:async';`", "`import 'package:shared_preferences/shared_preferences.dart';`", "`import 'tarjeta.dart';` (otro archivo del dominio)"],
+    correcta: 1,
+    explicacion: "El dominio no conoce cómo se guardan los datos. `dart:async` es parte de Dart y otro archivo del dominio está en la misma capa."
+  },
+  {
+    p: "El Cubit (presentación) necesita lecciones y la red está en la capa de datos. ¿Cómo se conectan sin romper la regla?",
+    opciones: ["El Cubit importa `RepositorioLeccionesImpl` directamente", "El dominio declara `RepositorioLecciones` y el Cubit recibe por constructor una implementación que crea la raíz de composición", "La capa de datos importa el Cubit y le pasa las lecciones"],
+    correcta: 1,
+    explicacion: "El contrato vive en el dominio, la implementación en datos, y el `main` (o get_it) une las dos. El Cubit solo conoce el contrato."
+  },
+  {
+    p: "Un Cubit tiene `final _repo = RepositorioLeccionesImpl();` como campo. ¿Qué problema tiene?",
+    opciones: ["Ninguno, mientras el repositorio funcione", "Una prueba no puede reemplazarlo por un falso, así que probar el Cubit exige red", "No compila, los Cubits no pueden tener campos"],
+    correcta: 1,
+    explicacion: "La clase crea su propia dependencia. Recibirla por constructor, con el tipo del contrato, permite pasar un falso en la prueba."
+  },
+  {
+    p: "¿Por qué conviene que un falso use `implements` en vez de `extends` sobre la clase real?",
+    opciones: ["Porque `extends` no compila con clases que tengan métodos `async`", "Porque con `implements` el compilador exige todos los métodos, y ninguno cae por accidente en el código real", "Porque `implements` es más rápido en ejecución"],
+    correcta: 1,
+    explicacion: "Si heredas y olvidas sobrescribir un método, se ejecuta el de la clase real, con su red o su disco."
+  },
+  {
+    p: "Tu app tiene doce funcionalidades y cada cambio te obliga a abrir `presentacion/`, `dominio/` y `datos/` en la raíz. ¿Qué organización ayuda?",
+    opciones: ["Por funcionalidad: una carpeta por función con sus capas dentro", "Juntar todo en `lib/` sin carpetas", "Quitar la capa de dominio para tener menos carpetas"],
+    correcta: 0,
+    explicacion: "Feature-first deja junto todo lo de una función sin perder las capas ni la regla de dependencias."
+  }
+]} />

@@ -1,0 +1,1177 @@
+---
+titulo: Repositorios
+resumen: El repositorio como única puerta a los datos, con un contrato en el dominio, una implementación real que combina red y caché y traduce errores, y una falsa para las pruebas; y cómo probar un Cubit con un falso escrito a mano o con mocktail.
+minutos: 35
+tarjetas:
+  - id: m7-repositorio-puerta
+    frente: "¿Qué responsabilidades tiene un repositorio?"
+    reverso: "Ser la única puerta a los datos de una entidad: decidir de qué fuente leer (remota, local), convertir DTOs en modelos de dominio y traducir las excepciones de infraestructura en fallas del dominio."
+  - id: m7-dto-vs-dominio
+    frente: "¿Qué diferencia hay entre un DTO y un modelo de dominio?"
+    reverso: "El DTO tiene la forma del JSON o de la tabla (nombres y unidades del servidor) y vive en la capa de datos. El modelo de dominio tiene la forma que necesita la app y no sabe de dónde vino."
+  - id: m7-traducir-errores
+    frente: "¿Por qué el repositorio no deja salir una `DioException`?"
+    reverso: "Porque obligaría a la presentación a conocer dio. El repositorio la captura y devuelve una falla del dominio (`SinConexion`), que es lo único que el Cubit necesita entender."
+  - id: m7-mocktail-when
+    frente: "Con mocktail, ¿cómo haces que un método `async` del mock devuelva un valor?"
+    reverso: "`when(() => repo.obtenerTodas()).thenAnswer((_) async => valor);`. `thenReturn` es para métodos síncronos; con un `Future` usa `thenAnswer`."
+  - id: m7-falso-vs-mock
+    frente: "¿Cuándo usas un falso escrito a mano y cuándo un mock de mocktail?"
+    reverso: "Falso a mano: comportamiento realista y reutilizable (un repositorio en memoria). Mock: respuestas puntuales por prueba y comprobar llamadas con `verify` y `verifyNever`."
+---
+
+En la lección anterior viste que el dominio declara un contrato y la capa de datos lo implementa. El contrato más común en una app Flutter es el **repositorio**: la clase por la que pasan todos los datos de una entidad (lecciones, tarjetas, usuarios). Esta lección cubre qué hace un repositorio por dentro (elegir fuente, convertir DTOs, traducir errores), cómo se escribe uno falso para las pruebas y cómo se prueba un Cubit que depende de él, a mano y con mocktail. En el módulo 8 conectarás la fuente remota de verdad con dio; aquí las fuentes son contratos y las simulas.
+
+## El contrato
+
+```dart
+abstract interface class RepositorioLecciones {
+  Future<List<Leccion>> obtenerTodas();
+  Future<Leccion> obtenerPorId(String id);
+  Future<void> marcarCompletada(String id);
+}
+```
+
+Tres decisiones están en estas cuatro líneas:
+
+- **`abstract interface class`**: no se puede instanciar ni heredar fuera de su archivo, solo implementar. Comunica "esto es un contrato" mejor que una `abstract class` a secas.
+- **Devuelve tipos del dominio** (`Leccion`), nunca `Map<String, dynamic>` ni `Response`. Quien llama no sabe si los datos vinieron de la red, del disco o de una lista en memoria.
+- **Habla en el idioma del negocio**: `marcarCompletada`, no `patch('/lecciones/$id', {'done': true})`.
+
+El contrato vive en el dominio. Las implementaciones viven en datos (la real) y en las pruebas (las falsas).
+
+## Un repositorio falso en memoria
+
+El primer repositorio que conviene escribir es el falso. Sirve para las pruebas, para avanzar con la interfaz antes de que exista el backend y para demos sin red. Lo único que se le exige es cumplir el contrato de verdad: mismos tipos, mismos errores.
+
+```flutter ejercicio id="m7l2-en-memoria" titulo="Un repositorio en memoria"
+class Leccion {
+  const Leccion({required this.id, required this.titulo, this.completada = false});
+
+  final String id;
+  final String titulo;
+  final bool completada;
+
+  Leccion copyWith({bool? completada}) =>
+      Leccion(id: id, titulo: titulo, completada: completada ?? this.completada);
+}
+
+class LeccionNoEncontrada implements Exception {
+  const LeccionNoEncontrada(this.id);
+
+  final String id;
+}
+
+abstract interface class RepositorioLecciones {
+  Future<List<Leccion>> obtenerTodas();
+  Future<Leccion> obtenerPorId(String id);
+  Future<void> marcarCompletada(String id);
+}
+
+// Implementa el repositorio en memoria:
+// - Guarda en un campo una copia de la lista que recibe.
+// - obtenerTodas devuelve una lista que quien llama no pueda usar para
+//   modificar la tuya (una copia o List.unmodifiable).
+// - obtenerPorId lanza LeccionNoEncontrada si el id no existe.
+// - marcarCompletada reemplaza la lección por su copyWith(completada: true);
+//   si el id no existe, lanza LeccionNoEncontrada.
+class RepositorioLeccionesEnMemoria implements RepositorioLecciones {
+  RepositorioLeccionesEnMemoria(List<Leccion> iniciales);
+
+  @override
+  Future<List<Leccion>> obtenerTodas() async => [];
+
+  @override
+  Future<Leccion> obtenerPorId(String id) async => throw UnimplementedError();
+
+  @override
+  Future<void> marcarCompletada(String id) async {}
+}
+```
+
+```dart prueba para="m7l2-en-memoria"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+List<Leccion> iniciales() => [
+      const Leccion(id: 'l1', titulo: 'Variables'),
+      const Leccion(id: 'l2', titulo: 'Funciones'),
+    ];
+
+void main() {
+  test('obtenerTodas devuelve las lecciones iniciales', () async {
+    final repo = RepositorioLeccionesEnMemoria(iniciales());
+    final todas = await repo.obtenerTodas();
+    expect(todas.map((l) => l.titulo), ['Variables', 'Funciones']);
+  });
+
+  test('modificar la lista devuelta no cambia el repositorio', () async {
+    final repo = RepositorioLeccionesEnMemoria(iniciales());
+    final todas = await repo.obtenerTodas();
+    try {
+      todas.clear();
+    } on UnsupportedError {
+      // List.unmodifiable no deja modificarla: también vale.
+    }
+    expect(await repo.obtenerTodas(), hasLength(2));
+  });
+
+  test('modificar la lista inicial no cambia el repositorio', () async {
+    final lista = iniciales();
+    final repo = RepositorioLeccionesEnMemoria(lista);
+    lista.clear();
+    expect(await repo.obtenerTodas(), hasLength(2));
+  });
+
+  test('obtenerPorId encuentra la lección', () async {
+    final repo = RepositorioLeccionesEnMemoria(iniciales());
+    expect((await repo.obtenerPorId('l2')).titulo, 'Funciones');
+  });
+
+  test('obtenerPorId lanza LeccionNoEncontrada si no existe', () async {
+    final repo = RepositorioLeccionesEnMemoria(iniciales());
+    await expectLater(repo.obtenerPorId('l9'), throwsA(isA<LeccionNoEncontrada>()));
+  });
+
+  test('marcarCompletada cambia solo esa lección', () async {
+    final repo = RepositorioLeccionesEnMemoria(iniciales());
+    await repo.marcarCompletada('l1');
+    expect((await repo.obtenerPorId('l1')).completada, isTrue);
+    expect((await repo.obtenerPorId('l2')).completada, isFalse);
+  });
+
+  test('marcarCompletada lanza LeccionNoEncontrada si no existe', () async {
+    final repo = RepositorioLeccionesEnMemoria(iniciales());
+    await expectLater(repo.marcarCompletada('l9'), throwsA(isA<LeccionNoEncontrada>()));
+  });
+}
+```
+
+```flutter solucion para="m7l2-en-memoria"
+class Leccion {
+  const Leccion({required this.id, required this.titulo, this.completada = false});
+
+  final String id;
+  final String titulo;
+  final bool completada;
+
+  Leccion copyWith({bool? completada}) =>
+      Leccion(id: id, titulo: titulo, completada: completada ?? this.completada);
+}
+
+class LeccionNoEncontrada implements Exception {
+  const LeccionNoEncontrada(this.id);
+
+  final String id;
+}
+
+abstract interface class RepositorioLecciones {
+  Future<List<Leccion>> obtenerTodas();
+  Future<Leccion> obtenerPorId(String id);
+  Future<void> marcarCompletada(String id);
+}
+
+class RepositorioLeccionesEnMemoria implements RepositorioLecciones {
+  RepositorioLeccionesEnMemoria(List<Leccion> iniciales) : _lecciones = [...iniciales];
+
+  final List<Leccion> _lecciones;
+
+  @override
+  Future<List<Leccion>> obtenerTodas() async => List.unmodifiable(_lecciones);
+
+  @override
+  Future<Leccion> obtenerPorId(String id) async => _lecciones[_indice(id)];
+
+  @override
+  Future<void> marcarCompletada(String id) async {
+    final i = _indice(id);
+    _lecciones[i] = _lecciones[i].copyWith(completada: true);
+  }
+
+  int _indice(String id) {
+    final i = _lecciones.indexWhere((l) => l.id == id);
+    if (i == -1) throw LeccionNoEncontrada(id);
+    return i;
+  }
+}
+```
+
+Fíjate en la prueba "modificar la lista inicial": si guardas la lista tal como llega (`_lecciones = iniciales`), compartes el objeto con quien la creó, y un `clear()` afuera vacía tu repositorio. Es el mismo problema de referencias compartidas que viste con colecciones en el módulo 1, y en un falso produce pruebas que fallan según el orden en que corren.
+
+Observa también que el método `async` que hace `throw` no lanza en el momento de la llamada: devuelve un `Future` que termina con error. Por eso la prueba usa `expectLater(repo.obtenerPorId('l9'), throwsA(...))` con el Future, no una función.
+
+## La implementación real: fuentes, DTOs y errores
+
+Un repositorio real casi nunca habla directamente con dio o con shared_preferences. Delega en **fuentes de datos** (data sources), una por origen:
+
+```
+RepositorioLeccionesImpl
+  ├── FuenteRemotaLecciones   (dio: GET /lecciones, devuelve JSON)
+  └── CacheLecciones          (shared_preferences o una base local)
+```
+
+Las fuentes hacen el trabajo mecánico (una petición, una lectura) y lanzan las excepciones de su tecnología. El repositorio toma las decisiones:
+
+1. **Qué fuente usar y en qué orden.** Pedir a la red, guardar en caché lo que llegó y, si la red falla, servir lo que haya en caché.
+2. **Convertir DTOs en modelos de dominio.**
+3. **Traducir errores.** Lo que sale del repositorio es un error del dominio, no una `DioException` ni una `FormatException`.
+
+### DTOs frente a modelos de dominio
+
+El servidor manda esto:
+
+```json
+{ "id": "l1", "title": "Variables", "duration_s": 600 }
+```
+
+La app quiere una `Leccion` con `titulo` y `minutos`. Si usas la misma clase para las dos cosas, el nombre `title` y los segundos del servidor se cuelan hasta los widgets, y el día que el backend cambie un campo se rompe la interfaz. La solución es tener dos clases:
+
+```dart
+// Datos: la forma del JSON.
+class LeccionDto {
+  const LeccionDto({required this.id, required this.titulo, required this.duracionSegundos});
+
+  final String id;
+  final String titulo;
+  final int duracionSegundos;
+
+  factory LeccionDto.fromJson(Map<String, Object?> json) {
+    return switch (json) {
+      {'id': String id, 'title': String titulo, 'duration_s': int segundos} =>
+        LeccionDto(id: id, titulo: titulo, duracionSegundos: segundos),
+      _ => throw FormatException('Lección con formato inesperado: $json'),
+    };
+  }
+
+  Leccion aDominio() => Leccion(id: id, titulo: titulo, minutos: (duracionSegundos / 60).round());
+}
+```
+
+El `switch` con un patrón de mapa comprueba a la vez que existan las claves y que tengan el tipo correcto. Si algo no encaja, lanza una `FormatException`, que es una `Exception` y se puede capturar. La alternativa habitual, `json['title'] as String`, lanza un `TypeError` cuando el campo falta, y un `TypeError` es un `Error`: como viste en el módulo 2, no se debería capturar. En el módulo 8 verás `json_serializable` y `freezed`, que generan este código; la separación entre DTO y dominio sigue igual.
+
+### Traducir errores a fallas del dominio
+
+En el módulo 2 usaste un `Resultado<T>` sellado con `Ok` y `Fallo`. En el repositorio encaja de forma natural, con un cambio: en vez de un `String`, el `Fallo` lleva una **falla del dominio**, también sellada, para que el Cubit pueda decidir qué mostrar con un `switch` exhaustivo:
+
+```dart
+sealed class Falla {
+  const Falla();
+}
+
+final class SinConexion extends Falla {
+  const SinConexion();
+}
+
+final class DatosInvalidos extends Falla {
+  const DatosInvalidos();
+}
+
+sealed class Resultado<T> {
+  const Resultado();
+}
+
+final class Ok<T> extends Resultado<T> {
+  const Ok(this.valor);
+  final T valor;
+}
+
+final class Fallo<T> extends Resultado<T> {
+  const Fallo(this.falla);
+  final Falla falla;
+}
+```
+
+Todo esto vive en el dominio. Las excepciones técnicas (`ExcepcionRed`, `DioException`, `FormatException`) viven en datos y mueren en el repositorio.
+
+<Nota tipo="clave">
+Excepciones o `Resultado` son dos estilos válidos para el contrato; en el ejercicio anterior el repositorio lanzaba `LeccionNoEncontrada`, que es una excepción del dominio. Lo que no es negociable es que ninguna excepción de infraestructura cruce el repositorio. Si el Cubit tiene un `on DioException`, la capa de datos se filtró hasta la presentación.
+</Nota>
+
+```flutter ejercicio id="m7l2-traducir" titulo="Combinar fuentes y traducir errores"
+import 'package:equatable/equatable.dart';
+
+// ---------- Dominio ----------
+class Leccion extends Equatable {
+  const Leccion({required this.id, required this.titulo, required this.minutos});
+
+  final String id;
+  final String titulo;
+  final int minutos;
+
+  @override
+  List<Object?> get props => [id, titulo, minutos];
+}
+
+sealed class Falla {
+  const Falla();
+}
+
+final class SinConexion extends Falla {
+  const SinConexion();
+}
+
+final class DatosInvalidos extends Falla {
+  const DatosInvalidos();
+}
+
+sealed class Resultado<T> {
+  const Resultado();
+}
+
+final class Ok<T> extends Resultado<T> {
+  const Ok(this.valor);
+  final T valor;
+}
+
+final class Fallo<T> extends Resultado<T> {
+  const Fallo(this.falla);
+  final Falla falla;
+}
+
+abstract interface class RepositorioLecciones {
+  Future<Resultado<List<Leccion>>> obtenerTodas();
+}
+
+// ---------- Datos ----------
+class ExcepcionRed implements Exception {
+  const ExcepcionRed(this.mensaje);
+  final String mensaje;
+}
+
+class LeccionDto {
+  const LeccionDto({required this.id, required this.titulo, required this.duracionSegundos});
+
+  final String id;
+  final String titulo;
+  final int duracionSegundos;
+
+  factory LeccionDto.fromJson(Map<String, Object?> json) {
+    return switch (json) {
+      {'id': String id, 'title': String titulo, 'duration_s': int segundos} =>
+        LeccionDto(id: id, titulo: titulo, duracionSegundos: segundos),
+      _ => throw FormatException('Lección con formato inesperado: $json'),
+    };
+  }
+
+  Leccion aDominio() => Leccion(id: id, titulo: titulo, minutos: (duracionSegundos / 60).round());
+}
+
+abstract interface class FuenteRemotaLecciones {
+  /// Lanza ExcepcionRed si no hay conexión.
+  Future<List<Map<String, Object?>>> obtenerJson();
+}
+
+abstract interface class CacheLecciones {
+  Future<List<Leccion>?> leer();
+  Future<void> guardar(List<Leccion> lecciones);
+}
+
+// Completa obtenerTodas:
+// 1. Pide el JSON a la fuente remota, conviértelo con LeccionDto.fromJson
+//    y aDominio, guárdalo en la caché y devuelve Ok.
+// 2. Si la fuente lanza ExcepcionRed: si la caché tiene lecciones, devuelve
+//    Ok con ellas; si está vacía o es null, Fallo(SinConexion()).
+// 3. Si el JSON no tiene el formato esperado (FormatException):
+//    Fallo(DatosInvalidos()), sin tocar la caché.
+class RepositorioLeccionesImpl implements RepositorioLecciones {
+  RepositorioLeccionesImpl({required this.remota, required this.cache});
+
+  final FuenteRemotaLecciones remota;
+  final CacheLecciones cache;
+
+  @override
+  Future<Resultado<List<Leccion>>> obtenerTodas() async {
+    final json = await remota.obtenerJson();
+    return Ok([for (final item in json) LeccionDto.fromJson(item).aDominio()]);
+  }
+}
+```
+
+```dart prueba para="m7l2-traducir"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+class RemotaFalsa implements FuenteRemotaLecciones {
+  RemotaFalsa({this.json = const [], this.error});
+
+  final List<Map<String, Object?>> json;
+  final Exception? error;
+
+  @override
+  Future<List<Map<String, Object?>>> obtenerJson() async {
+    if (error case final e?) throw e;
+    return json;
+  }
+}
+
+class CacheEnMemoria implements CacheLecciones {
+  CacheEnMemoria([this.guardadas]);
+
+  List<Leccion>? guardadas;
+
+  @override
+  Future<List<Leccion>?> leer() async => guardadas;
+
+  @override
+  Future<void> guardar(List<Leccion> lecciones) async => guardadas = lecciones;
+}
+
+const variables = Leccion(id: 'l1', titulo: 'Variables', minutos: 10);
+
+void main() {
+  test('convierte el JSON en lecciones y las guarda en la caché', () async {
+    final cache = CacheEnMemoria();
+    final repo = RepositorioLeccionesImpl(
+      remota: RemotaFalsa(json: [
+        {'id': 'l1', 'title': 'Variables', 'duration_s': 600},
+      ]),
+      cache: cache,
+    );
+
+    final resultado = await repo.obtenerTodas();
+
+    expect(resultado, isA<Ok<List<Leccion>>>());
+    expect((resultado as Ok<List<Leccion>>).valor, [variables]);
+    expect(cache.guardadas, [variables], reason: 'lo que llega de la red se guarda en la caché');
+  });
+
+  test('sin red y con caché, devuelve lo guardado', () async {
+    final repo = RepositorioLeccionesImpl(
+      remota: RemotaFalsa(error: const ExcepcionRed('sin conexión')),
+      cache: CacheEnMemoria([variables]),
+    );
+
+    final resultado = await repo.obtenerTodas();
+
+    expect(resultado, isA<Ok<List<Leccion>>>());
+    expect((resultado as Ok<List<Leccion>>).valor, [variables]);
+  });
+
+  test('sin red y sin caché, devuelve Fallo(SinConexion)', () async {
+    final repo = RepositorioLeccionesImpl(
+      remota: RemotaFalsa(error: const ExcepcionRed('sin conexión')),
+      cache: CacheEnMemoria(),
+    );
+
+    final resultado = await repo.obtenerTodas();
+
+    expect(resultado, isA<Fallo<List<Leccion>>>());
+    expect((resultado as Fallo<List<Leccion>>).falla, isA<SinConexion>());
+  });
+
+  test('sin red y con la caché vacía, también es SinConexion', () async {
+    final repo = RepositorioLeccionesImpl(
+      remota: RemotaFalsa(error: const ExcepcionRed('sin conexión')),
+      cache: CacheEnMemoria([]),
+    );
+
+    final resultado = await repo.obtenerTodas();
+
+    expect((resultado as Fallo<List<Leccion>>).falla, isA<SinConexion>());
+  });
+
+  test('un JSON mal formado devuelve Fallo(DatosInvalidos) y no toca la caché', () async {
+    final cache = CacheEnMemoria([variables]);
+    final repo = RepositorioLeccionesImpl(
+      remota: RemotaFalsa(json: [
+        {'id': 'l1', 'name': 'Variables'},
+      ]),
+      cache: cache,
+    );
+
+    final resultado = await repo.obtenerTodas();
+
+    expect(resultado, isA<Fallo<List<Leccion>>>());
+    expect((resultado as Fallo<List<Leccion>>).falla, isA<DatosInvalidos>());
+    expect(cache.guardadas, [variables]);
+  });
+}
+```
+
+```flutter solucion para="m7l2-traducir"
+import 'package:equatable/equatable.dart';
+
+// ---------- Dominio ----------
+class Leccion extends Equatable {
+  const Leccion({required this.id, required this.titulo, required this.minutos});
+
+  final String id;
+  final String titulo;
+  final int minutos;
+
+  @override
+  List<Object?> get props => [id, titulo, minutos];
+}
+
+sealed class Falla {
+  const Falla();
+}
+
+final class SinConexion extends Falla {
+  const SinConexion();
+}
+
+final class DatosInvalidos extends Falla {
+  const DatosInvalidos();
+}
+
+sealed class Resultado<T> {
+  const Resultado();
+}
+
+final class Ok<T> extends Resultado<T> {
+  const Ok(this.valor);
+  final T valor;
+}
+
+final class Fallo<T> extends Resultado<T> {
+  const Fallo(this.falla);
+  final Falla falla;
+}
+
+abstract interface class RepositorioLecciones {
+  Future<Resultado<List<Leccion>>> obtenerTodas();
+}
+
+// ---------- Datos ----------
+class ExcepcionRed implements Exception {
+  const ExcepcionRed(this.mensaje);
+  final String mensaje;
+}
+
+class LeccionDto {
+  const LeccionDto({required this.id, required this.titulo, required this.duracionSegundos});
+
+  final String id;
+  final String titulo;
+  final int duracionSegundos;
+
+  factory LeccionDto.fromJson(Map<String, Object?> json) {
+    return switch (json) {
+      {'id': String id, 'title': String titulo, 'duration_s': int segundos} =>
+        LeccionDto(id: id, titulo: titulo, duracionSegundos: segundos),
+      _ => throw FormatException('Lección con formato inesperado: $json'),
+    };
+  }
+
+  Leccion aDominio() => Leccion(id: id, titulo: titulo, minutos: (duracionSegundos / 60).round());
+}
+
+abstract interface class FuenteRemotaLecciones {
+  /// Lanza ExcepcionRed si no hay conexión.
+  Future<List<Map<String, Object?>>> obtenerJson();
+}
+
+abstract interface class CacheLecciones {
+  Future<List<Leccion>?> leer();
+  Future<void> guardar(List<Leccion> lecciones);
+}
+
+class RepositorioLeccionesImpl implements RepositorioLecciones {
+  RepositorioLeccionesImpl({required this.remota, required this.cache});
+
+  final FuenteRemotaLecciones remota;
+  final CacheLecciones cache;
+
+  @override
+  Future<Resultado<List<Leccion>>> obtenerTodas() async {
+    try {
+      final json = await remota.obtenerJson();
+      final lecciones = [for (final item in json) LeccionDto.fromJson(item).aDominio()];
+      await cache.guardar(lecciones);
+      return Ok(lecciones);
+    } on ExcepcionRed {
+      final guardadas = await cache.leer();
+      if (guardadas == null || guardadas.isEmpty) return const Fallo(SinConexion());
+      return Ok(guardadas);
+    } on FormatException {
+      return const Fallo(DatosInvalidos());
+    }
+  }
+}
+```
+
+La conversión ocurre dentro del `try`: si un elemento del JSON viene mal, la `FormatException` sale del `fromJson` y la captura el mismo bloque, antes de llegar a `cache.guardar`. Por eso la caché no se pisa con datos a medias.
+
+## Probar un Cubit con el repositorio falso
+
+Con el contrato en su sitio, el Cubit del módulo 6 recibe el repositorio por constructor y convierte cada `Resultado` en un estado. Para probarlo le pasas un falso que devuelve justo lo que la prueba necesita.
+
+```flutter ejercicio id="m7l2-cubit-falso" titulo="Un Cubit que consume el repositorio"
+import 'package:equatable/equatable.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+// ---------- Dominio ----------
+class Leccion extends Equatable {
+  const Leccion({required this.id, required this.titulo});
+
+  final String id;
+  final String titulo;
+
+  @override
+  List<Object?> get props => [id, titulo];
+}
+
+sealed class Falla {
+  const Falla();
+}
+
+final class SinConexion extends Falla {
+  const SinConexion();
+}
+
+final class DatosInvalidos extends Falla {
+  const DatosInvalidos();
+}
+
+sealed class Resultado<T> {
+  const Resultado();
+}
+
+final class Ok<T> extends Resultado<T> {
+  const Ok(this.valor);
+  final T valor;
+}
+
+final class Fallo<T> extends Resultado<T> {
+  const Fallo(this.falla);
+  final Falla falla;
+}
+
+abstract interface class RepositorioLecciones {
+  Future<Resultado<List<Leccion>>> obtenerTodas();
+}
+
+// ---------- Presentación ----------
+sealed class EstadoLecciones extends Equatable {
+  const EstadoLecciones();
+
+  @override
+  List<Object?> get props => [];
+}
+
+final class LeccionesInicial extends EstadoLecciones {
+  const LeccionesInicial();
+}
+
+final class LeccionesCargando extends EstadoLecciones {
+  const LeccionesCargando();
+}
+
+final class LeccionesListas extends EstadoLecciones {
+  const LeccionesListas(this.lecciones);
+  final List<Leccion> lecciones;
+
+  @override
+  List<Object?> get props => [lecciones];
+}
+
+final class LeccionesError extends EstadoLecciones {
+  const LeccionesError(this.mensaje);
+  final String mensaje;
+
+  @override
+  List<Object?> get props => [mensaje];
+}
+
+// Implementa cargar:
+// 1. Emite LeccionesCargando.
+// 2. Pide las lecciones al repositorio.
+// 3. Con Ok, emite LeccionesListas. Con Fallo, emite LeccionesError con:
+//    SinConexion   -> 'Sin conexión. Revisa tu red.'
+//    DatosInvalidos -> 'El servidor respondió algo inesperado.'
+//    Usa un switch sobre la falla: si mañana agregas otra, no compilará
+//    hasta que le des un mensaje.
+class LeccionesCubit extends Cubit<EstadoLecciones> {
+  LeccionesCubit(this._repositorio) : super(const LeccionesInicial());
+
+  final RepositorioLecciones _repositorio;
+
+  Future<void> cargar() async {}
+}
+```
+
+```dart prueba para="m7l2-cubit-falso"
+import 'package:bloc_test/bloc_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+class RepositorioFalso implements RepositorioLecciones {
+  RepositorioFalso(this.respuesta);
+
+  final Resultado<List<Leccion>> respuesta;
+
+  @override
+  Future<Resultado<List<Leccion>>> obtenerTodas() async => respuesta;
+}
+
+const variables = Leccion(id: 'l1', titulo: 'Variables');
+
+void main() {
+  blocTest<LeccionesCubit, EstadoLecciones>(
+    'con Ok emite cargando y luego las lecciones',
+    build: () => LeccionesCubit(RepositorioFalso(const Ok([variables]))),
+    act: (cubit) => cubit.cargar(),
+    expect: () => const [
+      LeccionesCargando(),
+      LeccionesListas([variables]),
+    ],
+  );
+
+  blocTest<LeccionesCubit, EstadoLecciones>(
+    'sin conexión emite el mensaje de red',
+    build: () => LeccionesCubit(RepositorioFalso(const Fallo(SinConexion()))),
+    act: (cubit) => cubit.cargar(),
+    expect: () => const [
+      LeccionesCargando(),
+      LeccionesError('Sin conexión. Revisa tu red.'),
+    ],
+  );
+
+  blocTest<LeccionesCubit, EstadoLecciones>(
+    'con datos inválidos emite el mensaje del servidor',
+    build: () => LeccionesCubit(RepositorioFalso(const Fallo(DatosInvalidos()))),
+    act: (cubit) => cubit.cargar(),
+    expect: () => const [
+      LeccionesCargando(),
+      LeccionesError('El servidor respondió algo inesperado.'),
+    ],
+  );
+}
+```
+
+```flutter solucion para="m7l2-cubit-falso"
+import 'package:equatable/equatable.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+// ---------- Dominio ----------
+class Leccion extends Equatable {
+  const Leccion({required this.id, required this.titulo});
+
+  final String id;
+  final String titulo;
+
+  @override
+  List<Object?> get props => [id, titulo];
+}
+
+sealed class Falla {
+  const Falla();
+}
+
+final class SinConexion extends Falla {
+  const SinConexion();
+}
+
+final class DatosInvalidos extends Falla {
+  const DatosInvalidos();
+}
+
+sealed class Resultado<T> {
+  const Resultado();
+}
+
+final class Ok<T> extends Resultado<T> {
+  const Ok(this.valor);
+  final T valor;
+}
+
+final class Fallo<T> extends Resultado<T> {
+  const Fallo(this.falla);
+  final Falla falla;
+}
+
+abstract interface class RepositorioLecciones {
+  Future<Resultado<List<Leccion>>> obtenerTodas();
+}
+
+// ---------- Presentación ----------
+sealed class EstadoLecciones extends Equatable {
+  const EstadoLecciones();
+
+  @override
+  List<Object?> get props => [];
+}
+
+final class LeccionesInicial extends EstadoLecciones {
+  const LeccionesInicial();
+}
+
+final class LeccionesCargando extends EstadoLecciones {
+  const LeccionesCargando();
+}
+
+final class LeccionesListas extends EstadoLecciones {
+  const LeccionesListas(this.lecciones);
+  final List<Leccion> lecciones;
+
+  @override
+  List<Object?> get props => [lecciones];
+}
+
+final class LeccionesError extends EstadoLecciones {
+  const LeccionesError(this.mensaje);
+  final String mensaje;
+
+  @override
+  List<Object?> get props => [mensaje];
+}
+
+class LeccionesCubit extends Cubit<EstadoLecciones> {
+  LeccionesCubit(this._repositorio) : super(const LeccionesInicial());
+
+  final RepositorioLecciones _repositorio;
+
+  Future<void> cargar() async {
+    emit(const LeccionesCargando());
+    final resultado = await _repositorio.obtenerTodas();
+    switch (resultado) {
+      case Ok(:final valor):
+        emit(LeccionesListas(valor));
+      case Fallo(:final falla):
+        emit(LeccionesError(_mensaje(falla)));
+    }
+  }
+
+  String _mensaje(Falla falla) => switch (falla) {
+        SinConexion() => 'Sin conexión. Revisa tu red.',
+        DatosInvalidos() => 'El servidor respondió algo inesperado.',
+      };
+}
+```
+
+El estado inicial es `LeccionesInicial` y no `LeccionesCargando` porque "todavía no pedí nada" no es lo mismo que "estoy pidiendo". Si el Cubit naciera en `LeccionesCargando`, una pantalla que olvidó llamar a `cargar` mostraría un indicador girando para siempre, y nada en el estado delataría el olvido. Recuerda además que un Cubit descarta un `emit` igual al estado actual (salvo el primero de su vida): dos `emit(const LeccionesCargando())` seguidos producen un solo estado.
+
+El Cubit traduce fallas a mensajes. ¿No debería hacerlo el repositorio? No: el texto que ve el usuario es una decisión de presentación (idioma, tono, si mostrar un botón de reintentar). El repositorio dice **qué** pasó; la presentación decide **cómo** contarlo.
+
+## mocktail: respuestas por prueba y verificación de llamadas
+
+El falso a mano tiene un límite: para cada combinación de respuestas necesitas otro campo o otra clase, y si quieres comprobar que el Cubit **no** llamó a un método, tienes que agregarle contadores. mocktail genera ese comportamiento por ti.
+
+```dart
+import 'package:mocktail/mocktail.dart';
+
+class RepositorioMock extends Mock implements RepositorioLecciones {}
+```
+
+Esa línea basta: `Mock` responde a cualquier método del contrato. Por defecto, un método sin configurar falla, así que en cada prueba dices qué debe devolver:
+
+```dart
+final repo = RepositorioMock();
+
+// Métodos que devuelven Future: thenAnswer con una función async.
+when(() => repo.obtenerTodas()).thenAnswer((_) async => const Ok([variables]));
+
+// Métodos síncronos: thenReturn.
+// when(() => reloj.ahora()).thenReturn(DateTime(2027, 1, 1));
+
+// Comprobar llamadas después de actuar.
+verify(() => repo.marcarCompletada('l1')).called(1);
+verifyNever(() => repo.obtenerTodas());
+```
+
+Tres detalles que causan errores al empezar:
+
+- `when` recibe una **función** (`() => repo.obtenerTodas()`), no la llamada directa.
+- Para un `Future` se usa `thenAnswer((_) async => valor)`. `thenReturn(Future.value(valor))` compila, pero mocktail lo rechaza al ejecutarse: "`thenReturn` should not be used to return a Future".
+- `any()` acepta cualquier argumento. Con tipos propios (no `String`, `int` ni similares) necesitas antes `registerFallbackValue(UnValorDeEseTipo())`.
+
+En el siguiente ejercicio el Cubit ya sabe cargar y tú agregas `completar`. La prueba usa mocktail: ábrela con "Ver la prueba que se aplica" y fíjate en cómo cada `blocTest` configura el mock y luego verifica qué métodos se llamaron.
+
+```flutter ejercicio id="m7l2-mocktail" titulo="Completar una lección (probado con mocktail)"
+import 'package:equatable/equatable.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+// ---------- Dominio ----------
+class Leccion extends Equatable {
+  const Leccion({required this.id, required this.titulo, this.completada = false});
+
+  final String id;
+  final String titulo;
+  final bool completada;
+
+  @override
+  List<Object?> get props => [id, titulo, completada];
+}
+
+sealed class Falla {
+  const Falla();
+}
+
+final class SinConexion extends Falla {
+  const SinConexion();
+}
+
+sealed class Resultado<T> {
+  const Resultado();
+}
+
+final class Ok<T> extends Resultado<T> {
+  const Ok(this.valor);
+  final T valor;
+}
+
+final class Fallo<T> extends Resultado<T> {
+  const Fallo(this.falla);
+  final Falla falla;
+}
+
+abstract interface class RepositorioLecciones {
+  Future<Resultado<List<Leccion>>> obtenerTodas();
+  Future<Resultado<Leccion>> marcarCompletada(String id);
+}
+
+// ---------- Presentación ----------
+sealed class EstadoLecciones extends Equatable {
+  const EstadoLecciones();
+
+  @override
+  List<Object?> get props => [];
+}
+
+final class LeccionesInicial extends EstadoLecciones {
+  const LeccionesInicial();
+}
+
+final class LeccionesCargando extends EstadoLecciones {
+  const LeccionesCargando();
+}
+
+final class LeccionesListas extends EstadoLecciones {
+  const LeccionesListas(this.lecciones);
+  final List<Leccion> lecciones;
+
+  @override
+  List<Object?> get props => [lecciones];
+}
+
+final class LeccionesError extends EstadoLecciones {
+  const LeccionesError(this.mensaje);
+  final String mensaje;
+
+  @override
+  List<Object?> get props => [mensaje];
+}
+
+class LeccionesCubit extends Cubit<EstadoLecciones> {
+  LeccionesCubit(this._repositorio) : super(const LeccionesInicial());
+
+  final RepositorioLecciones _repositorio;
+
+  Future<void> cargar() async {
+    emit(const LeccionesCargando());
+    final resultado = await _repositorio.obtenerTodas();
+    switch (resultado) {
+      case Ok(:final valor):
+        emit(LeccionesListas(valor));
+      case Fallo():
+        emit(const LeccionesError('No se pudieron cargar las lecciones.'));
+    }
+  }
+
+  // Implementa completar:
+  // - Llama a marcarCompletada(id) en el repositorio.
+  // - Con Ok, vuelve a cargar la lista (llama a cargar()).
+  // - Con Fallo, emite LeccionesError('No se pudo guardar tu progreso.')
+  //   y NO vuelvas a pedir la lista.
+  Future<void> completar(String id) async {}
+}
+```
+
+```dart prueba para="m7l2-mocktail"
+import 'package:bloc_test/bloc_test.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+class RepositorioMock extends Mock implements RepositorioLecciones {}
+
+const completada = Leccion(id: 'l1', titulo: 'Variables', completada: true);
+
+void main() {
+  late RepositorioMock repo;
+
+  setUp(() => repo = RepositorioMock());
+
+  blocTest<LeccionesCubit, EstadoLecciones>(
+    'al completar guarda y recarga la lista',
+    setUp: () {
+      when(() => repo.marcarCompletada('l1')).thenAnswer((_) async => const Ok(completada));
+      when(() => repo.obtenerTodas()).thenAnswer((_) async => const Ok([completada]));
+    },
+    build: () => LeccionesCubit(repo),
+    act: (cubit) => cubit.completar('l1'),
+    expect: () => const [
+      LeccionesCargando(),
+      LeccionesListas([completada]),
+    ],
+    verify: (_) {
+      verify(() => repo.marcarCompletada('l1')).called(1);
+      verify(() => repo.obtenerTodas()).called(1);
+    },
+  );
+
+  blocTest<LeccionesCubit, EstadoLecciones>(
+    'si guardar falla, emite el error y no recarga',
+    setUp: () {
+      when(() => repo.marcarCompletada(any())).thenAnswer((_) async => const Fallo(SinConexion()));
+    },
+    build: () => LeccionesCubit(repo),
+    act: (cubit) => cubit.completar('l1'),
+    expect: () => const [LeccionesError('No se pudo guardar tu progreso.')],
+    verify: (_) {
+      verifyNever(() => repo.obtenerTodas());
+    },
+  );
+}
+```
+
+```flutter solucion para="m7l2-mocktail"
+import 'package:equatable/equatable.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+// ---------- Dominio ----------
+class Leccion extends Equatable {
+  const Leccion({required this.id, required this.titulo, this.completada = false});
+
+  final String id;
+  final String titulo;
+  final bool completada;
+
+  @override
+  List<Object?> get props => [id, titulo, completada];
+}
+
+sealed class Falla {
+  const Falla();
+}
+
+final class SinConexion extends Falla {
+  const SinConexion();
+}
+
+sealed class Resultado<T> {
+  const Resultado();
+}
+
+final class Ok<T> extends Resultado<T> {
+  const Ok(this.valor);
+  final T valor;
+}
+
+final class Fallo<T> extends Resultado<T> {
+  const Fallo(this.falla);
+  final Falla falla;
+}
+
+abstract interface class RepositorioLecciones {
+  Future<Resultado<List<Leccion>>> obtenerTodas();
+  Future<Resultado<Leccion>> marcarCompletada(String id);
+}
+
+// ---------- Presentación ----------
+sealed class EstadoLecciones extends Equatable {
+  const EstadoLecciones();
+
+  @override
+  List<Object?> get props => [];
+}
+
+final class LeccionesInicial extends EstadoLecciones {
+  const LeccionesInicial();
+}
+
+final class LeccionesCargando extends EstadoLecciones {
+  const LeccionesCargando();
+}
+
+final class LeccionesListas extends EstadoLecciones {
+  const LeccionesListas(this.lecciones);
+  final List<Leccion> lecciones;
+
+  @override
+  List<Object?> get props => [lecciones];
+}
+
+final class LeccionesError extends EstadoLecciones {
+  const LeccionesError(this.mensaje);
+  final String mensaje;
+
+  @override
+  List<Object?> get props => [mensaje];
+}
+
+class LeccionesCubit extends Cubit<EstadoLecciones> {
+  LeccionesCubit(this._repositorio) : super(const LeccionesInicial());
+
+  final RepositorioLecciones _repositorio;
+
+  Future<void> cargar() async {
+    emit(const LeccionesCargando());
+    final resultado = await _repositorio.obtenerTodas();
+    switch (resultado) {
+      case Ok(:final valor):
+        emit(LeccionesListas(valor));
+      case Fallo():
+        emit(const LeccionesError('No se pudieron cargar las lecciones.'));
+    }
+  }
+
+  Future<void> completar(String id) async {
+    final resultado = await _repositorio.marcarCompletada(id);
+    switch (resultado) {
+      case Ok():
+        await cargar();
+      case Fallo():
+        emit(const LeccionesError('No se pudo guardar tu progreso.'));
+    }
+  }
+}
+```
+
+<Nota tipo="cuidado">
+Si en la segunda prueba olvidas configurar `marcarCompletada`, el mock devuelve `null` y la prueba falla con `type 'Null' is not a subtype of type 'Future<Resultado<Leccion>>'`. El mensaje no dice "falta un `when`", pero eso es lo que significa: cuando veas `Null` en una prueba con mocktail, revisa que cada método que el código llama esté configurado.
+</Nota>
+
+### ¿Falso o mock?
+
+| | Falso a mano | Mock (mocktail) |
+|---|---|---|
+| Comportamiento | Realista: guarda, busca, falla como el real | Solo lo que configuras en cada prueba |
+| Reutilización | Uno para todas las pruebas, también para demos | Se configura en cada prueba |
+| Comprobar llamadas | Necesitas contadores propios | `verify`, `verifyNever`, `called(n)` |
+| Cuándo | Repositorios que muchas pruebas usan igual | Casos puntuales: errores, "no se llamó", orden de llamadas |
+
+En un proyecto real conviven: un `RepositorioLeccionesEnMemoria` para las pruebas de widgets y de flujo, y mocks para las pruebas de Cubit que comprueban un camino concreto.
+
+<Quiz preguntas={[
+  {
+    p: "El servidor cambia el campo `title` por `name`. Con DTO y modelo de dominio separados, ¿qué tienes que cambiar?",
+    opciones: ["El DTO (su `fromJson`) y nada más", "El DTO, el Cubit y los widgets que muestran el título", "Solo los widgets"],
+    correcta: 0,
+    explicacion: "El modelo de dominio sigue teniendo `titulo`. El cambio queda contenido en la capa de datos."
+  },
+  {
+    p: "¿Dónde se debería capturar una `DioException` de la fuente remota?",
+    opciones: ["En el widget, para mostrar un `SnackBar`", "En el Cubit, con `on DioException`", "En el repositorio, que la traduce a una falla del dominio"],
+    correcta: 2,
+    explicacion: "El repositorio es la frontera. Más allá de él solo circulan tipos del dominio, así que el Cubit no sabe que dio existe."
+  },
+  {
+    p: "Quieres que el mock devuelva una lista en `Future<List<Leccion>> obtenerTodas()`. ¿Qué escribes?",
+    opciones: ["`when(repo.obtenerTodas()).thenReturn(lista);`", "`when(() => repo.obtenerTodas()).thenAnswer((_) async => lista);`", "`when(() => repo.obtenerTodas()).thenReturn(Future.value(lista));`"],
+    correcta: 1,
+    explicacion: "`when` recibe una función y los métodos que devuelven `Future` se configuran con `thenAnswer`. mocktail rechaza `thenReturn` con un Future."
+  },
+  {
+    p: "Tu falso en memoria guarda la lista del constructor tal cual: `_lecciones = iniciales`. ¿Qué puede pasar?",
+    opciones: ["Nada, Dart copia las listas al asignarlas", "Si la prueba modifica su lista después, el repositorio cambia también, porque comparten el mismo objeto", "No compila sin `List.of`"],
+    correcta: 1,
+    explicacion: "Las listas se pasan por referencia. Copiarla (`[...iniciales]`) desacopla el falso de quien lo creó."
+  },
+  {
+    p: "¿Quién convierte `SinConexion` en el texto \"Sin conexión. Revisa tu red.\"?",
+    opciones: ["El repositorio", "La fuente remota", "La presentación (el Cubit o el widget)"],
+    correcta: 2,
+    explicacion: "El repositorio informa qué pasó con un tipo del dominio. El texto, el idioma y el tono son decisiones de la interfaz."
+  }
+]} />

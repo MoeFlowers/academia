@@ -1,0 +1,174 @@
+---
+titulo: La academia en capas
+resumen: Reorganizas labs/ruta_flutter en features con data, domain y presentation. Un repositorio de contenido con una fuente en memoria, casos de uso para completar lecciones y obtener tarjetas de repaso, get_it como única raíz de composición, entornos y pruebas que sustituyen dependencias sin tocar los widgets.
+comando: flutter pub add get_it flutter_bloc -C labs/ruta_flutter
+criterios:
+  - "`lib/` tiene `main.dart`, `app/`, `core/` y `lib/features/` con dos features, `ruta` y `repaso`, cada una con sus carpetas `data`, `domain` y `presentation` (las que use), un barrel (`ruta.dart`, `repaso.dart`) y un `dependencias.dart`. `main.dart` no pasa de 15 líneas: lee el entorno, configura dependencias, espera `allReady` y llama a `runApp`."
+  - "`test/arquitectura_test.dart` recorre `lib/features/*/domain` y falla si algún archivo importa `package:flutter`, `package:get_it` o algo de `data/` o `presentation/`. Pasa."
+  - "El contrato `RepositorioContenido` vive en `features/ruta/domain` con `obtenerModulos()`, `marcarCompletada(idLeccion)` y `obtenerTarjetas(idLeccion)`. Su implementación en `data` usa una `FuenteContenidoMemoria` con los 13 módulos del lab 4, sus lecciones y al menos dos tarjetas por lección completada; ninguna otra clase fuera de `data` la nombra."
+  - "Los casos de uso `CompletarLeccion` y `ObtenerTarjetasPendientes` (este en `features/repaso/domain`, usando el contrato que exporta el barrel de `ruta`) tienen método `call` y se prueban con `test()` y un repositorio falso escrito a mano, sin Flutter ni get_it. `ObtenerTarjetasPendientes` solo devuelve tarjetas de lecciones completadas."
+  - "`grep -rn \"getIt\\|GetIt\" lib` solo encuentra resultados en `app/`, en los `dependencias.dart` de cada feature y en el `create` de los `BlocProvider` donde nace cada pantalla. Ningún widget, Cubit, caso de uso ni repositorio importa get_it."
+  - "El repositorio se registra con `registerLazySingleton<RepositorioContenido>` y cada Cubit con `registerFactory`. Abrir una pantalla, volver atrás y abrirla otra vez funciona sin \"Cannot emit new states after calling close\"."
+  - "`configurarDependencias(GetIt getIt, Entorno entorno)` registra una fuente distinta en `dev` (datos de muestra con progreso) y en `test` (vacía o controlada por la prueba). El entorno sale de `String.fromEnvironment('ENTORNO', defaultValue: 'dev')` y un nombre desconocido lanza un error. Una prueba con `GetIt.asNewInstance()` resuelve el repositorio y los Cubits en los dos entornos."
+  - "Una prueba de widgets registra un repositorio falso (por ejemplo, el módulo 7 con 2 de 5 lecciones), pinta la app, toca \"Completar\" en una lección y comprueba que el texto pasa a \"3 de 5 lecciones\". Los widgets no cambian para la prueba y cada prueba empieza con `await getIt.reset()`."
+  - "`flutter test` pasa con las pruebas del lab 4 (adaptadas a la nueva estructura) más las de este lab: arquitectura, los dos casos de uso, la configuración por entornos y la sustitución en widgets. `flutter analyze` no muestra avisos."
+---
+
+Hasta ahora `ruta_flutter` crecía por acumulación: los datos en `datos.dart`, las pantallas en la raíz de `lib/` y, si hiciste los laboratorios 5 y 6, rutas de go_router y un Cubit de progreso al lado. Funciona, pero el día que el contenido venga de una API vas a tocar pantallas que no tienen nada que ver con la red. En este laboratorio aplicas el módulo completo: separas la app en features con sus tres capas, metes el acceso al contenido detrás de un contrato, sacas las reglas a casos de uso y dejas que get_it arme todo desde un solo lugar. Al terminar, cambiar la fuente en memoria por una remota (módulo 8) será escribir una clase en `data` y cambiar una línea de registro.
+
+## Punto de partida
+
+Trabaja sobre `labs/ruta_flutter`. Antes de mover nada, ejecuta `flutter test` y comprueba que las pruebas del lab 4 pasan: son tu red de seguridad para la reorganización. Si mueves un archivo y una prueba se pone roja, sabes exactamente qué paso la rompió.
+
+```bash
+flutter pub add get_it flutter_bloc -C labs/ruta_flutter
+cd labs/ruta_flutter
+flutter test
+```
+
+Si ya tienes `flutter_bloc` por el lab 6, `pub add` solo actualiza la restricción. Sin conexión, agrega `--offline`.
+
+La estructura a la que llegas:
+
+```
+lib/
+  main.dart
+  app/
+    app.dart                      AppAcademia (MaterialApp o MaterialApp.router)
+    dependencias.dart             configurarDependencias(getIt, entorno)
+    entorno.dart                  enum Entorno con desdeNombre
+  core/
+    widgets/                      lo que usen las dos features, si hay algo
+  features/
+    ruta/
+      domain/
+        modulo.dart  leccion.dart  tarjeta.dart
+        repositorio_contenido.dart
+        completar_leccion.dart
+      data/
+        fuente_contenido.dart              contrato de la fuente
+        fuente_contenido_memoria.dart
+        repositorio_contenido_impl.dart
+      presentation/
+        ruta_cubit.dart  ruta_estado.dart
+        pantalla_ruta.dart  fila_modulo.dart  detalle_modulo.dart
+      dependencias.dart
+      ruta.dart                            barrel
+    repaso/
+      domain/obtener_tarjetas_pendientes.dart
+      presentation/repaso_cubit.dart  pantalla_repaso.dart
+      dependencias.dart
+      repaso.dart
+test/
+  arquitectura_test.dart
+  features/ruta/...  features/repaso/...
+  app/dependencias_test.dart
+```
+
+## Pasos sugeridos
+
+### 1. Mover sin cambiar
+
+Primero mueve los archivos que ya tienes a su carpeta, sin cambiar su contenido más allá de los imports. `Modulo` va a `features/ruta/domain/modulo.dart`; las pantallas y filas, a `features/ruta/presentation/`. Usa imports de paquete (`import 'package:ruta_flutter/features/ruta/domain/modulo.dart';`) en vez de rutas relativas largas: sobreviven mejor a los movimientos. Ejecuta `flutter test` después de cada movimiento.
+
+### 2. El dominio
+
+Amplía el dominio con lo que la app necesita saber, sin pensar todavía en de dónde sale:
+
+- `Leccion` con `id`, `titulo` y `completada`. `Modulo` pasa a tener una lista de lecciones, y `completadas` y `total` se calculan a partir de ella.
+- `Tarjeta` con `id`, `idLeccion`, `frente` y `reverso`.
+- El contrato:
+
+```dart
+abstract interface class RepositorioContenido {
+  Future<List<Modulo>> obtenerModulos();
+  Future<void> marcarCompletada(String idLeccion);
+  Future<List<Tarjeta>> obtenerTarjetas(String idLeccion);
+}
+```
+
+Usa `equatable` o `==` escrito a mano en las entidades si tus Cubits del módulo 6 comparan estados.
+
+### 3. La fuente en memoria y el repositorio
+
+En `data`, una `FuenteContenido` (contrato de la fuente) y su versión `FuenteContenidoMemoria`, que guarda los módulos en un mapa mutable. Agrega un `Future.delayed` de unos milisegundos a cada método: así la app se comporta como si hubiera red y las pantallas tienen que mostrar un estado de carga. El `RepositorioContenidoImpl` recibe la fuente por constructor y la usa; hoy parece una capa de más, pero es el lugar donde en el módulo 8 combinarás la fuente remota con una caché.
+
+La fuente en memoria se crea con los datos que le pases. Así el entorno `dev` le da los 13 módulos con progreso de muestra y el entorno `test` la crea vacía o con lo que necesite cada prueba.
+
+### 4. Casos de uso
+
+- `CompletarLeccion` en `features/ruta/domain`: recibe el repositorio, marca la lección y devuelve los módulos actualizados (o nada, y el Cubit vuelve a pedirlos; decide y sé consistente).
+- `ObtenerTarjetasPendientes` en `features/repaso/domain`: recibe un `RepositorioContenido` (importado del barrel `ruta.dart`, no de su carpeta interna), recorre los módulos y devuelve las tarjetas de las lecciones completadas.
+
+Pruébalos con `test()` y un `RepositorioContenidoFalso` escrito a mano en la carpeta de pruebas. Son Dart puro: si una de estas pruebas necesita `testWidgets` o get_it, algo se coló en el dominio.
+
+### 5. Cubits
+
+`RutaCubit` recibe `ObtenerModulos` (o el repositorio, si no quieres un caso de uso que solo delega; la lección 3 discute cuándo es ceremonia) y `CompletarLeccion`. `RepasoCubit` recibe `ObtenerTarjetasPendientes`. Los dos reciben todo por constructor; ninguno importa get_it.
+
+### 6. La raíz de composición
+
+Cada feature registra lo suyo y recibe el contenedor por parámetro:
+
+```dart
+// lib/features/repaso/dependencias.dart
+void registrarRepaso(GetIt getIt) {
+  getIt.registerFactory<ObtenerTarjetasPendientes>(() => ObtenerTarjetasPendientes(getIt()));
+  getIt.registerFactory<RepasoCubit>(() => RepasoCubit(getIt()));
+}
+```
+
+`app/dependencias.dart` decide la fuente según el entorno y llama a `registrarRuta` y `registrarRepaso`. `main.dart` queda así de corto:
+
+```dart
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  const nombre = String.fromEnvironment('ENTORNO', defaultValue: 'dev');
+  configurarDependencias(GetIt.instance, Entorno.desdeNombre(nombre));
+  await GetIt.instance.allReady();
+  runApp(const AppAcademia());
+}
+```
+
+Cada pantalla nace con su `BlocProvider(create: (_) => getIt<RutaCubit>()..cargar())`. Si usas go_router (módulo 5), ese `BlocProvider` va en el `builder` de la ruta.
+
+### 7. Pruebas
+
+La prueba de arquitectura es la regla de dependencias de la lección 1 convertida en algo que falla solo:
+
+```dart
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('domain no importa Flutter, get_it, data ni presentation', () {
+    const prohibidos = ['package:flutter/', 'package:get_it/', '/data/', '/presentation/'];
+    final archivos = Directory('lib/features')
+        .listSync(recursive: true)
+        .whereType<File>()
+        .where((archivo) => archivo.path.replaceAll(r'\', '/').contains('/domain/'));
+
+    final fugas = <String>[
+      for (final archivo in archivos)
+        for (final linea in archivo.readAsLinesSync())
+          if (linea.startsWith('import ') && prohibidos.any(linea.contains)) '${archivo.path}: $linea',
+    ];
+    expect(fugas, isEmpty);
+  });
+}
+```
+
+Para comprobar que funciona, agrega a propósito `import 'package:flutter/material.dart';` a un archivo de `domain`, ejecuta la prueba, mira la lista de fugas y quita el import.
+
+Para la prueba de widgets con sustitución, el patrón es el de la lección 4: `setUp` con `await getIt.reset()`, `configurarDependencias(getIt, Entorno.test)`, quitar el registro del repositorio con `unregister` y registrar el falso. Luego `pumpWidget(const AppAcademia())`, igual que en producción.
+
+## Pistas
+
+- En Windows, `File.path` usa barras invertidas (`lib/features\ruta\domain\modulo.dart`). Por eso la prueba de arquitectura normaliza con `replaceAll(r'\', '/')` antes de buscar `/domain/`.
+- Si una prueba falla con "Type RepositorioContenido is already registered inside GetIt", te falta el `await getIt.reset()` del `setUp`, o lo llamaste sin `await`.
+- Si al abrir una pantalla por segunda vez ves "Cannot emit new states after calling close", registraste su Cubit como singleton.
+- Si una prueba enciende `allowReassignment`, apágalo en el `tearDown`: `reset()` no lo hace.
+- Si el barrel de `ruta` exporta algo de `repaso` y el de `repaso` exporta algo de `ruta`, tienes un ciclo. La dependencia va en un solo sentido: `repaso` depende de `ruta`.
+- Las pruebas del lab 4 que hacían `pumpWidget(const RutaApp())` ahora necesitan las dependencias registradas. Un `setUp` común que configure el entorno `test` con los 13 módulos del lab 4 te evita repetirlo.
+- Los tiempos de `Future.delayed` en la fuente en memoria corren con el reloj falso de `testWidgets`: después de `pumpWidget`, usa `await tester.pump(const Duration(milliseconds: 50))` (o lo que hayas puesto) en vez de esperar tiempo real.
