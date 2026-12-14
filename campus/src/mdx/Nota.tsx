@@ -21,7 +21,7 @@ export function Nota({ tipo = 'clave', children }: { tipo?: keyof typeof etiquet
       )}
     >
       <p className={cn('mb-1 text-xs font-semibold', tipo === 'cuidado' ? 'text-err' : 'text-accent')}>{etiquetas[tipo]}</p>
-      <div className="[&_code]:font-mono [&_code]:text-[0.88em] [&_code]:text-ink [&_p+p]:mt-2">{children}</div>
+      <div className="[overflow-wrap:anywhere] [&_code]:font-mono [&_code]:text-[0.88em] [&_code]:text-ink [&_p+p]:mt-2">{children}</div>
     </aside>
   );
 }

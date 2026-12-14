@@ -6,6 +6,7 @@ import { toggleCheck, useProgress } from '@/progress/store';
 import { NoEncontrada } from './NoEncontrada';
 import { LessonBody } from '@/mdx/LessonBody';
 import { cn } from '@/lib/cn';
+import { inlineCode } from '@/lib/inline-code';
 
 export function LabPage() {
   const { ruta: rutaId, modulo: slug } = useParams();
@@ -77,7 +78,10 @@ export function LabPage() {
                   >
                     {on && <Check className="size-3.5" strokeWidth={3} />}
                   </span>
-                  <span className={cn('text-[0.9375rem]', on ? 'text-soft line-through' : 'text-ink')}>{c}</span>
+                  <span
+                    className={cn('min-w-0 text-[0.9375rem] [overflow-wrap:anywhere] [&_code]:font-mono [&_code]:text-[0.88em]', on ? 'text-soft line-through' : 'text-ink')}
+                    dangerouslySetInnerHTML={{ __html: inlineCode(c) }}
+                  />
                 </label>
               </li>
             );

@@ -8,6 +8,7 @@ import { today } from '@/lib/streak';
 import { rutas } from '@/content';
 import { nextLesson } from '@/content/curriculum';
 import { cn } from '@/lib/cn';
+import { inlineCode } from '@/lib/inline-code';
 
 const grades: { grade: Grade; label: string; key: string }[] = [
   { grade: 0, label: 'Otra vez', key: '1' },
@@ -151,15 +152,11 @@ function Face({
         {side === 'front' ? 'Pregunta' : 'Respuesta'} · {leccion}
       </p>
       <p
-        className="mt-4 flex-1 font-serif text-xl leading-relaxed text-ink [&_code]:font-mono [&_code]:text-[0.85em]"
-        dangerouslySetInnerHTML={{ __html: inline(text) }}
+        className="mt-4 flex-1 font-serif text-xl leading-relaxed text-ink [overflow-wrap:anywhere] [&_code]:font-mono [&_code]:text-[0.85em]"
+        dangerouslySetInnerHTML={{ __html: inlineCode(text, { breaks: true }) }}
       />
       {hint && <p className="mt-4 text-sm text-soft">{hint}</p>}
     </div>
   );
 }
 
-function inline(s: string) {
-  const esc = s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  return esc.replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\n/g, '<br>');
-}

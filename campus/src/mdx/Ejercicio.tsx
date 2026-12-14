@@ -182,8 +182,8 @@ function PanelView({ panel, esperado, matches, isFlutter }: { panel: Panel; espe
       if (isFlutter)
         return (
           <p className="text-soft">
-            Escribe el widget y pulsa Probar (o Ctrl + Enter). Una prueba de widgets lo monta con flutter test y revisa lo que
-            pinta. Tarda unos segundos.
+            Pulsa Probar (o Ctrl + Enter). Una prueba oculta ejecuta tu código con flutter test y te dice qué pasa y qué
+            falla. Tarda unos segundos.
           </p>
         );
       return (
@@ -325,7 +325,7 @@ function PruebasView({ result: r }: { result: FlutterTestResult }) {
       )}
       {r.status === 'ok' && (
         <p className="flex items-center gap-2 rounded-sm bg-ok-wash px-2.5 py-1.5 font-medium text-ok">
-          <Check className="size-4" aria-hidden /> Correcto: el widget pasa todas las pruebas.
+          <Check className="size-4" aria-hidden /> Correcto: tu código pasa todas las pruebas.
         </p>
       )}
     </div>

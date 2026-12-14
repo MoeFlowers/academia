@@ -4,6 +4,7 @@ import { Check, X } from 'lucide-react';
 import { useParams } from 'react-router';
 import { saveQuiz, useProgress } from '@/progress/store';
 import { cn } from '@/lib/cn';
+import { inlineCode } from '@/lib/inline-code';
 
 export interface Pregunta {
   p: string;
@@ -49,7 +50,7 @@ export function Quiz({ preguntas }: { preguntas: Pregunta[] }) {
           const chosen = answers[qi];
           return (
             <li key={qi}>
-              <p className="font-medium text-ink [&_code]:font-mono [&_code]:text-[0.88em]">
+              <p className="font-medium text-ink [overflow-wrap:anywhere] [&_code]:font-mono [&_code]:text-[0.88em]">
                 {qi + 1}. <span dangerouslySetInnerHTML={{ __html: inlineCode(q.p) }} />
               </p>
               <div className="mt-3 grid gap-2" role="group" aria-label={`Opciones de la pregunta ${qi + 1}`}>
@@ -67,7 +68,7 @@ export function Quiz({ preguntas }: { preguntas: Pregunta[] }) {
                       animate={reduce || !isChosen ? undefined : isRight ? { scale: [1, 1.015, 1] } : { x: [0, -4, 4, 0] }}
                       transition={{ duration: 0.28 }}
                       className={cn(
-                        'flex min-h-11 items-start gap-3 rounded-sm border px-3 py-2.5 text-left text-[0.9375rem] transition-colors',
+                        'flex min-h-11 min-w-0 items-start gap-3 rounded-sm border px-3 py-2.5 text-left text-[0.9375rem] transition-colors',
                         !reveal && 'border-line hover:border-accent hover:bg-accent-wash',
                         reveal && isRight && 'border-ok bg-ok-wash text-ink',
                         reveal && isChosen && !isRight && 'border-err bg-err-wash text-ink',
@@ -77,13 +78,13 @@ export function Quiz({ preguntas }: { preguntas: Pregunta[] }) {
                       <span className="mt-0.5 grid size-5 shrink-0 place-items-center font-mono text-xs text-soft" aria-hidden>
                         {reveal && isRight ? <Check className="size-4 text-ok" /> : reveal && isChosen ? <X className="size-4 text-err" /> : String.fromCharCode(97 + oi)}
                       </span>
-                      <span className="[&_code]:font-mono [&_code]:text-[0.88em]" dangerouslySetInnerHTML={{ __html: inlineCode(op) }} />
+                      <span className="min-w-0 [overflow-wrap:anywhere] [&_code]:font-mono [&_code]:text-[0.88em]" dangerouslySetInnerHTML={{ __html: inlineCode(op) }} />
                     </motion.button>
                   );
                 })}
               </div>
               {chosen !== null && (
-                <p className="mt-3 text-[0.9375rem] text-soft">
+                <p className="mt-3 text-[0.9375rem] text-soft [overflow-wrap:anywhere]">
                   <span className={cn('font-medium', chosen === q.correcta ? 'text-ok' : 'text-err')}>
                     {chosen === q.correcta ? 'Correcto. ' : 'No es esa. '}
                   </span>
@@ -112,8 +113,3 @@ export function Quiz({ preguntas }: { preguntas: Pregunta[] }) {
   );
 }
 
-/** Escapes HTML, then turns `code` into <code>. Content is ours, but escaping keeps it honest. */
-function inlineCode(s: string) {
-  const esc = s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  return esc.replace(/`([^`]+)`/g, '<code>$1</code>');
-}
