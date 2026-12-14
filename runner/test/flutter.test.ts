@@ -66,6 +66,28 @@ describe('parseJsonReporter', () => {
     expect(r.success).toBe(false);
   });
 
+  it('moves the framework failure report from prints into the test error', () => {
+    const banner = [
+      '══╡ EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK ╞══',
+      'The following TestFailure was thrown running a test:',
+      'Expected: exactly one matching candidate',
+      '',
+      'When the exception was thrown, this was the stack:',
+      '#4      main.<anonymous closure> (file:///C:/x/test/ejercicio_test.dart:15:5)',
+    ].join('\n');
+    const lines = [
+      '{"type":"testStart","test":{"id":4,"name":"suma uno"}}',
+      '{"type":"print","testID":4,"messageType":"print","message":"tocado"}',
+      JSON.stringify({ type: 'print', testID: 4, messageType: 'print', message: banner }),
+      JSON.stringify({ type: 'error', testID: 4, error: 'Test failed. See exception logs above.\nThe test description was: suma uno' }),
+      '{"type":"testDone","testID":4,"result":"failure","hidden":false}',
+      '{"type":"done","success":false}',
+    ].join('\n');
+    const r = parseJsonReporter(lines);
+    expect(r.prints).toEqual(['tocado']);
+    expect(r.tests[0].error).toBe('Expected: exactly one matching candidate');
+  });
+
   it('ignores hidden loading tests', () => {
     const lines = [
       '{"type":"testStart","test":{"id":1,"name":"loading x"}}',

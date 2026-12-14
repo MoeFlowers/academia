@@ -49,6 +49,7 @@ export function cleanTestError(raw: string): string {
 export function parseJsonReporter(output: string) {
   const names = new Map<number, string>();
   const errors = new Map<number, string[]>();
+  const reports = new Map<number, string[]>();
   const hidden = new Set<number>();
   const tests: FlutterTestCase[] = [];
   const prints: string[] = [];
@@ -70,9 +71,16 @@ export function parseJsonReporter(output: string) {
         names.set(t.id, t.name);
         break;
       }
-      case 'print':
-        prints.push(String(ev.message));
+      case 'print': {
+        const message = String(ev.message);
+        // The framework prints the real failure report and then sends a generic
+        // "See exception logs above" error event. Treat the report as the error.
+        if (message.includes('EXCEPTION CAUGHT BY FLUTTER TEST FRAMEWORK')) {
+          const id = ev.testID as number;
+          reports.set(id, [...(reports.get(id) ?? []), message]);
+        } else prints.push(message);
         break;
+      }
       case 'error': {
         const id = ev.testID as number;
         errors.set(id, [...(errors.get(id) ?? []), String(ev.error)]);
@@ -86,7 +94,8 @@ export function parseJsonReporter(output: string) {
           break;
         }
         const result = ev.result as FlutterTestCase['result'];
-        const err = errors.get(id)?.map(cleanTestError).join('\n\n');
+        const raw = reports.get(id) ?? errors.get(id);
+        const err = raw?.map(cleanTestError).join('\n\n');
         tests.push(err ? { name: names.get(id) ?? '?', result, error: err } : { name: names.get(id) ?? '?', result });
         break;
       }
