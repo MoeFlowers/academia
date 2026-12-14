@@ -1,0 +1,241 @@
+---
+titulo: El SDK y flutter doctor
+resumen: Qué trae el SDK de Flutter, cómo se versiona, cómo dejarlo en el PATH de Windows y cómo leer cada línea de flutter doctor.
+minutos: 20
+tarjetas:
+  - id: m0-dart-incluido
+    frente: "¿Hace falta instalar Dart aparte si ya tienes el SDK de Flutter?"
+    reverso: "No. El SDK de Flutter trae su propio Dart en `bin/cache/dart-sdk` y el comando `dart` de `flutter/bin` lo usa."
+  - id: m0-canal-stable
+    frente: "¿Qué canal de Flutter usas para aprender y para producción?"
+    reverso: "`stable`. Los otros canales (como `main`) reciben cambios antes de que estén probados."
+  - id: m0-path-windows
+    frente: "¿Qué carpeta va en el PATH de Windows para usar `flutter` y `dart`?"
+    reverso: "La carpeta `bin` del SDK, por ejemplo `C:\\src\\flutter\\bin`."
+  - id: m0-doctor-simbolos
+    frente: "En `flutter doctor`, ¿qué significan `[√]`, `[!]` y `[✗]`?"
+    reverso: "Listo, listo con avisos, y falta o está roto. Solo te preocupa lo que afecta a la plataforma que vas a usar."
+  - id: m0-visual-studio-cpp
+    frente: "¿Qué necesitas para compilar apps de escritorio Windows con Flutter?"
+    reverso: "Visual Studio (no VS Code) con la carga de trabajo \"Desktop development with C++\"."
+---
+
+Antes de escribir un widget necesitas saber qué instalaste y si está sano. Esta lección explica qué hay dentro del SDK de Flutter, cómo se versiona, cómo queda en el PATH de Windows y cómo leer `flutter doctor`, el comando que te dice qué plataformas puedes usar hoy y qué falta para las demás.
+
+## Qué trae el SDK
+
+El SDK de Flutter es un repositorio git clonado en tu disco (en esta máquina, `C:\src\flutter`). Las carpetas que te importan:
+
+| Carpeta | Qué contiene |
+|---|---|
+| `bin/` | Los comandos `flutter` y `dart` (en Windows, `flutter.bat` y `dart.bat`) |
+| `bin/cache/dart-sdk/` | El SDK de Dart completo: compilador, VM, `dart analyze`, `dart format`, pub |
+| `bin/cache/` | Además, los binarios del engine (C++) y las herramientas que se descargan al primer uso |
+| `packages/flutter/` | El código fuente del framework: `Text`, `Column`, `MaterialApp` están aquí, en Dart |
+
+<Nota tipo="clave">
+No instales Dart por separado. Flutter fija una versión exacta de Dart y la trae consigo; si tienes otro Dart en el PATH, puedes terminar compilando con una versión distinta de la que usa Flutter.
+</Nota>
+
+Como el framework es Dart puro, puedes abrir cualquier widget con "Ir a la definición" en el editor y leer cómo está hecho. Lo harás bastante en los módulos de widgets.
+
+## Versiones y canales
+
+Cada versión de Flutter lleva amarrada una versión de Dart, de DevTools y del engine. `flutter --version` te las muestra todas:
+
+```text
+Flutter 3.44.4 • channel stable • https://github.com/flutter/flutter.git
+Framework • revision ad70ec4617 (6 months ago) • 2026-06-24 11:07:06 -0700
+Engine • hash 700aebeca4c0... (revision a10d8ac38d) (5 months ago) • 2026-06-23 23:09:55.000Z
+Tools • Dart 3.12.2 • DevTools 2.57.0
+```
+
+Y `dart --version` confirma qué Dart responde en tu terminal:
+
+```text
+Dart SDK version: 3.12.2 (stable) (Tue Jun 9 01:11:39 2026 -0700) on "windows_x64"
+```
+
+Si las dos versiones de Dart no coinciden, hay otro Dart antes en el PATH.
+
+Flutter publica por **canales**. `flutter channel` lista el tuyo:
+
+- `stable`: se actualiza más o menos cada trimestre y es el que se usa para aprender y para producción. Es el de este curso.
+- `main`: lo último que entró al repositorio, sin garantías. Sirve para probar algo que todavía no llegó a stable.
+
+Para actualizar dentro del canal existe `flutter upgrade`. No lo corras a mitad de un proyecto sin motivo: cambia la versión de Dart y puede pedir ajustes en tus dependencias.
+
+```dart ejercicio id="m0l1-version" titulo="Leer la salida de flutter --version" esperado="Versión: 3.44.4\nCanal: stable"
+void main() {
+  const salida =
+      'Flutter 3.44.4 • channel stable • https://github.com/flutter/flutter.git';
+  // Separa la línea por ' • ' y extrae la versión y el canal.
+  // Imprime "Versión: ..." y luego "Canal: ..." en dos líneas.
+  print(salida);
+}
+```
+
+```dart solucion para="m0l1-version"
+void main() {
+  const salida =
+      'Flutter 3.44.4 • channel stable • https://github.com/flutter/flutter.git';
+  final partes = salida.split(' • ');
+  final version = partes[0].split(' ')[1];
+  final canal = partes[1].split(' ')[1];
+  print('Versión: $version');
+  print('Canal: $canal');
+}
+```
+
+## El PATH en Windows
+
+Para escribir `flutter` en cualquier terminal, la carpeta `bin` del SDK tiene que estar en la variable `Path` de tu usuario:
+
+1. Busca "Editar las variables de entorno de esta cuenta" en el menú Inicio.
+2. En **Variables de usuario**, edita `Path` y agrega `C:\src\flutter\bin` (o donde clonaste el SDK).
+3. Cierra y vuelve a abrir la terminal y el editor. Los procesos ya abiertos no ven el cambio.
+
+Para comprobar qué ejecutable responde:
+
+```bash
+# PowerShell
+Get-Command flutter, dart
+
+# cmd
+where flutter
+where dart
+```
+
+Las dos rutas deberían estar dentro de `C:\src\flutter\bin`.
+
+<Nota tipo="cuidado">
+No pongas el SDK en `C:\Program Files` ni en una ruta con espacios o acentos. `Program Files` pide permisos de administrador para escribir, y Flutter necesita escribir en `bin/cache` cada vez que descarga herramientas o se actualiza.
+</Nota>
+
+## flutter doctor
+
+`flutter doctor` revisa el SDK y cada herramienta externa que Flutter usa para compilar a cada plataforma. Una salida típica en Windows, en una instalación recién hecha:
+
+```text
+Doctor summary (to see all details, run flutter doctor -v):
+[√] Flutter (Channel stable, 3.44.4, on Microsoft Windows [Versión 10.0.26300], locale es-VE)
+[√] Windows Version (Windows 11 or higher, 26H2, 2009)
+[✗] Android toolchain - develop for Android devices
+    ✗ Unable to locate Android SDK.
+[√] Chrome - develop for the web
+[✗] Visual Studio - develop Windows apps
+    ✗ Visual Studio not installed; this is necessary to develop Windows apps.
+[√] Connected device (2 available)
+[√] Network resources
+```
+
+Cómo leer cada línea:
+
+| Línea | Qué revisa | Si falla |
+|---|---|---|
+| Flutter | El SDK, el canal y que `flutter` y `dart` salgan del mismo sitio | Revisa el PATH |
+| Windows Version | Que el sistema operativo esté soportado | Rara vez falla |
+| Android toolchain | Android SDK, herramientas de línea de comandos y licencias | Solo importa si vas a compilar para Android |
+| Chrome | Un navegador para el target web | Instala Chrome o usa `-d edge` |
+| Visual Studio | El compilador C++ de Microsoft para apps de escritorio Windows | Solo importa si vas a compilar para escritorio |
+| Connected device | Cuántos dispositivos ve Flutter ahora mismo | Conecta un teléfono o abre un emulador |
+| Network resources | Que puede llegar a pub.dev y a los servidores de descarga | Revisa proxy o red |
+
+Los símbolos: `[√]` listo, `[!]` funciona pero hay avisos (por ejemplo, licencias de Android sin aceptar), `[✗]` falta o está roto. Con `flutter doctor -v` ves cada comprobación con rutas y versiones, que es lo que necesitas cuando algo falla.
+
+<Nota tipo="dato">
+Un `[✗]` en Android o Visual Studio no te impide trabajar. Con Flutter y Chrome en `[√]` ya puedes correr cualquier app del curso en el navegador. Arregla las otras líneas solo cuando vayas a usar esa plataforma.
+</Nota>
+
+```dart ejercicio id="m0l1-doctor" titulo="Resumir flutter doctor" esperado="Bien: 4\nAvisos: 1\nErrores: 1\nRevisar: Android toolchain, Visual Studio"
+const lineas = [
+  '[√] Flutter (Channel stable, 3.44.4)',
+  '[√] Windows Version (Windows 11 or higher)',
+  '[✗] Android toolchain - develop for Android devices',
+  '[√] Chrome - develop for the web',
+  '[!] Visual Studio - develop Windows apps',
+  '[√] Connected device (2 available)',
+];
+
+void main() {
+  // 1. Cuenta cuántas líneas empiezan con [√], [!] y [✗].
+  // 2. Para las que no están en [√], guarda el nombre: el texto después
+  //    de "] " y antes de " - ".
+  // 3. Imprime "Bien: N", "Avisos: N", "Errores: N" y
+  //    "Revisar: nombre1, nombre2" en ese orden.
+  print(lineas.length);
+}
+```
+
+```dart solucion para="m0l1-doctor"
+const lineas = [
+  '[√] Flutter (Channel stable, 3.44.4)',
+  '[√] Windows Version (Windows 11 or higher)',
+  '[✗] Android toolchain - develop for Android devices',
+  '[√] Chrome - develop for the web',
+  '[!] Visual Studio - develop Windows apps',
+  '[√] Connected device (2 available)',
+];
+
+void main() {
+  var bien = 0;
+  var avisos = 0;
+  var errores = 0;
+  final revisar = <String>[];
+
+  for (final linea in lineas) {
+    if (linea.startsWith('[√]')) {
+      bien++;
+      continue;
+    }
+    if (linea.startsWith('[!]')) {
+      avisos++;
+    } else {
+      errores++;
+    }
+    revisar.add(linea.substring(4).split(' - ')[0]);
+  }
+
+  print('Bien: $bien');
+  print('Avisos: $avisos');
+  print('Errores: $errores');
+  print('Revisar: ${revisar.join(', ')}');
+}
+```
+
+## Siguientes pasos opcionales
+
+El target web ya funciona con Chrome o Edge. Cuando quieras las otras plataformas:
+
+- **Escritorio Windows**: instala Visual Studio (Community o Build Tools, no VS Code) con la carga de trabajo **Desktop development with C++** ("Desarrollo para el escritorio con C++"). Después, `flutter doctor` debería mostrar Visual Studio en `[√]` y `flutter devices` listará `windows`.
+- **Android**: instala Android Studio, que trae el Android SDK y el gestor de emuladores. Luego corre `flutter doctor --android-licenses` y acepta las licencias. Desde Android Studio creas emuladores, y `flutter emulators` los lista.
+- **iOS y macOS**: necesitan una Mac con Xcode. Desde Windows no se compilan.
+
+Ninguno de estos pasos hace falta para los módulos de Dart ni para los primeros de Flutter.
+
+<Quiz preguntas={[
+  {
+    p: "`flutter --version` dice Dart 3.12.2 y `dart --version` dice Dart 3.5.0. ¿Qué pasa?",
+    opciones: ["Es normal, Flutter usa dos versiones de Dart", "Hay otro Dart instalado que aparece antes en el PATH", "Hace falta correr `flutter upgrade`"],
+    correcta: 1,
+    explicacion: "El `dart` de `flutter/bin` siempre usa el Dart que trae el SDK. Si responde otra versión, la terminal está encontrando otro ejecutable primero."
+  },
+  {
+    p: "Agregaste `C:\\src\\flutter\\bin` al Path, pero la terminal abierta sigue diciendo que `flutter` no existe. ¿Qué haces?",
+    opciones: ["Reinstalar el SDK", "Cerrar y abrir la terminal (y el editor)", "Correr `flutter doctor`"],
+    correcta: 1,
+    explicacion: "Las variables de entorno se leen al abrir el proceso. Una terminal ya abierta conserva el Path viejo."
+  },
+  {
+    p: "`flutter doctor` muestra `[✗] Visual Studio` y `[√] Chrome`. ¿Puedes correr una app con `flutter run -d chrome`?",
+    opciones: ["Sí, el target web no necesita Visual Studio", "No, hasta que todas las líneas estén en verde", "Solo en modo release"],
+    correcta: 0,
+    explicacion: "Visual Studio solo hace falta para compilar apps de escritorio Windows. La web necesita Chrome o Edge."
+  },
+  {
+    p: "¿Qué instalas para compilar apps de escritorio Windows?",
+    opciones: ["La extensión de Flutter para VS Code", "Visual Studio con \"Desktop development with C++\"", "Android Studio"],
+    correcta: 1,
+    explicacion: "Flutter compila el runner de Windows con el toolchain C++ de Microsoft, que viene con Visual Studio, no con VS Code."
+  }
+]} />
