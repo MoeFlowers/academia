@@ -1,0 +1,622 @@
+---
+titulo: Accesibilidad
+resumen: Cómo ve tu app un lector de pantalla, cómo etiquetar y agrupar con Semantics, por qué los objetivos táctiles miden 48 px, cómo sobrevivir al texto al 200 % y cómo comprobarlo todo en las pruebas con meetsGuideline.
+minutos: 35
+tarjetas:
+  - id: m9-arbol-semantico
+    frente: "¿Qué lee un lector de pantalla en una app de Flutter?"
+    reverso: "El árbol semántico: un árbol paralelo al de widgets que describe cada elemento con etiqueta, rol (botón, casilla, encabezado), estado y acciones. Flutter se lo entrega a TalkBack, VoiceOver o al lector del sistema."
+  - id: m9-iconbutton-tooltip
+    frente: "¿Cómo le das nombre a un `IconButton` para el lector de pantalla?"
+    reverso: "Con `tooltip: 'Eliminar producto'`. Sirve a la vez de etiqueta accesible y de texto al mantener pulsado o pasar el ratón. Envolverlo en `Semantics(label: ...)` no etiqueta el nodo del botón."
+  - id: m9-exclude-merge
+    frente: "¿Qué diferencia hay entre `MergeSemantics` y `Semantics(excludeSemantics: true)`?"
+    reverso: "`MergeSemantics` junta las etiquetas de sus hijos en un solo nodo (\"Recordarme\" y la casilla se leen juntas). `excludeSemantics: true` descarta la semántica de los hijos y deja solo la `label` que tú escribes."
+  - id: m9-objetivo-48
+    frente: "¿Cuánto debe medir como mínimo un objetivo táctil y cómo lo compruebas en una prueba?"
+    reverso: "48 × 48 px lógicos en Android (44 × 44 en iOS). `await expectLater(tester, meetsGuideline(androidTapTargetGuideline));`"
+  - id: m9-texto-200
+    frente: "¿Cómo pruebas que una pantalla aguanta el texto al 200 %?"
+    reverso: "`tester.platformDispatcher.textScaleFactorTestValue = 2;` con `addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue)`, y luego `expect(tester.takeException(), isNull)` para atrapar desbordes."
+  - id: m9-contraste-wcag
+    frente: "¿Qué contraste mínimo pide WCAG AA para el texto?"
+    reverso: "4.5:1 para texto normal y 3:1 para texto grande (desde 18 pt, o 14 pt en negrita). `textContrastGuideline` lo comprueba en las pruebas."
+---
+
+Piensa en tres personas usando tu app: una que no ve y la recorre con el lector de pantalla del teléfono, otra que tiene el texto del sistema al doble de tamaño porque no lee bien la letra pequeña, y otra con temblor en las manos que no acierta a un ícono de 24 px. Si la app no las tiene en cuenta, no pueden usarla. Además de ser lo correcto, muchas empresas lo exigen por contrato: el estándar habitual es WCAG 2.1 nivel AA, y en la Unión Europea la Ley Europea de Accesibilidad se aplica desde junio de 2025 a productos como el comercio electrónico y la banca. En esta lección aprendes qué ve un lector de pantalla, cómo arreglar los cuatro problemas más comunes y cómo convertir cada arreglo en una prueba para que no vuelva a romperse.
+
+## Cómo ve tu app un lector de pantalla
+
+Un lector de pantalla (TalkBack en Android, VoiceOver en iOS y macOS, Narrador o NVDA en Windows) no ve píxeles. Recorre una lista de elementos con cuatro datos cada uno:
+
+- **Etiqueta**: qué es ("Eliminar producto", "Cien años de soledad").
+- **Rol**: botón, casilla, campo de texto, encabezado, imagen.
+- **Estado**: marcada, deshabilitada, seleccionada, valor actual.
+- **Acciones**: tocar, mantener pulsado, desplazar, aumentar.
+
+Flutter construye esa lista como un **árbol semántico**, paralelo al de widgets. Los widgets de Material ya aportan lo suyo: un `Text` da su texto como etiqueta, un `ElevatedButton` dice que es un botón y toma la etiqueta de su texto, un `Checkbox` informa si está marcado. Los problemas aparecen donde no hay texto: íconos, imágenes, gráficos, o widgets que tú armaste con `GestureDetector`.
+
+Para ver el árbol mientras desarrollas, activa `showSemanticsDebugger: true` en el `MaterialApp`: la pantalla muestra cada nodo con su etiqueta en lugar de la interfaz. Y prueba de verdad con TalkBack o VoiceOver al menos una vez por pantalla importante: es la forma más rápida de descubrir lo que falta.
+
+## Botones de solo ícono
+
+El error más común de todos: un `IconButton` con un ícono de papelera y nada más. TalkBack dice "Botón" y el usuario no sabe si borra, guarda o comparte.
+
+El arreglo es una línea: `tooltip`. Sirve a la vez como etiqueta accesible y como texto que aparece al mantener pulsado o al pasar el ratón por encima, así que también ayuda a quien ve la pantalla.
+
+```dart
+IconButton(
+  tooltip: 'Eliminar producto',
+  onPressed: eliminar,
+  icon: const Icon(Icons.delete_outline),
+)
+```
+
+<Nota tipo="cuidado">
+Envolver el botón en `Semantics(label: 'Eliminar', child: IconButton(...))` parece equivalente y no lo es: el `IconButton` crea su propio nodo de botón, y la etiqueta queda en un nodo de afuera que no es tocable. El lector sigue diciendo "Botón" sin nombre, y la prueba de etiquetas falla. En un `IconButton`, usa `tooltip`; en un ícono suelto que no es botón, `Icon(..., semanticLabel: '...')`.
+</Nota>
+
+### Probar las etiquetas
+
+`flutter_test` trae **guías** de accesibilidad que recorren el árbol semántico y fallan si algo no cumple. `labeledTapTargetGuideline` exige que todo elemento tocable tenga etiqueta:
+
+```dart
+testWidgets('todos los botones tienen nombre', (tester) async {
+  final semantica = tester.ensureSemantics();
+  await tester.pumpWidget(const MaterialApp(home: PantallaProducto()));
+  await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+  semantica.dispose();
+});
+```
+
+`tester.ensureSemantics()` garantiza que el árbol semántico se construya durante la prueba (en `testWidgets` ya viene activado por defecto, pero dejarlo explícito documenta que la prueba depende de él) y `dispose()` lo libera al final. Cuando falla, el mensaje dice qué nodo y dónde:
+
+```
+SemanticsNode#4(Rect.fromLTRB(0.0, 0.0, 48.0, 48.0), actions: [focus, tap], flags: [isButton, hasEnabledState, isEnabled, isFocusable]): expected tappable node to have semantic label, but none was found.
+```
+
+Para encontrar un elemento por lo que diría el lector, usa `find.bySemanticsLabel('Carrito, 3 productos')`. Ojo: el `tooltip` de un `IconButton` queda en el campo *tooltip* del nodo, no en *label*, así que a esos botones los encuentras con `find.byTooltip('Eliminar producto')`.
+
+```flutter ejercicio id="m9l3-etiqueta" titulo="Botones de solo ícono"
+import 'package:flutter/material.dart';
+
+// Un lector de pantalla dice "Botón" en los dos. Dales nombre:
+// el lápiz es "Editar producto" y la papelera, "Eliminar producto".
+class AccionesProducto extends StatelessWidget {
+  const AccionesProducto({super.key, required this.alEditar, required this.alEliminar});
+
+  final VoidCallback alEditar;
+  final VoidCallback alEliminar;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(onPressed: alEditar, icon: const Icon(Icons.edit_outlined)),
+        IconButton(onPressed: alEliminar, icon: const Icon(Icons.delete_outline)),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m9l3-etiqueta"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget pantalla({VoidCallback? alEliminar}) => MaterialApp(
+      home: Scaffold(
+        body: Center(
+          child: AccionesProducto(alEditar: () {}, alEliminar: alEliminar ?? () {}),
+        ),
+      ),
+    );
+
+void main() {
+  testWidgets('todos los botones tocables tienen etiqueta', (tester) async {
+    final semantica = tester.ensureSemantics();
+    await tester.pumpWidget(pantalla());
+    await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+    semantica.dispose();
+  });
+
+  testWidgets('el lápiz se llama "Editar producto" y la papelera "Eliminar producto"', (tester) async {
+    await tester.pumpWidget(pantalla());
+    expect(find.byTooltip('Editar producto'), findsOneWidget);
+    expect(find.byTooltip('Eliminar producto'), findsOneWidget);
+  });
+
+  testWidgets('la papelera sigue llamando a alEliminar', (tester) async {
+    var veces = 0;
+    await tester.pumpWidget(pantalla(alEliminar: () => veces++));
+    await tester.tap(find.byIcon(Icons.delete_outline));
+    expect(veces, 1);
+  });
+}
+```
+
+```flutter solucion para="m9l3-etiqueta"
+import 'package:flutter/material.dart';
+
+class AccionesProducto extends StatelessWidget {
+  const AccionesProducto({super.key, required this.alEditar, required this.alEliminar});
+
+  final VoidCallback alEditar;
+  final VoidCallback alEliminar;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        IconButton(
+          tooltip: 'Editar producto',
+          onPressed: alEditar,
+          icon: const Icon(Icons.edit_outlined),
+        ),
+        IconButton(
+          tooltip: 'Eliminar producto',
+          onPressed: alEliminar,
+          icon: const Icon(Icons.delete_outline),
+        ),
+      ],
+    );
+  }
+}
+```
+
+## Semantics: decir lo que la pantalla no dice
+
+Cuando el significado está en la composición y no en un texto, describe tú el elemento con `Semantics`. Sus propiedades más usadas:
+
+| Propiedad | Para qué |
+|---|---|
+| `label` | El texto que se lee |
+| `button: true` | Lo anuncia como botón |
+| `header: true` | Lo marca como encabezado (el usuario puede saltar de encabezado en encabezado) |
+| `value` | Un valor que cambia ("3 de 5 estrellas") |
+| `excludeSemantics: true` | Ignora la semántica de los hijos y deja solo la tuya |
+
+Y dos widgets vecinos:
+
+- **`MergeSemantics`** junta los hijos en un solo nodo. Una fila con una casilla y el texto "Recordarme" se lee como un único elemento ("Recordarme, casilla marcada") en lugar de dos paradas separadas, y la doble pulsación del lector sobre ese elemento activa la casilla. `CheckboxListTile` y `SwitchListTile` ya lo hacen por ti.
+- **`ExcludeSemantics`** oculta un subárbol: un ícono decorativo junto a un texto que ya dice lo mismo no necesita leerse dos veces.
+
+Un caso típico es el ícono del carrito con un contador. Sin ayuda, el lector se detiene en el ícono (sin nombre) y luego dice "3". Con `excludeSemantics`, una sola parada dice todo:
+
+```dart
+Semantics(
+  label: 'Carrito, 3 productos',
+  excludeSemantics: true,
+  child: const Badge(label: Text('3'), child: Icon(Icons.shopping_cart_outlined)),
+)
+```
+
+```flutter ejercicio id="m9l3-carrito" titulo="Un carrito que se entiende"
+import 'package:flutter/material.dart';
+
+// El lector de pantalla hoy solo dice el número del contador.
+// Haz que este widget se lea como un único elemento:
+// "Carrito, 1 producto" o "Carrito, N productos",
+// sin que el número suelto se lea aparte.
+class IconoCarrito extends StatelessWidget {
+  const IconoCarrito({super.key, required this.cantidad});
+
+  final int cantidad;
+
+  @override
+  Widget build(BuildContext context) {
+    return Badge(
+      label: Text('$cantidad'),
+      child: const Icon(Icons.shopping_cart_outlined),
+    );
+  }
+}
+```
+
+```dart prueba para="m9l3-carrito"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget pantalla(int cantidad) => MaterialApp(
+      home: Scaffold(body: Center(child: IconoCarrito(cantidad: cantidad))),
+    );
+
+void main() {
+  testWidgets('con 3 productos se lee "Carrito, 3 productos"', (tester) async {
+    final semantica = tester.ensureSemantics();
+    await tester.pumpWidget(pantalla(3));
+    expect(find.bySemanticsLabel('Carrito, 3 productos'), findsOneWidget);
+    semantica.dispose();
+  });
+
+  testWidgets('con 1 producto se lee en singular', (tester) async {
+    final semantica = tester.ensureSemantics();
+    await tester.pumpWidget(pantalla(1));
+    expect(find.bySemanticsLabel('Carrito, 1 producto'), findsOneWidget);
+    semantica.dispose();
+  });
+
+  testWidgets('el número del contador no se lee aparte', (tester) async {
+    final semantica = tester.ensureSemantics();
+    await tester.pumpWidget(pantalla(3));
+    expect(find.bySemanticsLabel('3'), findsNothing);
+    semantica.dispose();
+  });
+
+  testWidgets('el contador sigue visible', (tester) async {
+    await tester.pumpWidget(pantalla(3));
+    expect(find.text('3'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m9l3-carrito"
+import 'package:flutter/material.dart';
+
+class IconoCarrito extends StatelessWidget {
+  const IconoCarrito({super.key, required this.cantidad});
+
+  final int cantidad;
+
+  @override
+  Widget build(BuildContext context) {
+    final productos = cantidad == 1 ? '1 producto' : '$cantidad productos';
+    return Semantics(
+      label: 'Carrito, $productos',
+      excludeSemantics: true,
+      child: Badge(
+        label: Text('$cantidad'),
+        child: const Icon(Icons.shopping_cart_outlined),
+      ),
+    );
+  }
+}
+```
+
+## Objetivos táctiles de 48 px
+
+Un dedo no es un cursor: la zona de contacto mide unos 7 a 10 mm. Material pide que todo lo tocable mida al menos **48 × 48 px lógicos** (Apple pide 44 × 44), aunque el ícono que se ve sea más pequeño. Los componentes de Material ya lo cumplen: un `IconButton` mide 48 × 48 aunque su ícono mida 24, porque agrega relleno alrededor.
+
+El problema aparece con widgets armados a mano: un `GestureDetector` o un `InkWell` alrededor de un `Icon` mide lo que mide el ícono. Se ve bien en el diseño y en la práctica el usuario toca al lado.
+
+El arreglo habitual es no reinventar el botón: usa `IconButton`, que trae el tamaño, el efecto al tocar, el foco del teclado y el `tooltip`. Si de verdad necesitas un widget propio, envuélvelo en un `SizedBox` de 48 × 48 o en `ConstrainedBox(constraints: BoxConstraints(minWidth: 48, minHeight: 48))`.
+
+La guía para probarlo es `androidTapTargetGuideline` (y `iOSTapTargetGuideline` para 44 px):
+
+```
+SemanticsNode#4(Rect.fromLTRB(384.0, 284.0, 416.0, 316.0), actions: [focus, tap], flags: [isFocusable], label: "Cerrar", textDirection: ltr): expected tap target size of at least Size(48.0, 48.0), but found Size(32.0, 32.0)
+```
+
+<Nota tipo="dato">
+Las guías de tamaño ignoran los elementos pegados al borde de la pantalla, porque podrían seguir fuera de ella. Si la prueba pasa sospechosamente con un ícono diminuto, revisa que el widget no esté en la esquina (0, 0): en las pruebas, centra el widget con `Center`.
+</Nota>
+
+```flutter ejercicio id="m9l3-objetivo" titulo="Un botón de sumar demasiado pequeño"
+import 'package:flutter/material.dart';
+
+// El botón para sumar mide 20 x 20: difícil de acertar con el dedo.
+// Haz que el objetivo táctil mida al menos 48 x 48, sin perder su
+// nombre ("Sumar uno") ni su función.
+class FilaCantidad extends StatefulWidget {
+  const FilaCantidad({super.key});
+
+  @override
+  State<FilaCantidad> createState() => _FilaCantidadState();
+}
+
+class _FilaCantidadState extends State<FilaCantidad> {
+  var cantidad = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('Cantidad: $cantidad'),
+        GestureDetector(
+          onTap: () => setState(() => cantidad++),
+          child: const Icon(Icons.add_circle_outline, size: 20, semanticLabel: 'Sumar uno'),
+        ),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m9l3-objetivo"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget pantalla() => const MaterialApp(home: Scaffold(body: Center(child: FilaCantidad())));
+
+void main() {
+  testWidgets('el objetivo táctil mide al menos 48 x 48', (tester) async {
+    final semantica = tester.ensureSemantics();
+    await tester.pumpWidget(pantalla());
+    await expectLater(tester, meetsGuideline(androidTapTargetGuideline));
+    semantica.dispose();
+  });
+
+  testWidgets('el botón conserva una etiqueta', (tester) async {
+    final semantica = tester.ensureSemantics();
+    await tester.pumpWidget(pantalla());
+    await expectLater(tester, meetsGuideline(labeledTapTargetGuideline));
+    semantica.dispose();
+  });
+
+  testWidgets('tocar el ícono suma uno', (tester) async {
+    await tester.pumpWidget(pantalla());
+    await tester.tap(find.byIcon(Icons.add_circle_outline));
+    await tester.pump();
+    expect(find.text('Cantidad: 1'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m9l3-objetivo"
+import 'package:flutter/material.dart';
+
+class FilaCantidad extends StatefulWidget {
+  const FilaCantidad({super.key});
+
+  @override
+  State<FilaCantidad> createState() => _FilaCantidadState();
+}
+
+class _FilaCantidadState extends State<FilaCantidad> {
+  var cantidad = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text('Cantidad: $cantidad'),
+        IconButton(
+          tooltip: 'Sumar uno',
+          onPressed: () => setState(() => cantidad++),
+          icon: const Icon(Icons.add_circle_outline, size: 20),
+        ),
+      ],
+    );
+  }
+}
+```
+
+## Texto al 200 %
+
+En Android y en iOS el usuario puede agrandar el texto de todo el sistema, y Flutter lo respeta: cada `Text` se multiplica por la escala que da `MediaQuery.textScalerOf(context)`. Mucha gente usa 130 % o 150 %; WCAG pide que la app siga funcionando al 200 %.
+
+Lo que rompe una pantalla con texto grande casi siempre es una **altura fija**: una tarjeta con `SizedBox(height: 72)` pensada para dos líneas de 14 px. Al 200 % las líneas miden el doble y aparece el error que ya conoces del módulo 4, `A RenderFlex overflowed by 40 pixels on the bottom.` El arreglo es cambiar "mide 72" por "mide **al menos** 72": `ConstrainedBox(constraints: BoxConstraints(minHeight: 72))`, y dejar que el texto salte de línea.
+
+<Nota tipo="cuidado">
+La salida fácil es apagar la escala en toda la app con `textScaler: TextScaler.noScaling`. No lo hagas: quien necesita la letra grande deja de poder leer tu app. Si un diseño de verdad no aguanta escalas extremas, limita en vez de apagar: `MediaQuery.withClampedTextScaling(maxScaleFactor: 2, child: ...)` en el `builder` del `MaterialApp` respeta la escala del usuario hasta el 200 %.
+</Nota>
+
+En las pruebas, cambia la escala del sistema simulado y devuélvela al terminar:
+
+```dart
+tester.platformDispatcher.textScaleFactorTestValue = 2;
+addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+```
+
+Para un solo widget, también puedes envolverlo en `MediaQuery(data: MediaQueryData(textScaler: TextScaler.linear(2)), child: ...)`. Combínalo con el ancho de un teléfono (`tester.view.physicalSize`, lección 1): texto grande en pantalla angosta es la combinación que más desbordes encuentra.
+
+```flutter ejercicio id="m9l3-texto-200" titulo="Una tarjeta que aguanta texto grande"
+import 'package:flutter/material.dart';
+
+// Con el texto del sistema al 200 % esta tarjeta se desborda.
+// Haz que mida al menos 72 de alto (como hoy, con texto normal)
+// y que crezca cuando el texto lo necesite.
+// Conserva la Key('tarjeta') en el widget de afuera.
+class TarjetaLibro extends StatelessWidget {
+  const TarjetaLibro({super.key, required this.titulo, required this.autor});
+
+  final String titulo;
+  final String autor;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      key: const Key('tarjeta'),
+      height: 72,
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Row(
+            children: [
+              const Icon(Icons.menu_book_outlined),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(titulo, style: Theme.of(context).textTheme.titleMedium),
+                    Text(autor),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m9l3-texto-200"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget pantalla() => MaterialApp(
+      home: Scaffold(
+        body: ListView(
+          children: const [TarjetaLibro(titulo: 'Cien años de soledad', autor: 'Gabriel García Márquez')],
+        ),
+      ),
+    );
+
+Future<void> usarTelefono(WidgetTester tester) async {
+  tester.view.physicalSize = const Size(390, 844);
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.reset);
+}
+
+void main() {
+  testWidgets('con texto normal mide 72 de alto', (tester) async {
+    await usarTelefono(tester);
+    await tester.pumpWidget(pantalla());
+    expect(tester.takeException(), isNull);
+    expect(tester.getSize(find.byKey(const Key('tarjeta'))).height, 72);
+  });
+
+  testWidgets('con texto al 200 % no se desborda', (tester) async {
+    await usarTelefono(tester);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpWidget(pantalla());
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('con texto al 200 % la tarjeta crece', (tester) async {
+    await usarTelefono(tester);
+    tester.platformDispatcher.textScaleFactorTestValue = 2;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpWidget(pantalla());
+    expect(tester.takeException(), isNull);
+    expect(tester.getSize(find.byKey(const Key('tarjeta'))).height, greaterThan(72));
+  });
+}
+```
+
+```flutter solucion para="m9l3-texto-200"
+import 'package:flutter/material.dart';
+
+class TarjetaLibro extends StatelessWidget {
+  const TarjetaLibro({super.key, required this.titulo, required this.autor});
+
+  final String titulo;
+  final String autor;
+
+  @override
+  Widget build(BuildContext context) {
+    return ConstrainedBox(
+      key: const Key('tarjeta'),
+      constraints: const BoxConstraints(minHeight: 72),
+      child: Card(
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Row(
+            children: [
+              const Icon(Icons.menu_book_outlined),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Text(titulo, style: Theme.of(context).textTheme.titleMedium),
+                    Text(autor),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+```
+
+## Contraste
+
+El texto gris claro sobre blanco se ve elegante en el monitor del diseñador y es ilegible al sol o para alguien con baja visión. WCAG AA pide una relación de contraste de **4.5:1** para texto normal y **3:1** para texto grande (desde 18 pt, o 14 pt en negrita). Los colores que genera `ColorScheme.fromSeed` (módulo 5) ya cumplen en sus combinaciones previstas (`onSurface` sobre `surface`, `onPrimary` sobre `primary`); los problemas aparecen con colores escritos a mano.
+
+`textContrastGuideline` mide el contraste real de cada texto en pantalla contra lo que tiene detrás:
+
+```
+Expected contrast ratio of at least 4.5 but found 2.55 for a font size of 14.0.
+```
+
+```dart
+await expectLater(tester, meetsGuideline(textContrastGuideline));
+```
+
+Pruébalo en tema claro **y** oscuro: un gris que pasa sobre blanco puede fallar sobre el fondo oscuro. Y no comuniques nada solo con color: un campo con error en rojo necesita también el texto del error.
+
+## Orden de foco y teclado
+
+Quien usa teclado (o un lector de pantalla, o un control por interruptor) avanza con Tab de un elemento enfocable al siguiente. Por defecto Flutter sigue el orden de lectura: de arriba abajo y de izquierda a derecha, que casi siempre es lo correcto. Cuando no lo es (un formulario en dos columnas que debe recorrerse columna por columna, o un botón principal que debe recibir el foco antes que "Cancelar"), agrupa y ordena:
+
+```dart
+FocusTraversalGroup(
+  policy: OrderedTraversalPolicy(),
+  child: Column(
+    children: [
+      FocusTraversalOrder(
+        order: const NumericFocusOrder(2),
+        child: TextButton(onPressed: cancelar, child: const Text('Cancelar')),
+      ),
+      FocusTraversalOrder(
+        order: const NumericFocusOrder(1),
+        child: FilledButton(onPressed: pagar, child: const Text('Pagar')),
+      ),
+    ],
+  ),
+)
+```
+
+`FocusTraversalGroup` sin política también sirve sola: hace que Tab recorra todo un panel (la barra lateral de la lección 1, por ejemplo) antes de pasar al siguiente. Revisa además que el foco se vea: los componentes de Material dibujan un borde al recibir el foco del teclado; si cambias su estilo, no lo quites.
+
+## Lista de revisión para tu proyecto
+
+1. Todo botón de solo ícono lleva `tooltip`.
+2. Los elementos compuestos (contadores, tarjetas con varios textos) se leen como una sola frase con `Semantics` o `MergeSemantics`.
+3. Nada tocable mide menos de 48 × 48: usa los componentes de Material antes que `GestureDetector`.
+4. Ninguna tarjeta con texto tiene alto fijo; prueba cada pantalla al 200 % en 390 px de ancho.
+5. Contraste 4.5:1 en claro y en oscuro.
+6. Una prueba por pantalla con las cuatro guías: `androidTapTargetGuideline`, `iOSTapTargetGuideline`, `labeledTapTargetGuideline` y `textContrastGuideline`.
+
+Con esto cierras la parte multiplataforma del módulo. En la próxima lección empiezan las animaciones, y lo que viste aquí sigue valiendo: respeta `MediaQuery.disableAnimationsOf(context)` para quien pide menos movimiento.
+
+<Quiz preguntas={[
+  {
+    p: "Un `IconButton` con un ícono de papelera y sin más propiedades. ¿Qué dice TalkBack al llegar a él?",
+    opciones: ["\"Papelera, botón\", porque lee el nombre del ícono", "\"Botón\", sin nombre", "Nada, lo salta"],
+    correcta: 1,
+    explicacion: "Los íconos no tienen texto. Sin `tooltip`, el nodo es un botón sin etiqueta y `labeledTapTargetGuideline` lo marca."
+  },
+  {
+    p: "Envuelves un `IconButton` en `Semantics(label: 'Eliminar', child: ...)` y la prueba con `labeledTapTargetGuideline` sigue fallando. ¿Por qué?",
+    opciones: ["La guía no entiende `Semantics`, solo `tooltip`", "El `IconButton` crea su propio nodo de botón y la etiqueta quedó en un nodo de afuera que no es tocable", "Falta `tester.pumpAndSettle()`"],
+    correcta: 1,
+    explicacion: "La etiqueta no llega al nodo tocable. Con `tooltip` el propio botón queda etiquetado."
+  },
+  {
+    p: "Un `InkWell` alrededor de un `Icon` de 24 px con 4 px de relleno. ¿Cumple el mínimo de Android?",
+    opciones: ["Sí, el `InkWell` agranda la zona tocable a 48 px", "No, mide 32 × 32 y el mínimo es 48 × 48", "Sí, el mínimo de Android es 24 × 24"],
+    correcta: 1,
+    explicacion: "`InkWell` mide lo que mide su hijo. `IconButton` es el que agrega el relleno hasta 48 px."
+  },
+  {
+    p: "Una tarjeta de producto tiene `SizedBox(height: 80)` y con el texto al 200 % se desborda. ¿Cuál es el mejor arreglo?",
+    opciones: ["`textScaler: TextScaler.noScaling` en el `MaterialApp`", "Cambiar el alto fijo por `ConstrainedBox(constraints: BoxConstraints(minHeight: 80))`", "Poner `maxLines: 1` en todos los textos"],
+    correcta: 1,
+    explicacion: "Un mínimo conserva el diseño con texto normal y deja crecer la tarjeta. Apagar la escala o cortar todo a una línea esconde el contenido a quien necesita la letra grande."
+  },
+  {
+    p: "¿Qué relación de contraste pide WCAG AA para un texto de 14 px normal?",
+    opciones: ["3:1", "4.5:1", "7:1"],
+    correcta: 1,
+    explicacion: "4.5:1 para texto normal. 3:1 es para texto grande y 7:1 es el nivel AAA."
+  }
+]} />

@@ -1,0 +1,961 @@
+---
+titulo: Hero, transiciones de página y CustomPainter
+resumen: Un widget que vuela de una pantalla a otra con Hero, transiciones propias en go_router con CustomTransitionPage, y dibujo a mano con CustomPainter y Canvas hasta un anillo de progreso animado. Cierra con Rive y Lottie para animaciones hechas por diseño.
+minutos: 35
+tarjetas:
+  - id: m9-hero-tag
+    frente: "¿Qué necesita un `Hero` para volar entre dos pantallas?"
+    reverso: "Un `Hero` en cada ruta con el mismo `tag`, y que cada tag sea único dentro de su ruta. En una lista, el tag incluye el id del elemento: `'modulo-${m.numero}'`."
+  - id: m9-hero-duplicado
+    frente: "¿Qué significa `There are multiple heroes that share the same tag within a subtree`?"
+    reverso: "Que en una misma ruta hay dos `Hero` con el mismo tag (por ejemplo, un tag fijo dentro de un `itemBuilder`). Flutter no sabe cuál debe volar. Hazlo único con el id del elemento."
+  - id: m9-custom-transition-page
+    frente: "¿Cómo cambias la transición de una ruta en go_router?"
+    reverso: "Con `pageBuilder` en vez de `builder`, devolviendo un `CustomTransitionPage` con `key: state.pageKey`, el `child` y un `transitionsBuilder` que envuelve al hijo, por ejemplo en un `FadeTransition(opacity: animation, ...)`."
+  - id: m9-should-repaint
+    frente: "¿Qué debe devolver `shouldRepaint(oldDelegate)` en un `CustomPainter`?"
+    reverso: "`true` solo si cambió algún dato que afecta al dibujo (`oldDelegate.progreso != progreso || ...`). Siempre `true` repinta de más; siempre `false` deja el dibujo viejo en pantalla."
+  - id: m9-canvas-angulos
+    frente: "En `canvas.drawArc`, ¿dónde está el ángulo 0 y hacia dónde crece?"
+    reverso: "El 0 está a la derecha (las 3 en un reloj) y los ángulos crecen en sentido horario, en radianes. Para empezar arriba usas `-math.pi / 2`; una vuelta completa es `2 * math.pi`."
+---
+
+Las dos lecciones anteriores animaron widgets dentro de una pantalla. Esta cruza dos fronteras. La primera es entre pantallas: un avatar que sale de la lista y crece hasta el detalle con `Hero`, y transiciones de página propias en go_router. La segunda es la de los widgets que existen: cuando ningún widget dibuja lo que necesitas, como el anillo de progreso de cada módulo, tomas un pincel con `CustomPainter` y lo animas con el `AnimationController` de la lección 5. Al final verás dónde encajan Rive y Lottie, las herramientas para animaciones que vienen de un diseñador.
+
+## Hero: un widget que vuela entre rutas
+
+Tocas un módulo en la lista y su avatar crece y se desliza hasta su lugar en el detalle. El ojo sigue al avatar y entiende que la pantalla nueva habla de ese módulo. Eso es un `Hero`:
+
+```dart
+// En la lista
+Hero(
+  tag: 'modulo-${modulo.numero}',
+  child: CircleAvatar(child: Text('${modulo.numero}')),
+)
+
+// En el detalle
+Hero(
+  tag: 'modulo-${modulo.numero}',
+  child: CircleAvatar(radius: 64, child: Text('${modulo.numero}')),
+)
+```
+
+Cuando el `Navigator` pasa de una ruta a otra, busca los `Hero` de las dos rutas y empareja los que tienen el mismo `tag`. Durante la transición oculta los dos originales y dibuja una copia en una capa por encima de las pantallas (el `Overlay`) que va del tamaño y la posición del primero a los del segundo. Al volver atrás, hace el vuelo inverso. No escribes ni un controller: la animación usa la de la propia ruta.
+
+Funciona igual con `Navigator.push`, con `context.go` y con `context.push` de go_router, porque al final todos cambian rutas del mismo `Navigator`.
+
+### El tag tiene que ser único en cada ruta
+
+El error más común aparece en listas:
+
+```dart
+// Mal: todos los elementos tienen el mismo tag
+itemBuilder: (context, i) => ListTile(
+  leading: const Hero(tag: 'avatar', child: CircleAvatar()),
+),
+```
+
+Al navegar, Flutter no sabe cuál de los "avatar" debe volar y lanza:
+
+```
+There are multiple heroes that share the same tag within a subtree.
+Within each subtree for which heroes are to be animated (i.e. a PageRoute subtree), each Hero must
+have a unique non-null tag.
+In this case, multiple heroes had the following tag: m
+```
+
+(La última línea muestra tu tag; en esta ejecución era `m`.) La solución es incluir el id del elemento en el tag: `'modulo-${modulo.numero}'`. Lo mismo pasa si una pantalla muestra dos veces el mismo módulo, por ejemplo en "Destacados" y en la lista completa: los tags deben distinguirse (`'destacado-9'` y `'modulo-9'`).
+
+<Nota tipo="cuidado">
+Durante el vuelo, la copia vive en el `Overlay`, fuera del `Material` y del `Scaffold` de tu página. Un `Text` suelto dentro de un `Hero` vuela con el estilo de error de `MaterialApp`: letras rojas subrayadas en amarillo (en una prueba, el estilo del texto en pleno vuelo tiene `TextDecoration.underline`). Envuelve el hijo en `Material(type: MaterialType.transparency, child: ...)` o usa un widget que fije su propio estilo de texto, como `CircleAvatar`.
+</Nota>
+
+### flightShuttleBuilder
+
+Por defecto lo que vuela es el hijo del Hero de destino. Si la forma cambia mucho entre las dos pantallas (un ícono pequeño que pasa a ser una imagen con texto), puedes decidir qué se dibuja durante el vuelo con `flightShuttleBuilder`. Recibe la animación del vuelo, la dirección (ida o vuelta) y los contextos de los dos Hero, y devuelve el widget que vuela; un uso típico es un fundido cruzado entre el hijo de origen y el de destino. En la mayoría de las apps no lo necesitas: si el vuelo se ve raro, primero haz que los dos hijos se parezcan.
+
+```flutter ejercicio id="m9l6-hero" titulo="Del avatar en la lista al detalle"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+class Modulo {
+  const Modulo(this.numero, this.titulo);
+
+  final int numero;
+  final String titulo;
+}
+
+const modulos = [
+  Modulo(8, 'Datos y red'),
+  Modulo(9, 'Multiplataforma y animaciones'),
+  Modulo(10, 'Calidad'),
+];
+
+// La lista ya envuelve el avatar de cada módulo en un Hero con tag 'modulo-N'.
+// Haz que el avatar del detalle sea su pareja, para que vuele entre las dos pantallas.
+class AppModulos extends StatefulWidget {
+  const AppModulos({super.key});
+
+  @override
+  State<AppModulos> createState() => _AppModulosState();
+}
+
+class _AppModulosState extends State<AppModulos> {
+  late final GoRouter _router = GoRouter(
+    routes: [
+      GoRoute(
+        path: '/',
+        builder: (context, state) => const ListaModulos(),
+        routes: [
+          GoRoute(
+            path: 'modulo/:numero',
+            builder: (context, state) {
+              final numero = int.parse(state.pathParameters['numero']!);
+              return DetalleModulo(modulo: modulos.firstWhere((m) => m.numero == numero));
+            },
+          ),
+        ],
+      ),
+    ],
+  );
+
+  @override
+  void dispose() {
+    _router.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => MaterialApp.router(routerConfig: _router);
+}
+
+class ListaModulos extends StatelessWidget {
+  const ListaModulos({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('La Ruta')),
+      body: ListView(
+        children: [
+          for (final modulo in modulos)
+            ListTile(
+              leading: Hero(
+                tag: 'modulo-${modulo.numero}',
+                child: CircleAvatar(child: Text('${modulo.numero}')),
+              ),
+              title: Text(modulo.titulo),
+              onTap: () => context.go('/modulo/${modulo.numero}'),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class DetalleModulo extends StatelessWidget {
+  const DetalleModulo({super.key, required this.modulo});
+
+  final Modulo modulo;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(modulo.titulo)),
+      body: Center(
+        child: CircleAvatar(radius: 64, child: Text('${modulo.numero}')),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m9l6-hero"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('el detalle tiene un Hero con el mismo tag que la lista', (tester) async {
+    await tester.pumpWidget(const AppModulos());
+    await tester.tap(find.text('Multiplataforma y animaciones'));
+    await tester.pumpAndSettle();
+
+    final hero = find.byType(Hero);
+    expect(hero, findsOneWidget, reason: 'en el detalle debería haber un Hero');
+    expect(tester.widget<Hero>(hero).tag, 'modulo-9');
+    expect(find.descendant(of: hero, matching: find.text('9')), findsOneWidget);
+  });
+
+  testWidgets('durante la transición el avatar vuela', (tester) async {
+    await tester.pumpWidget(const AppModulos());
+    final inicio = tester.getCenter(find.text('9'));
+
+    await tester.tap(find.text('Multiplataforma y animaciones'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+
+    expect(find.text('9'), findsOneWidget,
+        reason: 'durante el vuelo solo se ve la copia que vuela; si ves dos, no hay pareja en el destino');
+    final enVuelo = tester.getCenter(find.text('9'));
+    expect(enVuelo.dx, greaterThan(inicio.dx));
+    expect(enVuelo.dy, greaterThan(inicio.dy));
+
+    await tester.pumpAndSettle();
+  });
+}
+```
+
+```flutter solucion para="m9l6-hero"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+class Modulo {
+  const Modulo(this.numero, this.titulo);
+
+  final int numero;
+  final String titulo;
+}
+
+const modulos = [
+  Modulo(8, 'Datos y red'),
+  Modulo(9, 'Multiplataforma y animaciones'),
+  Modulo(10, 'Calidad'),
+];
+
+class AppModulos extends StatefulWidget {
+  const AppModulos({super.key});
+
+  @override
+  State<AppModulos> createState() => _AppModulosState();
+}
+
+class _AppModulosState extends State<AppModulos> {
+  late final GoRouter _router = GoRouter(
+    routes: [
+      GoRoute(
+        path: '/',
+        builder: (context, state) => const ListaModulos(),
+        routes: [
+          GoRoute(
+            path: 'modulo/:numero',
+            builder: (context, state) {
+              final numero = int.parse(state.pathParameters['numero']!);
+              return DetalleModulo(modulo: modulos.firstWhere((m) => m.numero == numero));
+            },
+          ),
+        ],
+      ),
+    ],
+  );
+
+  @override
+  void dispose() {
+    _router.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => MaterialApp.router(routerConfig: _router);
+}
+
+class ListaModulos extends StatelessWidget {
+  const ListaModulos({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('La Ruta')),
+      body: ListView(
+        children: [
+          for (final modulo in modulos)
+            ListTile(
+              leading: Hero(
+                tag: 'modulo-${modulo.numero}',
+                child: CircleAvatar(child: Text('${modulo.numero}')),
+              ),
+              title: Text(modulo.titulo),
+              onTap: () => context.go('/modulo/${modulo.numero}'),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class DetalleModulo extends StatelessWidget {
+  const DetalleModulo({super.key, required this.modulo});
+
+  final Modulo modulo;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Text(modulo.titulo)),
+      body: Center(
+        child: Hero(
+          tag: 'modulo-${modulo.numero}',
+          child: CircleAvatar(radius: 64, child: Text('${modulo.numero}')),
+        ),
+      ),
+    );
+  }
+}
+```
+
+## Transiciones de página con go_router
+
+Con `builder`, go_router envuelve tu pantalla en un `MaterialPage` y usa la transición de la plataforma. Para elegir otra, cambias `builder` por `pageBuilder` y devuelves un `CustomTransitionPage`:
+
+```dart
+GoRoute(
+  path: 'ajustes',
+  pageBuilder: (context, state) => CustomTransitionPage<void>(
+    key: state.pageKey,
+    transitionDuration: const Duration(milliseconds: 300),
+    child: const PantallaAjustes(),
+    transitionsBuilder: (context, animation, secondaryAnimation, child) {
+      return FadeTransition(
+        opacity: CurveTween(curve: Easing.emphasizedDecelerate).animate(animation),
+        child: child,
+      );
+    },
+  ),
+)
+```
+
+El `transitionsBuilder` recibe dos animaciones que ya conoces de la lección 5. `animation` va de 0 a 1 cuando esta ruta entra (y de 1 a 0 cuando sale con `pop`). `secondaryAnimation` se mueve cuando **otra** ruta entra encima de esta, por si quieres que la de abajo también reaccione. El `key: state.pageKey` le permite al `Navigator` reconocer la página entre reconstrucciones; sin él, puede tratarla como una página nueva y repetir la transición.
+
+Para pantallas que no deben animarse (un cambio de pestaña en un `ShellRoute`, por ejemplo), go_router trae `NoTransitionPage`. Y si quieres la misma transición en toda la app, es más limpio configurar el `pageTransitionsTheme` del `ThemeData` que repetir `pageBuilder` en cada ruta.
+
+```flutter ejercicio id="m9l6-transicion" titulo="Una transición de fundido"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+// La ruta /ajustes usa la transición por defecto. Cámbiala por un fundido:
+// usa pageBuilder con un CustomTransitionPage de 300 ms cuyo transitionsBuilder
+// devuelva un FadeTransition con key: const Key('transicion') y opacity: animation.
+class AppAjustes extends StatefulWidget {
+  const AppAjustes({super.key});
+
+  @override
+  State<AppAjustes> createState() => _AppAjustesState();
+}
+
+class _AppAjustesState extends State<AppAjustes> {
+  late final GoRouter _router = GoRouter(
+    routes: [
+      GoRoute(
+        path: '/',
+        builder: (context, state) => Scaffold(
+          body: Center(
+            child: FilledButton(
+              onPressed: () => context.go('/ajustes'),
+              child: const Text('Abrir ajustes'),
+            ),
+          ),
+        ),
+        routes: [
+          GoRoute(
+            path: 'ajustes',
+            builder: (context, state) => const Scaffold(
+              body: Center(child: Text('Pantalla de ajustes')),
+            ),
+          ),
+        ],
+      ),
+    ],
+  );
+
+  @override
+  void dispose() {
+    _router.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => MaterialApp.router(routerConfig: _router);
+}
+```
+
+```dart prueba para="m9l6-transicion"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('a mitad de la transición, la pantalla va por la mitad del fundido', (tester) async {
+    await tester.pumpWidget(const AppAjustes());
+    await tester.tap(find.text('Abrir ajustes'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+
+    final fundido = find.byKey(const Key('transicion'));
+    expect(fundido, findsOneWidget, reason: 'no encuentro el FadeTransition con Key(\'transicion\')');
+    expect(tester.widget<FadeTransition>(fundido).opacity.value, closeTo(0.5, 0.01));
+  });
+
+  testWidgets('al terminar se ve la pantalla de ajustes', (tester) async {
+    await tester.pumpWidget(const AppAjustes());
+    await tester.tap(find.text('Abrir ajustes'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pantalla de ajustes'), findsOneWidget);
+    expect(tester.widget<FadeTransition>(find.byKey(const Key('transicion'))).opacity.value, 1.0);
+  });
+}
+```
+
+```flutter solucion para="m9l6-transicion"
+import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
+
+class AppAjustes extends StatefulWidget {
+  const AppAjustes({super.key});
+
+  @override
+  State<AppAjustes> createState() => _AppAjustesState();
+}
+
+class _AppAjustesState extends State<AppAjustes> {
+  late final GoRouter _router = GoRouter(
+    routes: [
+      GoRoute(
+        path: '/',
+        builder: (context, state) => Scaffold(
+          body: Center(
+            child: FilledButton(
+              onPressed: () => context.go('/ajustes'),
+              child: const Text('Abrir ajustes'),
+            ),
+          ),
+        ),
+        routes: [
+          GoRoute(
+            path: 'ajustes',
+            pageBuilder: (context, state) => CustomTransitionPage<void>(
+              key: state.pageKey,
+              transitionDuration: const Duration(milliseconds: 300),
+              child: const Scaffold(
+                body: Center(child: Text('Pantalla de ajustes')),
+              ),
+              transitionsBuilder: (context, animation, secondaryAnimation, child) {
+                return FadeTransition(
+                  key: const Key('transicion'),
+                  opacity: animation,
+                  child: child,
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    ],
+  );
+
+  @override
+  void dispose() {
+    _router.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => MaterialApp.router(routerConfig: _router);
+}
+```
+
+## CustomPainter: dibujar a mano
+
+Un anillo de progreso con el porcentaje en el centro, una gráfica de barras de las horas de estudio, una firma. Cuando lo que necesitas no es una composición de widgets sino trazos, usas `CustomPaint` con un `CustomPainter`:
+
+```dart
+CustomPaint(
+  size: const Size.square(100),
+  painter: AnilloPainter(progreso: 0.6, color: Colors.teal),
+)
+```
+
+Un `CustomPainter` tiene dos métodos: `paint`, que dibuja, y `shouldRepaint`, que decide si hace falta volver a dibujar.
+
+### paint: Canvas y Paint
+
+`paint(Canvas canvas, Size size)` recibe un lienzo y su tamaño. El origen `(0, 0)` está arriba a la izquierda, `x` crece hacia la derecha e `y` hacia abajo, como en el layout. Dos objetos hacen todo el trabajo: el `Canvas`, que sabe **qué** dibujar, y el `Paint`, que dice **cómo**.
+
+```dart
+@override
+void paint(Canvas canvas, Size size) {
+  final trazo = Paint()
+    ..style = PaintingStyle.stroke // solo el borde
+    ..strokeWidth = 4
+    ..strokeCap = StrokeCap.round
+    ..color = Colors.indigo;
+  final relleno = Paint()
+    ..style = PaintingStyle.fill // el interior (es el valor por defecto)
+    ..color = Colors.amber;
+
+  // Una línea de la esquina superior izquierda a la inferior derecha
+  canvas.drawLine(Offset.zero, Offset(size.width, size.height), trazo);
+
+  // Un círculo relleno en el centro
+  canvas.drawCircle(size.center(Offset.zero), 20, relleno);
+
+  // Un arco: rectángulo que lo contiene, ángulo inicial, ángulo barrido, si se une al centro
+  final caja = Rect.fromLTWH(10, 10, size.width - 20, size.height - 20);
+  canvas.drawArc(caja, -math.pi / 2, math.pi, false, trazo);
+
+  // Un camino libre: un triángulo
+  final triangulo = Path()
+    ..moveTo(size.width / 2, 0)
+    ..lineTo(size.width, size.height)
+    ..lineTo(0, size.height)
+    ..close();
+  canvas.drawPath(triangulo, trazo);
+}
+```
+
+Los ángulos van en radianes. El 0 está a la derecha (las 3 de un reloj) y crecen en sentido horario, así que "arriba" es `-math.pi / 2` y una vuelta completa es `2 * math.pi`. `drawArc` con `useCenter: false` dibuja solo la curva; con `true`, una porción de pastel.
+
+### shouldRepaint: cuándo volver a pintar
+
+Cada vez que el widget padre se reconstruye, crea un painter nuevo. Flutter llama entonces a `nuevo.shouldRepaint(viejo)` para decidir si vale la pena repintar. Tu trabajo es comparar los campos que afectan al dibujo:
+
+```dart
+@override
+bool shouldRepaint(AnilloPainter oldDelegate) =>
+    oldDelegate.progreso != progreso || oldDelegate.color != color;
+```
+
+Los dos errores posibles son opuestos. Devolver siempre `true` funciona pero repinta en cada reconstrucción aunque nada haya cambiado; en un painter caro dentro de una lista, se nota. Devolver siempre `false` es peor: el progreso cambia y el anillo sigue mostrando el valor viejo, porque Flutter nunca vuelve a llamar a `paint`. (La primera vez siempre pinta, y también cuando cambia el tamaño.)
+
+```flutter ejercicio id="m9l6-anillo" titulo="Un anillo con shouldRepaint correcto"
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+// AnilloPainter dibuja la pista gris, pero falta el arco del progreso y
+// shouldRepaint siempre devuelve true.
+// 1. Después del círculo, dibuja un arco con drawArc: el mismo centro y radio,
+//    empieza arriba (-math.pi / 2), barre 2 * math.pi * progreso, sin unir al
+//    centro, con trazo (stroke) de 8 px, extremos redondeados y el color recibido.
+// 2. shouldRepaint debe devolver true solo si cambió progreso o color.
+class AnilloPainter extends CustomPainter {
+  const AnilloPainter({required this.progreso, required this.color});
+
+  final double progreso;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final centro = size.center(Offset.zero);
+    final radio = size.shortestSide / 2 - 4;
+    final pista = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 8
+      ..color = const Color(0xFFE0E0E0);
+    canvas.drawCircle(centro, radio, pista);
+  }
+
+  @override
+  bool shouldRepaint(AnilloPainter oldDelegate) => true;
+}
+
+class AnilloProgreso extends StatelessWidget {
+  const AnilloProgreso({super.key, required this.progreso});
+
+  final double progreso;
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      key: const Key('anillo'),
+      size: const Size.square(100),
+      painter: AnilloPainter(
+        progreso: progreso,
+        color: Theme.of(context).colorScheme.primary,
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m9l6-anillo"
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+const azul = Color(0xFF1565C0);
+const verde = Color(0xFF2E7D32);
+
+void main() {
+  test('no repinta si el progreso y el color son iguales', () {
+    const nuevo = AnilloPainter(progreso: 0.5, color: azul);
+    expect(nuevo.shouldRepaint(const AnilloPainter(progreso: 0.5, color: azul)), isFalse);
+  });
+
+  test('repinta si cambia el progreso', () {
+    const nuevo = AnilloPainter(progreso: 0.6, color: azul);
+    expect(nuevo.shouldRepaint(const AnilloPainter(progreso: 0.5, color: azul)), isTrue);
+  });
+
+  test('repinta si cambia el color', () {
+    const nuevo = AnilloPainter(progreso: 0.5, color: verde);
+    expect(nuevo.shouldRepaint(const AnilloPainter(progreso: 0.5, color: azul)), isTrue);
+  });
+
+  testWidgets('dibuja la pista y un arco que empieza arriba', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Center(child: AnilloProgreso(progreso: 0.25))));
+
+    expect(
+      find.byKey(const Key('anillo')),
+      paints
+        ..circle(radius: 46)
+        ..arc(
+          startAngle: -math.pi / 2,
+          sweepAngle: math.pi / 2,
+          useCenter: false,
+          style: PaintingStyle.stroke,
+          strokeWidth: 8,
+          strokeCap: StrokeCap.round,
+        ),
+    );
+  });
+}
+```
+
+```flutter solucion para="m9l6-anillo"
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+class AnilloPainter extends CustomPainter {
+  const AnilloPainter({required this.progreso, required this.color});
+
+  final double progreso;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final centro = size.center(Offset.zero);
+    final radio = size.shortestSide / 2 - 4;
+    final pista = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 8
+      ..color = const Color(0xFFE0E0E0);
+    canvas.drawCircle(centro, radio, pista);
+
+    final arco = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 8
+      ..strokeCap = StrokeCap.round
+      ..color = color;
+    canvas.drawArc(
+      Rect.fromCircle(center: centro, radius: radio),
+      -math.pi / 2,
+      2 * math.pi * progreso,
+      false,
+      arco,
+    );
+  }
+
+  @override
+  bool shouldRepaint(AnilloPainter oldDelegate) =>
+      oldDelegate.progreso != progreso || oldDelegate.color != color;
+}
+
+class AnilloProgreso extends StatelessWidget {
+  const AnilloProgreso({super.key, required this.progreso});
+
+  final double progreso;
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      key: const Key('anillo'),
+      size: const Size.square(100),
+      painter: AnilloPainter(
+        progreso: progreso,
+        color: Theme.of(context).colorScheme.primary,
+      ),
+    );
+  }
+}
+```
+
+La prueba usa el matcher `paints` de `flutter_test`, que graba las llamadas al `Canvas` y las compara: primero un círculo de radio 46 (100 / 2 - 4) y después un arco con esos ángulos y ese trazo.
+
+## Animar lo que dibujas
+
+Un painter recibe datos y dibuja; no sabe nada de tiempo. Para animarlo, conectas el `AnimationController` de la lección 5 y le pasas el valor del fotograma. Hay dos formas.
+
+La que ya conoces: un `AnimatedBuilder` que crea un painter nuevo en cada fotograma. Con un `shouldRepaint` correcto, solo repinta cuando el valor cambió.
+
+```dart
+AnimatedBuilder(
+  animation: _controller,
+  builder: (context, child) => CustomPaint(
+    size: const Size.square(100),
+    painter: AnilloPainter(progreso: widget.progreso * _controller.value, color: color),
+  ),
+)
+```
+
+La más directa: pasar la animación al constructor del painter con `super(repaint: animacion)`. `CustomPaint` escucha ese `Listenable` y repinta en cada fotograma sin reconstruir ningún widget, la misma ventaja que tenían las transiciones frente a `AnimatedBuilder`:
+
+```dart
+class AnilloAnimadoPainter extends CustomPainter {
+  AnilloAnimadoPainter({required this.avance, required this.color}) : super(repaint: avance);
+
+  final Animation<double> avance;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // ... igual que antes, con avance.value en lugar de progreso
+  }
+
+  @override
+  bool shouldRepaint(AnilloAnimadoPainter oldDelegate) =>
+      oldDelegate.avance != avance || oldDelegate.color != color;
+}
+```
+
+Para el ejercicio usa la primera: así la prueba puede leer el `progreso` del painter a mitad de camino.
+
+```flutter ejercicio id="m9l6-anillo-animado" titulo="Un anillo que se llena al aparecer"
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+// AnilloPainter ya está terminado. AnilloAnimado dibuja el progreso final
+// de golpe. Haz que, al aparecer, se llene desde 0 hasta progreso en 600 ms,
+// de forma lineal:
+// 1. Conviértelo en StatefulWidget con SingleTickerProviderStateMixin.
+// 2. Crea un AnimationController de 600 ms y llama a forward() en initState.
+// 3. Con un AnimatedBuilder, pinta AnilloPainter(progreso: widget.progreso * valor).
+// 4. Conserva la Key('anillo') en el CustomPaint y libera el controller en dispose.
+class AnilloPainter extends CustomPainter {
+  const AnilloPainter({required this.progreso, required this.color});
+
+  final double progreso;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final centro = size.center(Offset.zero);
+    final radio = size.shortestSide / 2 - 4;
+    canvas.drawCircle(
+      centro,
+      radio,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 8
+        ..color = const Color(0xFFE0E0E0),
+    );
+    canvas.drawArc(
+      Rect.fromCircle(center: centro, radius: radio),
+      -math.pi / 2,
+      2 * math.pi * progreso,
+      false,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 8
+        ..strokeCap = StrokeCap.round
+        ..color = color,
+    );
+  }
+
+  @override
+  bool shouldRepaint(AnilloPainter oldDelegate) =>
+      oldDelegate.progreso != progreso || oldDelegate.color != color;
+}
+
+class AnilloAnimado extends StatelessWidget {
+  const AnilloAnimado({super.key, required this.progreso});
+
+  final double progreso;
+
+  @override
+  Widget build(BuildContext context) {
+    return CustomPaint(
+      key: const Key('anillo'),
+      size: const Size.square(100),
+      painter: AnilloPainter(
+        progreso: progreso,
+        color: Theme.of(context).colorScheme.primary,
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m9l6-anillo-animado"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget app() => const MaterialApp(home: Center(child: AnilloAnimado(progreso: 0.8)));
+
+double progresoPintado(WidgetTester tester) {
+  final pintura = tester.widget<CustomPaint>(find.byKey(const Key('anillo')));
+  return (pintura.painter! as AnilloPainter).progreso;
+}
+
+void main() {
+  testWidgets('empieza vacío y a los 300 ms va por la mitad', (tester) async {
+    await tester.pumpWidget(app());
+    expect(progresoPintado(tester), 0, reason: 'al aparecer el anillo debería estar vacío');
+
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(progresoPintado(tester), closeTo(0.4, 0.01));
+  });
+
+  testWidgets('al terminar muestra el progreso completo', (tester) async {
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    expect(progresoPintado(tester), closeTo(0.8, 0.0001));
+  });
+
+  testWidgets('salir a mitad de la animación no deja un ticker activo', (tester) async {
+    await tester.pumpWidget(app());
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pumpWidget(const SizedBox());
+  });
+}
+```
+
+```flutter solucion para="m9l6-anillo-animado"
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+class AnilloPainter extends CustomPainter {
+  const AnilloPainter({required this.progreso, required this.color});
+
+  final double progreso;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final centro = size.center(Offset.zero);
+    final radio = size.shortestSide / 2 - 4;
+    canvas.drawCircle(
+      centro,
+      radio,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 8
+        ..color = const Color(0xFFE0E0E0),
+    );
+    canvas.drawArc(
+      Rect.fromCircle(center: centro, radius: radio),
+      -math.pi / 2,
+      2 * math.pi * progreso,
+      false,
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 8
+        ..strokeCap = StrokeCap.round
+        ..color = color,
+    );
+  }
+
+  @override
+  bool shouldRepaint(AnilloPainter oldDelegate) =>
+      oldDelegate.progreso != progreso || oldDelegate.color != color;
+}
+
+class AnilloAnimado extends StatefulWidget {
+  const AnilloAnimado({super.key, required this.progreso});
+
+  final double progreso;
+
+  @override
+  State<AnilloAnimado> createState() => _AnilloAnimadoState();
+}
+
+class _AnilloAnimadoState extends State<AnilloAnimado> with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(vsync: this, duration: const Duration(milliseconds: 600))
+      ..forward();
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme.primary;
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (context, child) => CustomPaint(
+        key: const Key('anillo'),
+        size: const Size.square(100),
+        painter: AnilloPainter(progreso: widget.progreso * _controller.value, color: color),
+      ),
+    );
+  }
+}
+```
+
+En el laboratorio querrás también que el anillo anime cuando el progreso cambia (completas una lección y pasa de 3/6 a 4/6). Es el `didUpdateWidget` del módulo 4: si `oldWidget.progreso != widget.progreso`, guardas el valor actual como punto de partida y vuelves a lanzar `forward(from: 0)`. O, más corto, un `TweenAnimationBuilder` de la lección 4 que alimente al mismo painter.
+
+### RepaintBoundary
+
+Cuando algo se repinta 60 veces por segundo, Flutter repinta también lo que comparte su capa; envolver la parte animada en un `RepaintBoundary` le da su propia capa para que el resto de la pantalla no se repinte con ella (en el módulo 11 lo medirás con DevTools).
+
+## Rive y Lottie: animaciones de diseño
+
+Lo que has hecho en este módulo es animación escrita en código: ideal para interfaz (paneles, transiciones, progreso). Para ilustraciones animadas (una mascota que celebra cuando terminas un módulo, un ícono con movimiento elaborado) lo normal es que un diseñador la haga en su herramienta y tú la reproduzcas. Hay dos formatos habituales, y ninguno está instalado en el campus, así que los ejemplos de esta sección **no se ejecutan aquí**.
+
+**Lottie** reproduce animaciones exportadas de After Effects como JSON (con el plugin Bodymovin) o descargadas de LottieFiles. Con el paquete `lottie`:
+
+```dart
+// No ejecutable en el campus: requiere el paquete lottie y el archivo en assets.
+Lottie.asset(
+  'assets/animaciones/modulo_completado.json',
+  repeat: false,
+  width: 160,
+)
+```
+
+Es una película: la reproduces, la repites o la controlas con tu propio `AnimationController` (el widget acepta un `controller`). No reacciona a nada por sí sola.
+
+**Rive** usa su propio editor y su formato `.riv`, y su diferencia es la **máquina de estados**: el diseñador define estados (reposo, celebrando, triste) y entradas (un booleano, un número, un disparador), y desde Flutter cambias esas entradas para que la animación reaccione en tiempo real, por ejemplo al progreso del usuario. Se integra con el paquete `rive`, cuya API ha cambiado bastante entre versiones; si lo usas, sigue la documentación de la versión que instales en lugar de copiar ejemplos viejos.
+
+Regla práctica: si la animación comunica estado de la interfaz, escríbela en código (es accesible, se prueba y respeta "quitar animaciones" porque tú lo decides). Si es una ilustración, que venga de diseño en Lottie o Rive, y aun así respeta `MediaQuery.disableAnimationsOf` mostrando su fotograma final.
+
+<Quiz preguntas={[
+  {
+    p: "En una lista hecha con `ListView.builder`, cada fila tiene `Hero(tag: 'avatar', ...)`. Al tocar una fila, la app falla. ¿Por qué?",
+    opciones: ["`Hero` no funciona dentro de `ListView.builder`", "Todos los Hero de la ruta comparten el tag y Flutter no sabe cuál debe volar", "Falta un `flightShuttleBuilder`"],
+    correcta: 1,
+    explicacion: "Los tags tienen que ser únicos dentro de cada ruta. Inclúyele el id del elemento: `'avatar-${modulo.numero}'`."
+  },
+  {
+    p: "En un `CustomTransitionPage`, ¿qué animación usas para que la pantalla que entra aparezca con un fundido?",
+    opciones: ["`secondaryAnimation`", "`animation`", "Un `AnimationController` propio creado en la pantalla"],
+    correcta: 1,
+    explicacion: "`animation` va de 0 a 1 mientras esta ruta entra. `secondaryAnimation` se mueve cuando otra ruta entra encima de esta."
+  },
+  {
+    p: "Tu `AnilloPainter` tiene `shouldRepaint` que devuelve siempre `false`. Completas una lección y el progreso pasa de 0.5 a 0.6. ¿Qué ves?",
+    opciones: ["El anillo en 0.6", "El anillo sigue en 0.5", "Un error en consola"],
+    correcta: 1,
+    explicacion: "Flutter crea el painter nuevo, pregunta si debe repintar, recibe `false` y conserva el dibujo anterior. No hay error, solo un dibujo desactualizado."
+  },
+  {
+    p: "Quieres un arco que empiece arriba y recorra un cuarto de vuelta en sentido horario. ¿Qué ángulos le pasas a `drawArc`?",
+    opciones: ["Inicio `0`, barrido `math.pi / 2`", "Inicio `-math.pi / 2`, barrido `math.pi / 2`", "Inicio `math.pi / 2`, barrido `-math.pi / 2`"],
+    correcta: 1,
+    explicacion: "El ángulo 0 está a la derecha y los ángulos crecen en sentido horario. Arriba es `-math.pi / 2` y un cuarto de vuelta son `math.pi / 2` radianes."
+  }
+]} />

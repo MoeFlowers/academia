@@ -1,0 +1,587 @@
+---
+titulo: APIs nativas y platform channels
+resumen: Qué hay debajo de un plugin, cómo hablar con Kotlin y Swift mediante MethodChannel y EventChannel, cómo manejar PlatformException y MissingPluginException, cuándo usar Pigeon, FFI o importaciones condicionales, y cómo probarlo todo simulando el lado nativo.
+minutos: 35
+tarjetas:
+  - id: m9-plugin-por-dentro
+    frente: "¿Qué hay dentro de un plugin como `shared_preferences`?"
+    reverso: "Una API en Dart que envía mensajes por un platform channel, y una implementación por plataforma (Kotlin o Java en Android, Swift u Objective-C en iOS y macOS, Dart en web) que los recibe y llama a la API del sistema."
+  - id: m9-missing-plugin
+    frente: "¿Qué significa `MissingPluginException(No implementation found for method ... on channel ...)`?"
+    reverso: "Que nadie respondió en ese canal: el método no existe en esa plataforma (`result.notImplemented()`), el nombre del canal no coincide o agregaste un plugin con hot reload sin recompilar la app. Se arregla deteniendo la app y volviéndola a ejecutar, o capturando la excepción si la plataforma no lo soporta."
+  - id: m9-platform-exception
+    frente: "¿Qué diferencia hay entre `PlatformException` y `MissingPluginException`?"
+    reverso: "`PlatformException` es un error que el código nativo devolvió a propósito (`result.error(code, message, details)`): el método existe pero falló. `MissingPluginException` significa que el método no está implementado o el canal no tiene a nadie escuchando."
+  - id: m9-mock-canal
+    frente: "¿Cómo simulas el lado nativo de un `MethodChannel` en una prueba?"
+    reverso: "`TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(canal, (llamada) async => ...)`. Devuelve un valor o lanza `PlatformException`. En `tearDown`, vuelve a pasar `null` para quitarlo. Con `test()` hace falta `TestWidgetsFlutterBinding.ensureInitialized()`."
+  - id: m9-event-channel
+    frente: "¿Cuándo usas `EventChannel` en vez de `MethodChannel`?"
+    reverso: "Cuando el lado nativo envía valores por iniciativa propia y de forma continua (estado de carga, sensores, conectividad). Dart lo recibe como un `Stream` con `receiveBroadcastStream()`; `MethodChannel` es pregunta y respuesta."
+  - id: m9-codec-tipos
+    frente: "¿Qué tipos puedes enviar por un platform channel con el codec estándar?"
+    reverso: "`null`, `bool`, `int`, `double`, `String`, listas de bytes (`Uint8List` y similares), `List` y `Map` de esos tipos. Un objeto propio falla con `Invalid argument: Instance of '...'`: conviértelo a `Map` o usa Pigeon."
+---
+
+Hasta ahora todo lo que escribiste es Dart: Flutter dibuja cada píxel por su cuenta y no necesita al sistema operativo para mostrar un botón. Pero el nivel de batería, la cámara, la ubicación, las notificaciones o el lector de huellas son del sistema, y solo se piden en su idioma: Kotlin o Java en Android, Swift u Objective-C en iOS. En el módulo 8 usaste `shared_preferences` sin pensar en eso. En esta lección abres la caja: cómo cruza un mensaje de Dart al código nativo, qué errores aparecen en el cruce y cómo probar tu lado sin un teléfono.
+
+## Qué es un plugin por dentro
+
+Un plugin es un paquete con dos mitades:
+
+1. **Una API en Dart** que tu app importa, por ejemplo `SharedPreferences.getInstance()`.
+2. **Una implementación por plataforma**: una carpeta `android/` con Kotlin, una `ios/` o `darwin/` con Swift, y a veces código Dart para web o C++ para Windows.
+
+Entre las dos mitades viaja un mensaje por un **platform channel**: un canal con nombre (`plugins.flutter.io/shared_preferences`, por ejemplo) por el que Dart envía "llama al método `getAll`" y el lado nativo responde con un valor o con un error.
+
+Los plugins grandes están **federados**: un paquete que usas (`shared_preferences`), uno con la interfaz común (`shared_preferences_platform_interface`) y uno por plataforma (`shared_preferences_android`, `shared_preferences_foundation`, `shared_preferences_web`). Tú solo dependes del primero; él trae los demás. Si un paquete de pub.dev no tiene implementación para una plataforma, compila igual, pero la llamada falla en tiempo de ejecución allí.
+
+Cuando compilas la app, Flutter genera un `GeneratedPluginRegistrant` que registra el lado nativo de cada plugin. Eso tiene una consecuencia práctica:
+
+<Nota tipo="cuidado">
+El hot reload y el hot restart solo recargan Dart. Si agregas un plugin con `flutter pub add` y pulsas hot reload, el Dart nuevo intenta hablar con un lado nativo que no está compilado en la app, y obtienes `MissingPluginException`. Detén la app y vuelve a ejecutarla (`flutter run`). Es la causa de la mitad de las preguntas sobre ese error.
+</Nota>
+
+## MethodChannel: pregunta y respuesta
+
+`MethodChannel` es el canal que usarás casi siempre. Del lado de Dart:
+
+```dart
+import 'package:flutter/services.dart';
+
+class ServicioBateria {
+  ServicioBateria([this.canal = const MethodChannel('academia/bateria')]);
+
+  final MethodChannel canal;
+
+  Future<int> nivel() async {
+    final nivel = await canal.invokeMethod<int>('nivelBateria');
+    return nivel ?? (throw StateError('El lado nativo no devolvió un nivel'));
+  }
+}
+```
+
+Tres detalles:
+
+- **El nombre del canal** es un texto que tiene que coincidir exactamente en Dart y en el código nativo. La convención es `dominio/funcion` (`academia/bateria`). Un error de tipeo no da error de compilación: da `MissingPluginException` en tiempo de ejecución.
+- **`invokeMethod<T>` devuelve `Future<T?>`**: el lado nativo puede responder `null`. Decide qué hacer con ese caso en vez de usar `!`.
+- **El canal se inyecta por el constructor**, con un valor por defecto. Es lo mismo que hiciste con los repositorios en el módulo 7: el servicio no sabe si habla con Android, con iOS o con una prueba.
+
+### Los argumentos y el codec
+
+El segundo parámetro de `invokeMethod` son los argumentos. Pasan por un *codec* (`StandardMessageCodec`) que los convierte en bytes. Solo entiende `null`, `bool`, `int`, `double`, `String`, listas de bytes, `List` y `Map`. Un objeto tuyo falla al enviarse:
+
+```
+Invalid argument: Instance of 'Libro'
+```
+
+Conviértelo a `Map` antes (un `toJson()`, como en el módulo 8), o deja que Pigeon lo haga por ti (más abajo). Por convención, los argumentos van en un `Map` con nombres: `invokeMethod('activarAhorro', {'activo': true})`. Así el lado nativo los lee por nombre (`call.argument<Boolean>("activo")`) y agregar uno nuevo no rompe el orden.
+
+### El lado nativo
+
+En Android, el canal se registra en `MainActivity.kt`, dentro de `android/app/src/main/kotlin/...`:
+
+```kotlin
+class MainActivity : FlutterActivity() {
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "academia/bateria")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "nivelBateria" -> {
+                        val gestor = getSystemService(BATTERY_SERVICE) as BatteryManager
+                        val nivel = gestor.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                        if (nivel > 0) result.success(nivel)
+                        else result.error("NO_DISPONIBLE", "El sistema no informa el nivel", null)
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+    }
+}
+```
+
+En iOS, en `ios/Runner/AppDelegate.swift`. La plantilla de Flutter 3.44 registra los plugins en `didInitializeImplicitFlutterEngine`, y ahí mismo puedes crear tu canal:
+
+```swift
+func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+  GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
+
+  guard let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "Bateria") else { return }
+  let canal = FlutterMethodChannel(name: "academia/bateria", binaryMessenger: registrar.messenger())
+  canal.setMethodCallHandler { call, result in
+    guard call.method == "nivelBateria" else {
+      result(FlutterMethodNotImplemented)
+      return
+    }
+    let dispositivo = UIDevice.current
+    dispositivo.isBatteryMonitoringEnabled = true
+    if dispositivo.batteryState == .unknown {
+      result(FlutterError(code: "NO_DISPONIBLE", message: "El sistema no informa el nivel", details: nil))
+    } else {
+      result(Int(dispositivo.batteryLevel * 100))
+    }
+  }
+}
+```
+
+No necesitas escribir Kotlin o Swift a diario, pero sí leerlo cuando un plugin falla. Fíjate en que los dos lados tienen la misma forma: un manejador que mira `call.method` y responde **una sola vez** con uno de tres resultados:
+
+| Nativo | Lo que recibe Dart |
+|---|---|
+| `result.success(valor)` / `result(valor)` | El `Future` termina con `valor` |
+| `result.error(code, message, details)` / `result(FlutterError(...))` | `PlatformException` con esos datos |
+| `result.notImplemented()` / `result(FlutterMethodNotImplemented)` | `MissingPluginException` |
+
+El manejador corre en el hilo principal de la plataforma. Si el trabajo es pesado (leer un archivo grande), muévelo a otro hilo allí y responde al terminar; si no, la interfaz nativa se congela igual que si bloquearas el hilo de Dart.
+
+## Simular el lado nativo en las pruebas
+
+`flutter test` corre en tu computadora, sin Android ni iOS: no hay nadie al otro lado del canal. Si llamas a `invokeMethod` sin preparar nada, la prueba recibe el mismo error que una plataforma sin implementación:
+
+```
+MissingPluginException(No implementation found for method nivelBateria on channel academia/bateria)
+```
+
+Para probar tu servicio, registra un manejador falso en el mensajero de pruebas. Responde como lo haría el código nativo: devolviendo un valor o lanzando `PlatformException`.
+
+```dart
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const canal = MethodChannel('academia/bateria');
+  final mensajero = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  tearDown(() => mensajero.setMockMethodCallHandler(canal, null));
+
+  test('devuelve el nivel que informa la plataforma', () async {
+    mensajero.setMockMethodCallHandler(canal, (llamada) async {
+      if (llamada.method == 'nivelBateria') return 87;
+      return null;
+    });
+    expect(await ServicioBateria().nivel(), 87);
+  });
+}
+```
+
+`TestWidgetsFlutterBinding.ensureInitialized()` hace falta cuando usas `test()` en vez de `testWidgets()` (que ya lo hace). Sin él, la prueba falla con `Binding has not yet been initialized.` El `tearDown` quita el manejador para que no se filtre a la prueba siguiente.
+
+Es lo mismo que hace por dentro `SharedPreferences.setMockInitialValues`, que usaste en el módulo 8: el plugin trae su propio simulador del canal.
+
+```flutter ejercicio id="m9l2-bateria" titulo="Un servicio de batería"
+import 'package:flutter/services.dart';
+
+// Completa ServicioBateria usando su canal:
+// - nivel(): llama al método 'nivelBateria' y devuelve el entero.
+//   Si el lado nativo responde null, lanza un StateError.
+// - activarAhorro(bool activo): llama al método 'activarAhorro'
+//   con los argumentos {'activo': activo}.
+class ServicioBateria {
+  ServicioBateria([this.canal = const MethodChannel('academia/bateria')]);
+
+  final MethodChannel canal;
+
+  Future<int> nivel() async {
+    return 0;
+  }
+
+  Future<void> activarAhorro(bool activo) async {}
+}
+```
+
+```dart prueba para="m9l2-bateria"
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const canal = MethodChannel('academia/bateria');
+  final mensajero = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  final llamadas = <MethodCall>[];
+
+  setUp(() {
+    llamadas.clear();
+    mensajero.setMockMethodCallHandler(canal, (llamada) async {
+      llamadas.add(llamada);
+      if (llamada.method == 'nivelBateria') return 87;
+      return null;
+    });
+  });
+
+  tearDown(() => mensajero.setMockMethodCallHandler(canal, null));
+
+  test('nivel() pide nivelBateria y devuelve lo que responde la plataforma', () async {
+    expect(await ServicioBateria().nivel(), 87);
+    expect(llamadas.single.method, 'nivelBateria');
+  });
+
+  test('nivel() lanza StateError si la plataforma responde null', () async {
+    mensajero.setMockMethodCallHandler(canal, (llamada) async => null);
+    expect(ServicioBateria().nivel(), throwsStateError);
+  });
+
+  test('activarAhorro envía el argumento activo', () async {
+    await ServicioBateria().activarAhorro(true);
+    expect(llamadas.single.method, 'activarAhorro');
+    expect(llamadas.single.arguments, {'activo': true});
+  });
+}
+```
+
+```flutter solucion para="m9l2-bateria"
+import 'package:flutter/services.dart';
+
+class ServicioBateria {
+  ServicioBateria([this.canal = const MethodChannel('academia/bateria')]);
+
+  final MethodChannel canal;
+
+  Future<int> nivel() async {
+    final nivel = await canal.invokeMethod<int>('nivelBateria');
+    return nivel ?? (throw StateError('El lado nativo no devolvió un nivel'));
+  }
+
+  Future<void> activarAhorro(bool activo) async {
+    await canal.invokeMethod<void>('activarAhorro', {'activo': activo});
+  }
+}
+```
+
+## Los dos errores del cruce
+
+Un canal puede fallar de dos maneras, y conviene tratarlas distinto:
+
+- **`PlatformException`**: el método existe y el código nativo decidió fallar (permiso denegado, sensor apagado, sin espacio). Trae `code` (un texto estable para comparar, como `NO_DISPONIBLE` o `PERMISSION_DENIED`), `message` (para depurar, no para mostrar tal cual) y `details`. Su `toString()` es `PlatformException(NO_DISPONIBLE, El sistema no informa el nivel, null, null)`.
+- **`MissingPluginException`**: nadie respondió. En producción casi siempre significa "esta plataforma no tiene esa función" (una app de escritorio pidiendo la batería, o la web). Trátala como "función no disponible aquí", no como un error inesperado.
+
+El sitio para capturarlas es el servicio o el repositorio, no el widget: el resto de la app no debería saber qué es un platform channel. Como en el módulo 2, conviértelas en un resultado que el dominio entienda:
+
+```dart
+sealed class LecturaBateria {}
+
+class Nivel extends LecturaBateria {
+  Nivel(this.porcentaje);
+  final int porcentaje;
+}
+
+class NoDisponible extends LecturaBateria {
+  NoDisponible(this.motivo);
+  final String motivo;
+}
+
+class NoSoportado extends LecturaBateria {}
+```
+
+Un Cubit (módulo 6) recibe un `LecturaBateria` y el `switch` sobre la clase sellada obliga a la interfaz a decidir qué mostrar en los tres casos.
+
+<Nota tipo="clave">
+Captura las dos excepciones por separado y por su tipo (`on PlatformException catch (e)`, `on MissingPluginException`). Un `catch (e)` general también atraparía tus propios errores de programación, como un `TypeError` porque el nativo devolvió un `String` donde esperabas un `int` (`type 'String' is not a subtype of type 'int?' in type cast`), y los escondería detrás de un mensaje de "no disponible".
+</Nota>
+
+```flutter ejercicio id="m9l2-errores" titulo="Cuando la plataforma no responde"
+import 'package:flutter/services.dart';
+
+sealed class LecturaBateria {}
+
+class Nivel extends LecturaBateria {
+  Nivel(this.porcentaje);
+  final int porcentaje;
+}
+
+class NoDisponible extends LecturaBateria {
+  NoDisponible(this.motivo);
+  final String motivo;
+}
+
+class NoSoportado extends LecturaBateria {}
+
+// leer() hoy deja escapar las excepciones del canal. Haz que:
+// - con una respuesta normal devuelva Nivel(porcentaje);
+// - con PlatformException devuelva NoDisponible con el message
+//   de la excepción (o su code si message es null);
+// - con MissingPluginException devuelva NoSoportado().
+// Cualquier otro error debe seguir saliendo como excepción.
+class RepositorioBateria {
+  RepositorioBateria([this.canal = const MethodChannel('academia/bateria')]);
+
+  final MethodChannel canal;
+
+  Future<LecturaBateria> leer() async {
+    final nivel = await canal.invokeMethod<int>('nivelBateria');
+    return Nivel(nivel ?? 0);
+  }
+}
+```
+
+```dart prueba para="m9l2-errores"
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const canal = MethodChannel('academia/bateria');
+  final mensajero = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  tearDown(() => mensajero.setMockMethodCallHandler(canal, null));
+
+  test('con respuesta normal devuelve Nivel', () async {
+    mensajero.setMockMethodCallHandler(canal, (llamada) async => 64);
+    final lectura = await RepositorioBateria().leer();
+    expect(lectura, isA<Nivel>().having((n) => n.porcentaje, 'porcentaje', 64));
+  });
+
+  test('con PlatformException devuelve NoDisponible con el mensaje', () async {
+    mensajero.setMockMethodCallHandler(canal, (llamada) async {
+      throw PlatformException(code: 'NO_DISPONIBLE', message: 'Sensor apagado');
+    });
+    final lectura = await RepositorioBateria().leer();
+    expect(lectura, isA<NoDisponible>().having((n) => n.motivo, 'motivo', 'Sensor apagado'));
+  });
+
+  test('si la PlatformException no trae mensaje, usa el código', () async {
+    mensajero.setMockMethodCallHandler(canal, (llamada) async {
+      throw PlatformException(code: 'PERMISO_DENEGADO');
+    });
+    final lectura = await RepositorioBateria().leer();
+    expect(lectura, isA<NoDisponible>().having((n) => n.motivo, 'motivo', 'PERMISO_DENEGADO'));
+  });
+
+  test('sin implementación en la plataforma devuelve NoSoportado', () async {
+    // Sin manejador: nadie responde en el canal.
+    final lectura = await RepositorioBateria().leer();
+    expect(lectura, isA<NoSoportado>());
+  });
+
+  test('un error de tipos no se esconde', () async {
+    mensajero.setMockMethodCallHandler(canal, (llamada) async => 'ochenta');
+    expect(RepositorioBateria().leer(), throwsA(isA<TypeError>()));
+  });
+}
+```
+
+```flutter solucion para="m9l2-errores"
+import 'package:flutter/services.dart';
+
+sealed class LecturaBateria {}
+
+class Nivel extends LecturaBateria {
+  Nivel(this.porcentaje);
+  final int porcentaje;
+}
+
+class NoDisponible extends LecturaBateria {
+  NoDisponible(this.motivo);
+  final String motivo;
+}
+
+class NoSoportado extends LecturaBateria {}
+
+class RepositorioBateria {
+  RepositorioBateria([this.canal = const MethodChannel('academia/bateria')]);
+
+  final MethodChannel canal;
+
+  Future<LecturaBateria> leer() async {
+    try {
+      final nivel = await canal.invokeMethod<int>('nivelBateria');
+      return Nivel(nivel ?? 0);
+    } on PlatformException catch (e) {
+      return NoDisponible(e.message ?? e.code);
+    } on MissingPluginException {
+      return NoSoportado();
+    }
+  }
+}
+```
+
+## EventChannel: cuando el nativo habla primero
+
+`MethodChannel` es pregunta y respuesta. Algunas cosas cambian solas y quieres enterarte cada vez: el cargador se conecta, la conexión se pierde, el acelerómetro se mueve. Para eso está `EventChannel`, que Dart recibe como un `Stream` (módulo 3):
+
+```dart
+const eventos = EventChannel('academia/carga');
+
+Stream<String> estados() => eventos.receiveBroadcastStream().cast<String>();
+```
+
+Cuando el primer oyente se suscribe, el lado nativo recibe `onListen` y empieza a enviar valores con `events.success(valor)` (o `events.error(...)`, que llega como `PlatformException` en el stream). Cuando el último oyente cancela, recibe `onCancel` y debe dejar de escuchar al sistema. Por eso importa cancelar la suscripción en el `close` de tu Cubit: si no, el sensor sigue encendido y gasta batería.
+
+En las pruebas, el mensajero tiene un simulador para streams:
+
+```dart
+mensajero.setMockStreamHandler(
+  const EventChannel('academia/carga'),
+  MockStreamHandler.inline(
+    onListen: (argumentos, eventos) {
+      eventos.success('cargando');
+      eventos.success('llena');
+      eventos.endOfStream();
+    },
+  ),
+);
+```
+
+```flutter ejercicio id="m9l2-eventos" titulo="El estado del cargador como Stream"
+import 'package:flutter/services.dart';
+
+enum EstadoCarga { cargando, descargando, llena, desconocido }
+
+// cambios() debe escuchar el EventChannel y convertir cada texto
+// en un EstadoCarga: 'cargando', 'descargando' y 'llena' a su valor;
+// cualquier otro texto, a EstadoCarga.desconocido.
+class MonitorCarga {
+  MonitorCarga([this.canal = const EventChannel('academia/carga')]);
+
+  final EventChannel canal;
+
+  Stream<EstadoCarga> cambios() {
+    return const Stream.empty();
+  }
+}
+```
+
+```dart prueba para="m9l2-eventos"
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const canal = EventChannel('academia/carga');
+  final mensajero = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+  tearDown(() => mensajero.setMockStreamHandler(canal, null));
+
+  void simularEventos(List<String> textos) {
+    mensajero.setMockStreamHandler(
+      canal,
+      MockStreamHandler.inline(onListen: (argumentos, eventos) {
+        for (final texto in textos) {
+          eventos.success(texto);
+        }
+        eventos.endOfStream();
+      }),
+    );
+  }
+
+  test('convierte los textos de la plataforma en EstadoCarga', () async {
+    simularEventos(['descargando', 'cargando', 'llena']);
+    expect(
+      await MonitorCarga().cambios().toList(),
+      [EstadoCarga.descargando, EstadoCarga.cargando, EstadoCarga.llena],
+    );
+  });
+
+  test('un texto desconocido se vuelve EstadoCarga.desconocido', () async {
+    simularEventos(['cargando', 'sobrecalentada']);
+    expect(
+      await MonitorCarga().cambios().toList(),
+      [EstadoCarga.cargando, EstadoCarga.desconocido],
+    );
+  });
+}
+```
+
+```flutter solucion para="m9l2-eventos"
+import 'package:flutter/services.dart';
+
+enum EstadoCarga { cargando, descargando, llena, desconocido }
+
+class MonitorCarga {
+  MonitorCarga([this.canal = const EventChannel('academia/carga')]);
+
+  final EventChannel canal;
+
+  Stream<EstadoCarga> cambios() {
+    return canal.receiveBroadcastStream().map(
+          (texto) => switch (texto) {
+            'cargando' => EstadoCarga.cargando,
+            'descargando' => EstadoCarga.descargando,
+            'llena' => EstadoCarga.llena,
+            _ => EstadoCarga.desconocido,
+          },
+        );
+  }
+}
+```
+
+## Pigeon: el canal con tipos
+
+Escribir canales a mano tiene tres puntos frágiles: el nombre del canal y de cada método son textos que deben coincidir en dos o tres lenguajes, los argumentos viajan como `Map` sin tipos, y nadie te avisa si el Kotlin y el Dart dejan de estar de acuerdo. Pigeon (paquete de desarrollo `pigeon`, del equipo de Flutter) resuelve eso con generación de código: describes la API una vez, en Dart, y genera el lado de Dart, Kotlin y Swift.
+
+```dart
+// pigeons/bateria.dart (no ejecutable en el campus: pigeon no está instalado)
+import 'package:pigeon/pigeon.dart';
+
+class InfoBateria {
+  InfoBateria({required this.nivel, required this.cargando});
+  int nivel;
+  bool cargando;
+}
+
+@HostApi()
+abstract class BateriaApi {
+  InfoBateria leer();
+}
+```
+
+`dart run pigeon --input pigeons/bateria.dart` (con las opciones de salida de cada lenguaje) genera una clase `BateriaApi` en Dart que llamas como cualquier otra, y una interfaz en Kotlin y un protocolo en Swift que implementas. Si cambias la definición y no actualizas el nativo, el compilador de Kotlin o de Swift se queja. Por debajo sigue siendo un platform channel: los errores y la forma de probar son los mismos. Úsalo cuando el canal tiene más de dos o tres métodos o pasa objetos; para un método suelto, el `MethodChannel` a mano es suficiente.
+
+## Otras salidas: FFI e importaciones condicionales
+
+**FFI** (`dart:ffi`) llama directamente a funciones de una biblioteca en C (o con interfaz de C, como Rust o Go), de forma síncrona y sin pasar por un canal. Se usa para bibliotecas de cálculo, compresión o bases de datos como SQLite; no para APIs del sistema escritas en Kotlin o Swift.
+
+**Importaciones condicionales** resuelven el caso de la web, que no tiene `dart:io` ni canales nativos para la mayoría de los plugins. Escribes la misma API en dos archivos y Dart elige uno al compilar:
+
+```dart
+// almacen.dart
+export 'almacen_stub.dart'
+    if (dart.library.io) 'almacen_io.dart'
+    if (dart.library.js_interop) 'almacen_web.dart';
+```
+
+`almacen_io.dart` puede importar `dart:io` (móvil y escritorio) y `almacen_web.dart` puede usar `package:web`; `almacen_stub.dart` define la misma clase y lanza `UnsupportedError`, para que el analizador tenga algo que revisar. El resto de la app importa solo `almacen.dart`. Es lo que hacen por dentro los plugins con implementación web.
+
+## Resumen para tu proyecto
+
+1. Antes de escribir un canal, busca un plugin en pub.dev y revisa qué plataformas soporta.
+2. Si agregas un plugin y aparece `MissingPluginException`, detén la app y vuelve a ejecutarla.
+3. Envuelve cada canal en un servicio con el canal inyectado; captura `PlatformException` y `MissingPluginException` ahí y devuelve tipos de tu dominio.
+4. Prueba ese servicio con `setMockMethodCallHandler` y `setMockStreamHandler`; quítalos en `tearDown`.
+5. Más de dos o tres métodos u objetos que cruzan: Pigeon.
+
+En la próxima lección vuelves a los widgets, pero pensando en otra persona: quien usa la app con un lector de pantalla o con el texto al doble de tamaño.
+
+<Quiz preguntas={[
+  {
+    p: "Agregas el plugin `battery_plus` con `flutter pub add`, pulsas hot reload y la primera llamada falla con `MissingPluginException`. ¿Qué haces?",
+    opciones: ["Envuelves la llamada en `try` y muestras \"no disponible\"", "Detienes la app y la vuelves a ejecutar para que se compile el lado nativo", "Cambias el nombre del canal en el plugin"],
+    correcta: 1,
+    explicacion: "El hot reload solo recarga Dart. El código nativo del plugin nuevo no está en la app hasta que la recompilas."
+  },
+  {
+    p: "El código Kotlin responde `result.error(\"PERMISO_DENEGADO\", \"El usuario rechazó el permiso\", null)`. ¿Qué recibe Dart?",
+    opciones: ["`MissingPluginException`", "`PlatformException` con `code` igual a `PERMISO_DENEGADO`", "`null`"],
+    correcta: 1,
+    explicacion: "`result.error` se convierte en `PlatformException` con el mismo `code`, `message` y `details`. `MissingPluginException` es para `notImplemented` o un canal sin oyente."
+  },
+  {
+    p: "En una prueba con `test()` llamas a un servicio que usa `MethodChannel` y falla con `Binding has not yet been initialized.` ¿Qué falta?",
+    opciones: ["`TestWidgetsFlutterBinding.ensureInitialized()` al inicio de `main`", "Un `MaterialApp` alrededor del servicio", "`await tester.pump()`"],
+    correcta: 0,
+    explicacion: "Los canales usan el mensajero del binding. `testWidgets` lo inicializa solo; con `test()` hay que hacerlo a mano."
+  },
+  {
+    p: "Quieres que la app se entere cada vez que el teléfono se conecta o se desconecta de la red. ¿Qué canal usas?",
+    opciones: ["`MethodChannel`, llamando a un método cada segundo", "`EventChannel`, que llega como `Stream`", "`BasicMessageChannel` con un `Timer`"],
+    correcta: 1,
+    explicacion: "`EventChannel` es para valores que el nativo envía por iniciativa propia. Preguntar cada segundo gasta batería y llega tarde."
+  },
+  {
+    p: "Intentas enviar un objeto `Pedido` como argumento de `invokeMethod` y falla con `Invalid argument: Instance of 'Pedido'`. ¿Cuál es el arreglo?",
+    opciones: ["Marcar `Pedido` con `@immutable`", "Enviar `pedido.toJson()` (un `Map`) o generar el canal con Pigeon", "Usar `invokeMethod<Pedido>` con el tipo genérico"],
+    correcta: 1,
+    explicacion: "El codec estándar solo conoce tipos básicos, listas y mapas. El genérico de `invokeMethod` es el tipo de la respuesta, no de los argumentos."
+  }
+]} />
