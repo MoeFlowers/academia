@@ -1,0 +1,457 @@
+---
+titulo: Entornos y flavors
+resumen: Separar dev, staging y prod con --dart-define y archivos de configuración, una clase ConfiguracionApp que se inyecta, flavors nativos de Android e iOS con nombre e ícono propios, y por qué ningún secreto debe viajar dentro del binario.
+minutos: 30
+tarjetas:
+  - id: m11-fromenvironment-const
+    frente: "¿Cuándo se resuelve el valor de `const String.fromEnvironment('ENTORNO')`?"
+    reverso: "Al compilar. Toma lo que pasaste con `--dart-define` o `--dart-define-from-file`; si no pasaste nada, el `defaultValue` (o `''`). Solo está garantizado si lo llamas con `const`."
+  - id: m11-define-from-file
+    frente: "¿Qué hace `--dart-define-from-file=config/dev.json`?"
+    reverso: "Lee pares clave-valor de un JSON (o de un `.env`) y los pasa como si fueran varios `--dart-define`. Si repites una clave con `--dart-define`, gana la de la línea de comandos."
+  - id: m11-inyectar-configuracion
+    frente: "¿Por qué los widgets reciben una `ConfiguracionApp` en vez de leer `String.fromEnvironment` directamente?"
+    reverso: "Porque `fromEnvironment` es una constante de compilación: dentro de una prueba no puedes cambiarla. Leyéndola en un solo sitio (el `main`) e inyectando la configuración, cada prueba elige el entorno que quiera."
+  - id: m11-flavor-vs-define
+    frente: "¿Qué resuelve un flavor nativo que `--dart-define` no resuelve?"
+    reverso: "Lo que vive fuera de Dart: el identificador del paquete (`com.tienda.app.dev`), el nombre bajo el ícono, el ícono y los archivos nativos por entorno. Con distinto identificador, dev y prod se instalan a la vez en el mismo teléfono."
+  - id: m11-secretos-binario
+    frente: "¿Es seguro pasar una clave privada de API con `--dart-define`?"
+    reverso: "No. Queda como texto dentro del binario y cualquiera puede extraerla, con o sin `--obfuscate`. Los secretos viven en tu backend; en la app solo van claves públicas y restringidas."
+---
+
+Hasta ahora tu app hablaba con un solo servidor. Un proyecto real tiene al menos tres: tu máquina o un servidor de desarrollo (dev), una copia de producción para probar antes de publicar (staging) y producción (prod). Cada uno con su URL, su nivel de registro y, a veces, su propio ícono para no confundir la app de pruebas con la de verdad. Esta lección muestra cómo separarlos sin tocar código entre una compilación y otra: primero con `--dart-define` en el lado de Dart, después con flavors en el lado nativo. Es la base de la lección siguiente, donde un pipeline de CI compila cada entorno solo.
+
+## Constantes de compilación
+
+`--dart-define` pasa un par clave-valor al compilador. Tu código lo lee con `String.fromEnvironment`, `bool.fromEnvironment` o `int.fromEnvironment`:
+
+```bash
+flutter run --dart-define=ENTORNO=staging --dart-define=REGISTROS=true
+```
+
+```dart
+const entorno = String.fromEnvironment('ENTORNO', defaultValue: 'dev');
+const registros = bool.fromEnvironment('REGISTROS');
+const tiempoEsperaSeg = int.fromEnvironment('TIEMPO_ESPERA', defaultValue: 10);
+```
+
+Lo importante es que **son constantes**: el valor queda fijado al compilar, igual que si lo hubieras escrito en el código. Eso tiene tres consecuencias:
+
+- Si no pasas la clave, obtienes el `defaultValue`, o `''`, `false` y `0` si no diste ninguno. No hay error.
+- Solo está garantizado que funcione con `const`. La documentación de Dart avisa que una llamada sin `const` puede funcionar en plataformas que conservan las opciones del compilador al ejecutar (como debug, con JIT), pero la mayoría de las compilaciones AOT (release) no tienen esa información.
+- Como es constante, el compilador puede eliminar las ramas muertas: un `if (entorno == 'dev')` desaparece por completo del binario de producción.
+
+### Un archivo por entorno
+
+Con cinco claves, la línea de comandos se vuelve ilegible. `--dart-define-from-file` lee las claves de un archivo JSON (o `.env`):
+
+```json
+{
+  "ENTORNO": "dev",
+  "REGISTROS": "true",
+  "TIEMPO_ESPERA": "30"
+}
+```
+
+```bash
+flutter run --dart-define-from-file=config/dev.json
+flutter build appbundle --dart-define-from-file=config/prod.json
+```
+
+Puedes repetir la opción con varios archivos, y si una clave aparece también en un `--dart-define`, gana la de la línea de comandos. En VS Code, agrega los argumentos en `.vscode/launch.json` (una configuración por entorno con `"args": ["--dart-define-from-file=config/dev.json"]`) y eliges el entorno desde el menú de depuración.
+
+## Una clase de configuración
+
+Leer `String.fromEnvironment` desde cualquier widget funciona, pero esparce la configuración por toda la app y la hace imposible de probar. Lo que se hace es reunir todo lo que cambia por entorno en una clase, decidir el entorno en un solo sitio (el `main`) y pasar la configuración hacia abajo: por constructor, con `RepositoryProvider` o registrada en `get_it` (módulo 7).
+
+```flutter ejercicio id="m11l3-configuracion" titulo="Una configuración por entorno"
+enum Entorno { dev, staging, prod }
+
+class ConfiguracionApp {
+  const ConfiguracionApp({
+    required this.entorno,
+    required this.urlBase,
+    required this.nombreApp,
+    required this.registrosDetallados,
+  });
+
+  final Entorno entorno;
+  final String urlBase;
+  final String nombreApp;
+  final bool registrosDetallados;
+
+  bool get esProduccion => entorno == Entorno.prod;
+
+  // Completa desdeEntorno con estos valores:
+  //   'dev'     -> http://localhost:8080,             "Tienda DEV", registros detallados
+  //   'staging' -> https://staging.tienda.example,     "Tienda STG", registros detallados
+  //   'prod'    -> https://api.tienda.example,         "Tienda",     sin registros detallados
+  // Cualquier otro nombre lanza un ArgumentError.
+  factory ConfiguracionApp.desdeEntorno(String nombre) {
+    throw UnimplementedError();
+  }
+}
+```
+
+```dart prueba para="m11l3-configuracion"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  test('dev apunta a la máquina local y registra todo', () {
+    final config = ConfiguracionApp.desdeEntorno('dev');
+    expect(config.entorno, Entorno.dev);
+    expect(config.urlBase, 'http://localhost:8080');
+    expect(config.nombreApp, 'Tienda DEV');
+    expect(config.registrosDetallados, isTrue);
+    expect(config.esProduccion, isFalse);
+  });
+
+  test('staging tiene su propio servidor', () {
+    final config = ConfiguracionApp.desdeEntorno('staging');
+    expect(config.entorno, Entorno.staging);
+    expect(config.urlBase, 'https://staging.tienda.example');
+    expect(config.nombreApp, 'Tienda STG');
+    expect(config.registrosDetallados, isTrue);
+  });
+
+  test('prod no registra de más', () {
+    final config = ConfiguracionApp.desdeEntorno('prod');
+    expect(config.entorno, Entorno.prod);
+    expect(config.urlBase, 'https://api.tienda.example');
+    expect(config.nombreApp, 'Tienda');
+    expect(config.registrosDetallados, isFalse);
+    expect(config.esProduccion, isTrue);
+  });
+
+  test('un nombre desconocido lanza ArgumentError', () {
+    expect(() => ConfiguracionApp.desdeEntorno('produccion'), throwsArgumentError);
+  });
+}
+```
+
+```flutter solucion para="m11l3-configuracion"
+enum Entorno { dev, staging, prod }
+
+class ConfiguracionApp {
+  const ConfiguracionApp({
+    required this.entorno,
+    required this.urlBase,
+    required this.nombreApp,
+    required this.registrosDetallados,
+  });
+
+  final Entorno entorno;
+  final String urlBase;
+  final String nombreApp;
+  final bool registrosDetallados;
+
+  bool get esProduccion => entorno == Entorno.prod;
+
+  factory ConfiguracionApp.desdeEntorno(String nombre) {
+    return switch (nombre) {
+      'dev' => const ConfiguracionApp(
+          entorno: Entorno.dev,
+          urlBase: 'http://localhost:8080',
+          nombreApp: 'Tienda DEV',
+          registrosDetallados: true,
+        ),
+      'staging' => const ConfiguracionApp(
+          entorno: Entorno.staging,
+          urlBase: 'https://staging.tienda.example',
+          nombreApp: 'Tienda STG',
+          registrosDetallados: true,
+        ),
+      'prod' => const ConfiguracionApp(
+          entorno: Entorno.prod,
+          urlBase: 'https://api.tienda.example',
+          nombreApp: 'Tienda',
+          registrosDetallados: false,
+        ),
+      _ => throw ArgumentError.value(nombre, 'nombre', 'Entorno desconocido'),
+    };
+  }
+}
+```
+
+Lanzar ante un nombre desconocido es una decisión: un error de tipeo en `config/prod.json` ("produccion") revienta al arrancar, en tu máquina o en CI, en vez de producir en silencio una app que apunta a otro sitio.
+
+<Nota tipo="dato">
+`http://localhost:8080` funciona en web, escritorio y el simulador de iOS. En el emulador de Android, `localhost` es el propio emulador: para llegar a tu máquina se usa `10.0.2.2`. Por eso es común que `config/dev.json` tenga una clave `URL_BASE` que sobrescribe la del código.
+</Nota>
+
+### Leer el entorno con el que se compiló
+
+El `main` es el único sitio que lee la constante y construye la configuración:
+
+```flutter ejercicio id="m11l3-compilacion" titulo="Un valor por defecto seguro"
+enum Entorno { dev, staging, prod }
+
+class ConfiguracionApp {
+  const ConfiguracionApp(this.entorno);
+
+  final Entorno entorno;
+
+  factory ConfiguracionApp.desdeEntorno(String nombre) {
+    return switch (nombre) {
+      'dev' => const ConfiguracionApp(Entorno.dev),
+      'staging' => const ConfiguracionApp(Entorno.staging),
+      'prod' => const ConfiguracionApp(Entorno.prod),
+      _ => throw ArgumentError.value(nombre, 'nombre', 'Entorno desconocido'),
+    };
+  }
+
+  // Si alguien compila sin --dart-define=ENTORNO=..., fromEnvironment
+  // devuelve '' y desdeEntorno lanza al arrancar. Haz que, sin la clave,
+  // el entorno sea 'dev'. Mantén la constante como const.
+  static const nombreCompilado = String.fromEnvironment('ENTORNO');
+
+  factory ConfiguracionApp.desdeCompilacion() => ConfiguracionApp.desdeEntorno(nombreCompilado);
+}
+```
+
+```dart prueba para="m11l3-compilacion"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  // flutter test compila esta prueba sin --dart-define: ENTORNO no existe.
+  test('sin --dart-define, la app arranca en dev', () {
+    expect(ConfiguracionApp.nombreCompilado, 'dev');
+    expect(ConfiguracionApp.desdeCompilacion().entorno, Entorno.dev);
+  });
+}
+```
+
+```flutter solucion para="m11l3-compilacion"
+enum Entorno { dev, staging, prod }
+
+class ConfiguracionApp {
+  const ConfiguracionApp(this.entorno);
+
+  final Entorno entorno;
+
+  factory ConfiguracionApp.desdeEntorno(String nombre) {
+    return switch (nombre) {
+      'dev' => const ConfiguracionApp(Entorno.dev),
+      'staging' => const ConfiguracionApp(Entorno.staging),
+      'prod' => const ConfiguracionApp(Entorno.prod),
+      _ => throw ArgumentError.value(nombre, 'nombre', 'Entorno desconocido'),
+    };
+  }
+
+  static const nombreCompilado = String.fromEnvironment('ENTORNO', defaultValue: 'dev');
+
+  factory ConfiguracionApp.desdeCompilacion() => ConfiguracionApp.desdeEntorno(nombreCompilado);
+}
+```
+
+¿Por qué `dev` y no `prod` como valor por defecto? Porque el error barato es el que se nota. Una compilación de desarrollo que por olvido apunta a producción puede escribir datos de prueba en la base real sin que nadie lo vea; una compilación de producción que por olvido apunta a dev falla en la primera pantalla, durante la revisión. Y el pipeline de la lección siguiente pasa siempre `config/prod.json` de forma explícita.
+
+## Inyectar la configuración en los widgets
+
+Aquí aparece la razón de fondo para no leer `String.fromEnvironment` en los widgets. `flutter test` compila tus pruebas una vez, con los defines que le pases (normalmente ninguno). Dentro de una prueba, `const String.fromEnvironment('ENTORNO')` vale lo mismo en todos los `testWidgets` y no hay forma de cambiarlo: es una constante, como un literal. Si la franja "DEV" lee la constante, solo puedes probar el caso dev.
+
+Si en cambio el widget recibe la `ConfiguracionApp`, cada prueba construye la que necesita. Es la misma idea de inyección del módulo 7 (pasar el repositorio en vez de crearlo dentro), aplicada a la configuración.
+
+```dart
+void main() {
+  final configuracion = ConfiguracionApp.desdeCompilacion();
+  runApp(TiendaApp(configuracion: configuracion));
+}
+```
+
+`Banner` es el widget que dibuja la cinta diagonal de "DEBUG" en la esquina de `MaterialApp`. Sirve igual para marcar el entorno:
+
+```flutter ejercicio id="m11l3-franja" titulo="Una franja solo fuera de producción"
+import 'package:flutter/material.dart';
+
+enum Entorno { dev, staging, prod }
+
+class ConfiguracionApp {
+  const ConfiguracionApp(this.entorno);
+
+  final Entorno entorno;
+
+  bool get esProduccion => entorno == Entorno.prod;
+}
+
+// La franja dice "DEV" siempre, incluso en staging y en producción.
+// Haz que muestre el nombre del entorno en mayúsculas ("DEV", "STAGING")
+// y que en producción devuelva child sin ningún Banner.
+class FranjaEntorno extends StatelessWidget {
+  const FranjaEntorno({super.key, required this.configuracion, required this.child});
+
+  final ConfiguracionApp configuracion;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Banner(
+      message: 'DEV',
+      location: BannerLocation.topEnd,
+      child: child,
+    );
+  }
+}
+```
+
+```dart prueba para="m11l3-franja"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget app(Entorno entorno) => MaterialApp(
+      debugShowCheckedModeBanner: false, // quita la cinta DEBUG propia de MaterialApp
+      home: FranjaEntorno(
+        configuracion: ConfiguracionApp(entorno),
+        child: const Text('Catálogo'),
+      ),
+    );
+
+Finder franja(String mensaje) => find.byWidgetPredicate((w) => w is Banner && w.message == mensaje);
+
+void main() {
+  testWidgets('en dev muestra la franja DEV', (tester) async {
+    await tester.pumpWidget(app(Entorno.dev));
+    expect(franja('DEV'), findsOneWidget);
+    expect(find.text('Catálogo'), findsOneWidget);
+  });
+
+  testWidgets('en staging muestra la franja STAGING', (tester) async {
+    await tester.pumpWidget(app(Entorno.staging));
+    expect(franja('STAGING'), findsOneWidget);
+  });
+
+  testWidgets('en producción no hay franja', (tester) async {
+    await tester.pumpWidget(app(Entorno.prod));
+    expect(find.byType(Banner), findsNothing);
+    expect(find.text('Catálogo'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m11l3-franja"
+import 'package:flutter/material.dart';
+
+enum Entorno { dev, staging, prod }
+
+class ConfiguracionApp {
+  const ConfiguracionApp(this.entorno);
+
+  final Entorno entorno;
+
+  bool get esProduccion => entorno == Entorno.prod;
+}
+
+class FranjaEntorno extends StatelessWidget {
+  const FranjaEntorno({super.key, required this.configuracion, required this.child});
+
+  final ConfiguracionApp configuracion;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (configuracion.esProduccion) return child;
+    return Banner(
+      message: configuracion.entorno.name.toUpperCase(),
+      location: BannerLocation.topEnd,
+      child: child,
+    );
+  }
+}
+```
+
+En la app, `FranjaEntorno` envuelve el `child` en el `builder` de `MaterialApp` (`builder: (context, child) => FranjaEntorno(configuracion: configuracion, child: child!)`), así la cinta aparece sobre todas las pantallas.
+
+## Flavors nativos
+
+`--dart-define` cambia lo que hace tu Dart. Pero hay cosas que no viven en Dart: el identificador de la app (`com.tienda.app`), el nombre que aparece bajo el ícono, el ícono mismo y archivos nativos como la configuración de Firebase. Si dev y prod comparten identificador, instalar una borra la otra. Los **flavors** son la forma de Android y de iOS de compilar variantes de la misma app con esas diferencias. Esta parte no se ejecuta en el campus: la practicas en tu proyecto.
+
+### Android: productFlavors
+
+En `android/app/build.gradle.kts` (los proyectos nuevos usan el DSL de Kotlin):
+
+```kotlin
+android {
+    // ...
+    flavorDimensions += "entorno"
+    productFlavors {
+        create("dev") {
+            dimension = "entorno"
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev"
+            manifestPlaceholders["appName"] = "Tienda DEV"
+        }
+        create("staging") {
+            dimension = "entorno"
+            applicationIdSuffix = ".staging"
+            manifestPlaceholders["appName"] = "Tienda STG"
+        }
+        create("prod") {
+            dimension = "entorno"
+            manifestPlaceholders["appName"] = "Tienda"
+        }
+    }
+}
+```
+
+En `android/app/src/main/AndroidManifest.xml`, cambia la etiqueta por `android:label="${appName}"` y cada flavor pone su nombre. Para el ícono, Android combina carpetas por flavor con `main`: un `ic_launcher.png` en `android/app/src/dev/res/mipmap-*/` reemplaza al de `main` solo en el flavor dev. Lo mismo vale para `google-services.json` en `android/app/src/dev/`.
+
+### iOS: schemes y configuraciones
+
+En Xcode, un flavor es un **scheme** con el nombre del flavor (`dev`, `staging`, `prod`) y tres configuraciones de compilación con el nombre del modo y el flavor: `Debug-dev`, `Profile-dev`, `Release-dev`, y así para cada uno. Flutter las busca con exactamente esos nombres. En cada configuración cambias en Build Settings el `PRODUCT_BUNDLE_IDENTIFIER` (`com.tienda.app.dev`), el nombre visible (una variable que usas en `CFBundleDisplayName` de `Info.plist`) y el conjunto de íconos (`ASSETCATALOG_COMPILER_APPICON_NAME`, por ejemplo `AppIcon-dev`).
+
+### Correr un flavor
+
+```bash
+flutter run --flavor dev -t lib/main_dev.dart
+flutter build appbundle --flavor prod -t lib/main_prod.dart --dart-define-from-file=config/prod.json
+```
+
+`--flavor` elige la variante nativa; `-t` (o `--target`) elige el archivo de Dart con el `main`. Puedes tener un `main` por entorno:
+
+```dart
+// lib/main_dev.dart
+void main() => arrancar(ConfiguracionApp.desdeEntorno('dev'));
+```
+
+o un solo `main.dart` que lea `String.fromEnvironment` y pasar el entorno con `--dart-define-from-file`. Las dos formas funcionan; lo que no debe pasar es que el flavor diga prod y el Dart diga dev, así que en CI ambos valores salen de la misma variable. Desde Dart puedes leer el flavor con el que se compiló con la constante `appFlavor` de `package:flutter/services.dart` (es `null` si no usaste `--flavor`), y en `pubspec.yaml` la clave `default-flavor` bajo `flutter:` elige el flavor cuando no pasas ninguno.
+
+Para no dibujar los íconos a mano en cada densidad, el paquete `flutter_launcher_icons` genera los de Android e iOS desde una imagen, con un archivo de configuración por flavor. No está instalado en el campus.
+
+<Nota tipo="cuidado">
+Nada de lo que compilas en la app es secreto. Un `--dart-define=CLAVE_PAGOS=sk_live_...` queda como texto dentro de `libapp.so` o del binario de iOS, y basta con descomprimir el APK y pasar `strings` sobre `libapp.so` para verlo. `--obfuscate` cambia los nombres de clases y funciones, no el contenido de las cadenas. Las claves privadas (pasarela de pagos, servicios de correo, tu base de datos) viven en tu backend, y la app le pide a ese backend que haga la operación. En la app solo van claves pensadas para ser públicas, y restringidas: por identificador de paquete, por huella del certificado o por dominio.
+</Nota>
+
+## Qué viene
+
+Ya tienes tres entornos que se compilan con un comando cada uno. En la lección siguiente un pipeline de CI corre `flutter analyze` y `flutter test` en cada cambio y compila la variante de producción con su configuración, sin que nadie la escriba a mano.
+
+<Quiz preguntas={[
+  {
+    p: "Compilas sin pasar ningún `--dart-define`. ¿Qué vale `const String.fromEnvironment('ENTORNO')`?",
+    opciones: ["`null`", "`''` (cadena vacía)", "Lanza un error al compilar"],
+    correcta: 1,
+    explicacion: "Sin la clave y sin `defaultValue`, `String.fromEnvironment` devuelve la cadena vacía. Por eso conviene dar un `defaultValue` o validar el valor al arrancar."
+  },
+  {
+    p: "Quieres probar que la franja aparece en staging y no en prod. El widget lee `const String.fromEnvironment('ENTORNO')`. ¿Qué haces?",
+    opciones: ["Cambiar la variable de entorno del sistema dentro de la prueba", "Hacer que el widget reciba la configuración por constructor y pasar una distinta en cada prueba", "Escribir dos pruebas con `--dart-define` distinto dentro del mismo archivo"],
+    correcta: 1,
+    explicacion: "`fromEnvironment` es una constante de compilación: vale lo mismo en toda la ejecución de `flutter test`. Inyectando la configuración, cada prueba elige su entorno."
+  },
+  {
+    p: "Quieres tener la app de dev y la de prod instaladas a la vez en tu teléfono. ¿Qué necesitas?",
+    opciones: ["Pasar `--dart-define=ENTORNO=dev`", "Un flavor nativo con otro identificador de aplicación, por ejemplo `applicationIdSuffix = \".dev\"`", "Compilar dev en modo debug y prod en modo release"],
+    correcta: 1,
+    explicacion: "El sistema identifica cada app por su identificador. `--dart-define` solo cambia el Dart; el identificador es nativo y se cambia con un flavor."
+  },
+  {
+    p: "Para no subir la clave privada de la pasarela de pagos al repositorio, la pasas con `--dart-define` en CI. ¿Está protegida?",
+    opciones: ["Sí, porque no está en el código fuente", "Sí, si además compilas con `--obfuscate`", "No: queda como texto en el binario y se puede extraer"],
+    correcta: 2,
+    explicacion: "Los valores de `--dart-define` se compilan dentro de la app. `--obfuscate` no cifra cadenas. Una clave privada debe quedarse en el backend."
+  }
+]} />

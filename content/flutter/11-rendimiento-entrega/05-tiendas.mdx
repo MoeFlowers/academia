@@ -1,0 +1,670 @@
+---
+titulo: Publicar en Google Play y App Store
+resumen: Firma con keystore y key.properties, App Bundle, pistas de prueba de Play Console, certificados y perfiles de iOS, TestFlight y revisión, versionado desde el pubspec, ofuscación con símbolos guardados, permisos, privacidad, nombre e ícono.
+minutos: 35
+tarjetas:
+  - id: m11-keystore-perdido
+    frente: "¿Qué pasa si pierdes el keystore con el que firmas para Google Play, y qué te protege?"
+    reverso: "Con Play App Signing, Google guarda la clave de firma de la app y tú solo firmas con una clave de subida; si pierdes esa clave de subida, pides restablecerla desde Play Console. Sin Play App Signing, perderla significa no poder actualizar la app."
+  - id: m11-version-pubspec
+    frente: "En `version: 1.4.2+17`, ¿qué es cada parte en Android y en iOS?"
+    reverso: "`1.4.2` es `versionName` (Android) y `CFBundleShortVersionString` (iOS), la que ve el usuario. `17` es `versionCode` y `CFBundleVersion`, el número de build que debe subir en cada subida."
+  - id: m11-ofuscar-simbolos
+    frente: "¿Por qué guardas la carpeta de `--split-debug-info` de cada release?"
+    reverso: "Porque contiene los símbolos para traducir las trazas de errores de esa build exacta. Sin ella, un stack trace de una app ofuscada o sin símbolos no se puede leer, y no se puede regenerar después."
+  - id: m11-internet-release
+    frente: "Tu app de Android carga datos en debug pero en release no hay red. ¿Qué falta?"
+    reverso: "`<uses-permission android:name=\"android.permission.INTERNET\"/>` en `android/app/src/main/AndroidManifest.xml`. La plantilla solo la pone en los manifest de debug y profile."
+  - id: m11-pistas-play
+    frente: "¿Cuáles son las pistas de Play Console, de menos a más público?"
+    reverso: "Prueba interna, prueba cerrada, prueba abierta y producción. Un build se sube a una pista y se promueve a la siguiente cuando está probado."
+---
+
+Una app que solo corre con `flutter run` no está terminada. Para que llegue a un teléfono ajeno tiene que estar firmada con una clave tuya, tener un número de versión que la tienda acepte, declarar los permisos que usa y pasar por una pista de prueba antes de producción. Esta lección recorre ese camino en Android y en iOS, con los errores que se pagan caro (perder el keystore, no guardar los símbolos, olvidar un permiso) y cómo evitarlos. Casi nada se ejecuta en el campus: los ejemplos de configuración están marcados y los ejercicios se centran en lo que sí puedes probar, el versionado y la pantalla "Acerca de".
+
+En la lección anterior el CI calculaba el número de build; aquí ves para qué lo quiere cada tienda.
+
+## Versionado: una línea, cuatro valores
+
+En el `pubspec.yaml`:
+
+```yaml
+version: 1.4.2+17
+```
+
+| Parte | Android | iOS | Quién la ve |
+|---|---|---|---|
+| `1.4.2` | `versionName` | `CFBundleShortVersionString` | El usuario, en la tienda y en Ajustes |
+| `17` | `versionCode` | `CFBundleVersion` | Nadie: la tienda la usa para ordenar builds |
+
+Flutter las conecta solo. En `android/app/build.gradle.kts` la plantilla trae `versionCode = flutter.versionCode` y `versionName = flutter.versionName`, y en `ios/Runner/Info.plist` las claves valen `$(FLUTTER_BUILD_NAME)` y `$(FLUTTER_BUILD_NUMBER)`. Cambias el `pubspec` (o pasas `--build-name` y `--build-number`) y las dos plataformas se actualizan.
+
+Las reglas de cada tienda:
+
+- **Google Play** no acepta un `versionCode` ya usado y espera que cada subida tenga uno mayor. El máximo es 2100000000.
+- **App Store Connect** pide un número de build único en cada subida. Para la misma versión visible puedes subir varios builds (`1.4.2+17`, `1.4.2+18`) mientras pruebas en TestFlight.
+
+El nombre sigue el versionado semántico: el primer número cambia cuando rompes algo para el usuario (o haces un rediseño grande), el segundo cuando añades funciones y el tercero con correcciones. El número de build sube siempre, sin reiniciarse al cambiar de versión.
+
+```dart ejercicio id="m11l5-version" titulo="Leer una versión con build" esperado="1.4.2\n17\n1.4.2+17\nVersión no válida: 1.4+17\nVersión no válida: 1.4.2\nVersión no válida: v1.4.2+17"
+// Completa Version.parse: acepta solo "mayor.menor.parche+build",
+// todos enteros (nuestro proyecto exige el número de build).
+// Cualquier otra cosa lanza FormatException('Versión no válida: <texto>').
+class Version {
+  const Version(this.mayor, this.menor, this.parche, this.build);
+
+  final int mayor;
+  final int menor;
+  final int parche;
+  final int build;
+
+  static Version parse(String texto) {
+    return const Version(0, 0, 0, 0);
+  }
+
+  String get nombre => '$mayor.$menor.$parche';
+
+  @override
+  String toString() => '$nombre+$build';
+}
+
+void main() {
+  final version = Version.parse('1.4.2+17');
+  print(version.nombre);
+  print(version.build);
+  print(version);
+  for (final texto in ['1.4+17', '1.4.2', 'v1.4.2+17']) {
+    try {
+      Version.parse(texto);
+      print('aceptada: $texto');
+    } on FormatException catch (e) {
+      print(e.message);
+    }
+  }
+}
+```
+
+```dart solucion para="m11l5-version"
+class Version {
+  const Version(this.mayor, this.menor, this.parche, this.build);
+
+  final int mayor;
+  final int menor;
+  final int parche;
+  final int build;
+
+  static Version parse(String texto) {
+    final partes = RegExp(r'^(\d+)\.(\d+)\.(\d+)\+(\d+)$').firstMatch(texto.trim());
+    if (partes == null) throw FormatException('Versión no válida: $texto');
+    return Version(
+      int.parse(partes[1]!),
+      int.parse(partes[2]!),
+      int.parse(partes[3]!),
+      int.parse(partes[4]!),
+    );
+  }
+
+  String get nombre => '$mayor.$menor.$parche';
+
+  @override
+  String toString() => '$nombre+$build';
+}
+
+void main() {
+  final version = Version.parse('1.4.2+17');
+  print(version.nombre);
+  print(version.build);
+  print(version);
+  for (final texto in ['1.4+17', '1.4.2', 'v1.4.2+17']) {
+    try {
+      Version.parse(texto);
+      print('aceptada: $texto');
+    } on FormatException catch (e) {
+      print(e.message);
+    }
+  }
+}
+```
+
+`partes[1]` es lo mismo que `partes.group(1)`: el operador `[]` de `RegExpMatch` devuelve el grupo. Los anclajes `^` y `$` son los que rechazan `v1.4.2+17`; sin ellos, la expresión encontraría `1.4.2+17` dentro del texto y lo aceptaría.
+
+Ahora la operación que harás en cada release: subir una parte y el build a la vez. Subir la versión mayor pone menor y parche a cero, subir la menor pone el parche a cero, y el build sube en cualquier caso.
+
+```flutter ejercicio id="m11l5-incrementar" titulo="Subir de versión"
+// Completa incrementar con las reglas del versionado semántico:
+// - mayor: 1.4.2+17 -> 2.0.0+18
+// - menor: 1.4.2+17 -> 1.5.0+18
+// - parche: 1.4.2+17 -> 1.4.3+18
+// - build: 1.4.2+17 -> 1.4.2+18 (otro build de la misma versión para TestFlight)
+class Version {
+  const Version(this.mayor, this.menor, this.parche, this.build);
+
+  final int mayor;
+  final int menor;
+  final int parche;
+  final int build;
+
+  @override
+  String toString() => '$mayor.$menor.$parche+$build';
+}
+
+enum Parte { mayor, menor, parche, build }
+
+Version incrementar(Version version, Parte parte) {
+  return version;
+}
+```
+
+```dart prueba para="m11l5-incrementar"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+const actual = Version(1, 4, 2, 17);
+
+void main() {
+  test('subir la mayor reinicia menor y parche', () {
+    expect(incrementar(actual, Parte.mayor).toString(), '2.0.0+18');
+  });
+
+  test('subir la menor reinicia el parche', () {
+    expect(incrementar(actual, Parte.menor).toString(), '1.5.0+18');
+  });
+
+  test('subir el parche deja mayor y menor', () {
+    expect(incrementar(actual, Parte.parche).toString(), '1.4.3+18');
+  });
+
+  test('solo build sube el número de build', () {
+    expect(incrementar(actual, Parte.build).toString(), '1.4.2+18');
+  });
+
+  test('el build nunca se reinicia', () {
+    final siguiente = incrementar(incrementar(actual, Parte.mayor), Parte.menor);
+    expect(siguiente.toString(), '2.1.0+19');
+  });
+}
+```
+
+```flutter solucion para="m11l5-incrementar"
+class Version {
+  const Version(this.mayor, this.menor, this.parche, this.build);
+
+  final int mayor;
+  final int menor;
+  final int parche;
+  final int build;
+
+  @override
+  String toString() => '$mayor.$menor.$parche+$build';
+}
+
+enum Parte { mayor, menor, parche, build }
+
+Version incrementar(Version version, Parte parte) {
+  final build = version.build + 1;
+  return switch (parte) {
+    Parte.mayor => Version(version.mayor + 1, 0, 0, build),
+    Parte.menor => Version(version.mayor, version.menor + 1, 0, build),
+    Parte.parche => Version(version.mayor, version.menor, version.parche + 1, build),
+    Parte.build => Version(version.mayor, version.menor, version.parche, build),
+  };
+}
+```
+
+El `switch` como expresión (módulo 2) obliga a cubrir las cuatro partes: si mañana añades una, el compilador te avisa aquí.
+
+## Android: firmar la app
+
+Android solo instala apps firmadas. `flutter run` firma con una clave de depuración que se genera sola; para la tienda necesitas tu propia clave, guardada en un archivo keystore.
+
+### Play App Signing: dos claves
+
+Google Play usa dos claves distintas:
+
+- **Clave de firma de la app**: la que firma lo que reciben los usuarios. Con Play App Signing (lo normal en apps nuevas), la guarda Google.
+- **Clave de subida**: la tuya. Firmas con ella el bundle que subes, y Google comprueba que viene de ti antes de volver a firmarlo con la clave de la app.
+
+La ventaja es que si pierdes la clave de subida o te la roban, pides a Google desde Play Console que registre otra, y la app sigue actualizándose. Sin ese esquema, perder la clave significaba publicar una app nueva y perder a todos los usuarios.
+
+### Crear el keystore
+
+```powershell
+# (ejemplo) Windows, PowerShell. keytool viene con el JDK de Android Studio.
+keytool -genkey -v -keystore $env:USERPROFILE\upload-keystore.jks `
+        -storetype JKS -keyalg RSA -keysize 2048 -validity 10000 `
+        -alias upload
+```
+
+Te pide una contraseña y unos datos de nombre y organización. Si `keytool` no está en el PATH, `flutter doctor -v` muestra la ruta del Java que usa Flutter: `keytool` está en la misma carpeta `bin`.
+
+### key.properties: las contraseñas fuera del código
+
+Las contraseñas no van en `build.gradle.kts`. Van en `android/key.properties`:
+
+```text
+storePassword=la-contraseña-del-keystore
+keyPassword=la-contraseña-de-la-clave
+keyAlias=upload
+storeFile=C:\\Users\\tu-usuario\\upload-keystore.jks
+```
+
+En Windows, las barras de la ruta van dobles: es un archivo de propiedades de Java y `\` es carácter de escape.
+
+Y `android/app/build.gradle.kts` lo lee antes del bloque `android` y define la firma de release:
+
+```text
+// android/app/build.gradle.kts (Kotlin, ejemplo, no se ejecuta en el campus)
+import java.io.FileInputStream
+import java.util.Properties
+
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("key.properties")
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+}
+
+android {
+    // ...
+    signingConfigs {
+        create("release") {
+            keyAlias = keystoreProperties.getProperty("keyAlias")
+            keyPassword = keystoreProperties.getProperty("keyPassword")
+            storeFile = keystoreProperties.getProperty("storeFile")?.let { file(it) }
+            storePassword = keystoreProperties.getProperty("storePassword")
+        }
+    }
+    buildTypes {
+        release {
+            signingConfig = signingConfigs.getByName("release")
+        }
+    }
+}
+```
+
+La plantilla de Flutter trae `signingConfig = signingConfigs.getByName("debug")` en el bloque `release`, para que `flutter run --release` funcione sin configurar nada. Si no lo cambias, tu bundle de "release" va firmado con la clave de depuración y Play Console lo rechaza.
+
+<Nota tipo="cuidado">
+El `android/.gitignore` de la plantilla ya ignora `key.properties`, `**/*.jks` y `**/*.keystore`, pero solo dentro de `android/`. Si guardas el keystore en la raíz del repo o en otra carpeta, nada lo protege. Guárdalo fuera del repositorio (tu carpeta de usuario y un gestor de contraseñas o una copia cifrada) y revisa con `git status` antes del primer commit. Un keystore subido a un repo público es una clave comprometida aunque lo borres después: queda en el historial.
+</Nota>
+
+En el CI, el keystore llega desde un secreto en base64 y el `key.properties` se escribe en el runner, como viste en la lección anterior.
+
+### Construir el App Bundle
+
+```bash
+flutter build appbundle --release
+# genera build/app/outputs/bundle/release/app.aab
+```
+
+El App Bundle (`.aab`) es el formato que pide Google Play: contiene el código para todas las arquitecturas y Play genera para cada teléfono un APK con solo lo que necesita. El APK (`flutter build apk`) sigue sirviendo para instalar a mano o distribuir fuera de la tienda; con `--split-per-abi` genera uno por arquitectura, más pequeño.
+
+### El applicationId
+
+`applicationId` en `build.gradle.kts` (por ejemplo `com.tuacademia.ruta`) identifica la app en Google Play y **no se puede cambiar** después de la primera subida. La plantilla pone `com.example.<proyecto>`, y Play Console rechaza ese prefijo. Elígelo antes de publicar y, si lo cambias, cambia también `namespace` y el paquete de `MainActivity`.
+
+## Play Console: las pistas
+
+Play Console publica por pistas (tracks). Un mismo build se sube a una y se promueve a la siguiente:
+
+| Pista | Quién la recibe | Para qué |
+|---|---|---|
+| Prueba interna | Una lista corta de correos que tú defines | Probar el build en dispositivos reales el mismo día |
+| Prueba cerrada | Grupos o listas de testers invitados | Probar con más personas antes de abrir |
+| Prueba abierta | Cualquiera que se apunte desde la ficha | Una beta pública |
+| Producción | Todos los usuarios | El lanzamiento, a ser posible por fases (un porcentaje primero) |
+
+Antes de la primera publicación, Play Console te pide completar la ficha (descripción, capturas, ícono), la clasificación de contenido, el público objetivo, la sección de seguridad de los datos y una política de privacidad. Las cuentas personales nuevas además deben pasar un periodo de prueba cerrada con un mínimo de testers antes de poder publicar en producción: el número de testers y de días ha cambiado con el tiempo, así que revisa la documentación vigente de Play Console antes de planear la fecha de lanzamiento.
+
+El requisito de `targetSdk` mínimo para publicar también cambia cada año. La plantilla de Flutter usa `flutter.targetSdkVersion`, que cada versión de Flutter actualiza; si fijaste un número a mano, revisa el requisito vigente en la documentación de Google Play.
+
+## iOS: certificados, perfiles y TestFlight
+
+Para publicar en iOS necesitas una Mac con Xcode y una cuenta del Apple Developer Program (de pago; revisa el precio vigente). El modelo de firma de Apple tiene más piezas:
+
+- **Bundle ID**: el identificador de la app (`com.tuacademia.ruta`), registrado en tu cuenta de desarrollador. Debe coincidir con el de Xcode y el de App Store Connect.
+- **Certificado**: identifica al equipo que firma (uno de desarrollo y uno de distribución). La clave privada vive en el llavero de la Mac que lo creó.
+- **Perfil de aprovisionamiento**: une un Bundle ID, un certificado y (en desarrollo) una lista de dispositivos. Sin un perfil válido, Xcode no firma.
+
+Para la mayoría de las apps, **Automatically manage signing** en Xcode (Runner, Signing & Capabilities, con tu Team elegido) crea y renueva certificados y perfiles por ti. Abre `ios/Runner.xcworkspace` (no el `.xcodeproj`) y revisa ahí el Bundle Identifier y el Display Name.
+
+```bash
+# (ejemplo, solo en macOS)
+flutter build ipa --release
+# genera build/ios/archive/Runner.xcarchive y build/ios/ipa/*.ipa
+```
+
+El `.ipa` se sube a App Store Connect con la app Transporter de Apple, desde Xcode (abres el `.xcarchive`, Validate App y Distribute App) o por línea de comandos con una clave de la API de App Store Connect. Tras procesarlo (Apple avisa por correo):
+
+1. **TestFlight**: los testers internos (miembros de tu equipo en App Store Connect) pueden instalarlo enseguida. Para testers externos, el primer build de cada versión pasa una revisión beta.
+2. **Revisión**: completas la ficha (capturas, descripción, precio, privacidad), eliges el build y lo envías a revisión. Apple revisa contra sus App Review Guidelines; un rechazo llega con el motivo y puedes responder o corregir y reenviar.
+3. **Lanzamiento**: manual, automático al aprobarse o en una fecha.
+
+<Nota tipo="dato">
+Sin Mac no puedes construir para iOS en local. Los caminos habituales son un servicio de CI con máquinas macOS (Codemagic, o un runner `macos-latest` de GitHub Actions) y una herramienta como fastlane o la CLI de Codemagic para traer los certificados y subir el build. La lógica de la app la pruebas igual en Windows; solo la firma y el build necesitan macOS.
+</Nota>
+
+## Ofuscación y símbolos
+
+En release, Flutter compila el Dart a código máquina (AOT). Aun así, los nombres de clases y funciones quedan dentro del binario, y con ellos es más fácil entender cómo funciona tu app. Dos opciones de `flutter build` lo cambian:
+
+```bash
+flutter build appbundle --obfuscate --split-debug-info=build/simbolos/1.4.2+17
+```
+
+- `--split-debug-info=<carpeta>` saca los símbolos de depuración del binario a archivos en esa carpeta (uno por arquitectura). La app pesa menos.
+- `--obfuscate` reemplaza los nombres por otros sin sentido, y guarda la correspondencia en esos mismos archivos. Solo funciona junto con `--split-debug-info` (lo dice `flutter build appbundle --help`).
+
+El precio: una traza de error de esa build ya no dice `RepositorioRuta.cargar` sino nombres ilegibles. Para leerla necesitas los símbolos de **esa build exacta**:
+
+```bash
+flutter symbolize -i traza.txt -d build/simbolos/1.4.2+17/<archivo>.symbols
+```
+
+Por eso la carpeta de símbolos de cada release se guarda (un artefacto del CI con retención larga, o subida a tu servicio de reporte de errores, que suele aceptar estos archivos). Si la pierdes, no se puede regenerar: compilar otra vez produce otros nombres.
+
+<Nota tipo="cuidado">
+Con `--obfuscate`, `runtimeType.toString()`, `Type.toString()` y `Enum.toString()` devuelven nombres ofuscados (la ayuda de `flutter build` lo advierte). Código como `if (error.runtimeType.toString() == 'SinConexion')` funciona en debug y falla en la build de la tienda. Compara tipos con `is`, nunca con el nombre en texto.
+</Nota>
+
+La ofuscación no protege secretos: una clave dentro de la app se sigue pudiendo extraer. Sirve para dificultar la lectura del código, no para esconder credenciales.
+
+## Permisos y privacidad
+
+Cada permiso que pide tu app se declara en la plataforma:
+
+- **Android**: `<uses-permission>` en `android/app/src/main/AndroidManifest.xml`. Los permisos "peligrosos" (cámara, ubicación) además se piden en tiempo de ejecución, normalmente con un paquete como `permission_handler` (no instalado en el campus).
+- **iOS**: una clave de descripción en `ios/Runner/Info.plist` por cada permiso, con el texto que verá el usuario. Si la app pide la cámara sin `NSCameraUsageDescription`, iOS la cierra en ese momento.
+
+```text
+<!-- android/app/src/main/AndroidManifest.xml (ejemplo) -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET"/>
+    <application ...>
+```
+
+```text
+<!-- ios/Runner/Info.plist (ejemplo) -->
+<key>NSCameraUsageDescription</key>
+<string>La academia usa la cámara para escanear el código de tu certificado.</string>
+```
+
+El error más común en Android: la plantilla de Flutter solo declara `INTERNET` en `src/debug/AndroidManifest.xml` y `src/profile/AndroidManifest.xml` (Flutter la necesita para el hot reload). En `src/main` no está. La app carga datos con `flutter run` y en la build de release, la que instala el usuario, todas las peticiones fallan. Si tu app usa la red, añade el permiso al manifest de `main`.
+
+Las tiendas también piden declarar qué datos recoges: la sección de seguridad de los datos en Play Console, las etiquetas de privacidad en App Store Connect y, en iOS, un manifiesto de privacidad (`PrivacyInfo.xcprivacy`) cuando la app o sus paquetes usan ciertas APIs del sistema. Los requisitos concretos cambian: revisa la documentación vigente de cada tienda. Lo que no cambia es que necesitas una URL pública con tu política de privacidad, y que lo que declaras debe coincidir con lo que hacen la app **y sus paquetes** (un SDK de analítica también recoge datos en tu nombre).
+
+## Nombre e ícono
+
+El nombre bajo el ícono se define por plataforma: `android:label` en el `AndroidManifest.xml` y `CFBundleDisplayName` en el `Info.plist`. No sale del `name` del `pubspec`, que es el nombre del paquete Dart.
+
+Para el ícono, el paquete `flutter_launcher_icons` (no instalado en el campus, no comprobado ejecutando) genera todos los tamaños de Android e iOS desde una imagen:
+
+```yaml
+# pubspec.yaml (ejemplo, no se ejecuta en el campus)
+dev_dependencies:
+  flutter_launcher_icons: any # fija la versión vigente al añadirlo
+
+flutter_launcher_icons:
+  android: true
+  ios: true
+  image_path: assets/icono/icono.png
+  adaptive_icon_background: "#0E7C66"
+  adaptive_icon_foreground: assets/icono/frente.png
+```
+
+Y se ejecuta con `dart run flutter_launcher_icons`. Android usa íconos adaptativos (un fondo y un frente que el sistema recorta en círculo, cuadrado o gota), por eso el frente necesita margen alrededor del dibujo.
+
+## La pantalla "Acerca de"
+
+Cuando un usuario reporta un error, lo primero que necesitas saber es qué build tiene. Por eso casi todas las apps muestran la versión en Ajustes o en "Acerca de". En una app real la lees con el paquete `package_info_plus` (no instalado en el campus):
+
+```dart
+// (ejemplo con package_info_plus, no instalado en el campus)
+final info = await PackageInfo.fromPlatform();
+print('${info.appName} ${info.version} (${info.buildNumber})');
+```
+
+`PackageInfo.fromPlatform()` es asíncrono y habla con la plataforma, así que en una prueba de widgets no lo quieres. La solución es la de siempre desde el módulo 7: el widget recibe los datos por constructor y la raíz de composición los obtiene. Flutter trae además `AboutListTile`, una fila que al tocarla abre un diálogo con el nombre, la versión y un botón para ver las licencias de todos los paquetes que usas (otra cosa que las tiendas y las licencias de código abierto te piden mostrar).
+
+```flutter ejercicio id="m11l5-acerca-de" titulo="Acerca de con la versión"
+import 'package:flutter/material.dart';
+
+// InfoPaquete imita a PackageInfo de package_info_plus.
+class InfoPaquete {
+  const InfoPaquete({
+    required this.appName,
+    required this.version,
+    required this.buildNumber,
+  });
+
+  final String appName;
+  final String version;
+  final String buildNumber;
+}
+
+// Cambia AcercaDe para que use un AboutListTile con:
+// - applicationName: el appName de la info
+// - applicationVersion: "1.4.2 (17)", es decir "version (buildNumber)"
+// Al tocarlo, el diálogo debe mostrar ese texto de versión.
+class AcercaDe extends StatelessWidget {
+  const AcercaDe({super.key, required this.info});
+
+  final InfoPaquete info;
+
+  @override
+  Widget build(BuildContext context) {
+    return const ListTile(title: Text('Acerca de'), subtitle: Text('Versión 1.0.0'));
+  }
+}
+```
+
+```dart prueba para="m11l5-acerca-de"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+const info = InfoPaquete(appName: 'Academia', version: '1.4.2', buildNumber: '17');
+
+void main() {
+  testWidgets('usa un AboutListTile', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: AcercaDe(info: info))));
+    expect(find.byType(AboutListTile), findsOneWidget);
+  });
+
+  testWidgets('al tocarlo, el diálogo muestra nombre, versión y build', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: AcercaDe(info: info))));
+    await tester.tap(find.byType(AcercaDe));
+    await tester.pumpAndSettle();
+    expect(find.byType(AboutDialog), findsOneWidget);
+    expect(find.text('1.4.2 (17)'), findsOneWidget);
+    expect(find.text('Academia'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m11l5-acerca-de"
+import 'package:flutter/material.dart';
+
+class InfoPaquete {
+  const InfoPaquete({
+    required this.appName,
+    required this.version,
+    required this.buildNumber,
+  });
+
+  final String appName;
+  final String version;
+  final String buildNumber;
+}
+
+class AcercaDe extends StatelessWidget {
+  const AcercaDe({super.key, required this.info});
+
+  final InfoPaquete info;
+
+  @override
+  Widget build(BuildContext context) {
+    return AboutListTile(
+      icon: const Icon(Icons.info_outline),
+      applicationName: info.appName,
+      applicationVersion: '${info.version} (${info.buildNumber})',
+    );
+  }
+}
+```
+
+Con el número de build visible, "no me funciona la app" se convierte en "falla en 1.4.2 (17)", y con eso sabes qué carpeta de símbolos usar.
+
+## Comprobar una subida antes de hacerla
+
+Para cerrar, una regla que conviene que el CI compruebe antes de gastar 20 minutos construyendo: la versión nueva tiene que ser válida respecto a la última publicada. El número de build debe ser mayor, la versión visible no debería bajar, y Google Play no acepta un build por encima de 2100000000.
+
+La trampa está en comparar versiones como texto: `'1.10.0'.compareTo('1.9.0')` es negativo, porque el carácter `1` va antes que el `9`. Las versiones se comparan número por número.
+
+```flutter ejercicio id="m11l5-validar-subida" titulo="Validar la subida"
+// validarSubida devuelve la lista de errores (vacía si todo está bien),
+// en este orden y con estos textos exactos:
+// 1. 'La versión <nueva> es menor que <publicada>.' si el nombre baja
+//    (compara mayor, menor y parche como números, no como texto).
+// 2. 'El número de build <n> no es mayor que <m>.' si el build no sube.
+// 3. 'El número de build supera el máximo de Google Play (2100000000).'
+class Version {
+  const Version(this.mayor, this.menor, this.parche, this.build);
+
+  final int mayor;
+  final int menor;
+  final int parche;
+  final int build;
+
+  String get nombre => '$mayor.$menor.$parche';
+}
+
+const maximoGooglePlay = 2100000000;
+
+List<String> validarSubida(Version nueva, Version publicada) {
+  final errores = <String>[];
+  if (nueva.nombre.compareTo(publicada.nombre) < 0) {
+    errores.add('La versión ${nueva.nombre} es menor que ${publicada.nombre}.');
+  }
+  return errores;
+}
+```
+
+```dart prueba para="m11l5-validar-subida"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  test('una versión y un build mayores no tienen errores', () {
+    expect(validarSubida(const Version(1, 4, 3, 18), const Version(1, 4, 2, 17)), isEmpty);
+  });
+
+  test('1.10.0 es mayor que 1.9.0 (se compara como números)', () {
+    expect(validarSubida(const Version(1, 10, 0, 31), const Version(1, 9, 0, 30)), isEmpty);
+  });
+
+  test('un build repetido es un error', () {
+    expect(
+      validarSubida(const Version(1, 4, 3, 17), const Version(1, 4, 2, 17)),
+      ['El número de build 17 no es mayor que 17.'],
+    );
+  });
+
+  test('una versión menor y un build menor dan dos errores, en orden', () {
+    expect(
+      validarSubida(const Version(1, 3, 9, 16), const Version(1, 4, 0, 17)),
+      [
+        'La versión 1.3.9 es menor que 1.4.0.',
+        'El número de build 16 no es mayor que 17.',
+      ],
+    );
+  });
+
+  test('un build por encima del máximo de Google Play es un error', () {
+    expect(
+      validarSubida(const Version(1, 5, 0, 2100000001), const Version(1, 4, 0, 17)),
+      ['El número de build supera el máximo de Google Play (2100000000).'],
+    );
+  });
+}
+```
+
+```flutter solucion para="m11l5-validar-subida"
+class Version {
+  const Version(this.mayor, this.menor, this.parche, this.build);
+
+  final int mayor;
+  final int menor;
+  final int parche;
+  final int build;
+
+  String get nombre => '$mayor.$menor.$parche';
+}
+
+const maximoGooglePlay = 2100000000;
+
+int compararNombre(Version a, Version b) {
+  if (a.mayor != b.mayor) return a.mayor.compareTo(b.mayor);
+  if (a.menor != b.menor) return a.menor.compareTo(b.menor);
+  return a.parche.compareTo(b.parche);
+}
+
+List<String> validarSubida(Version nueva, Version publicada) {
+  return [
+    if (compararNombre(nueva, publicada) < 0)
+      'La versión ${nueva.nombre} es menor que ${publicada.nombre}.',
+    if (nueva.build <= publicada.build)
+      'El número de build ${nueva.build} no es mayor que ${publicada.build}.',
+    if (nueva.build > maximoGooglePlay)
+      'El número de build supera el máximo de Google Play ($maximoGooglePlay).',
+  ];
+}
+```
+
+Devolver todos los errores a la vez, y no lanzar en el primero, ahorra ciclos: quien prepara el release corrige las dos cosas antes de volver a intentar.
+
+<Quiz preguntas={[
+  {
+    p: "Subes a Play Console un bundle construido con `flutter build appbundle` y lo rechaza porque está firmado en modo debug. Creaste el keystore y `key.properties`. ¿Qué falta?",
+    opciones: [
+      "Cambiar en el bloque `release` de `build.gradle.kts` el `signingConfig` de `debug` a `release`",
+      "Pasar `--release` a `flutter build appbundle`",
+      "Subir `key.properties` al repositorio",
+      "Construir un APK en vez de un bundle"
+    ],
+    correcta: 0,
+    explicacion: "La plantilla firma el release con la clave de depuración. Hasta que el bloque `release` use tu `signingConfig`, el bundle sale firmado en debug aunque exista el keystore."
+  },
+  {
+    p: "Un usuario envía una traza ilegible de la build 1.4.2+17, construida con `--obfuscate --split-debug-info`. ¿Qué necesitas para leerla?",
+    opciones: [
+      "Volver a compilar 1.4.2+17 con los mismos flags y usar los símbolos nuevos",
+      "Los archivos de símbolos que generó esa build exacta y `flutter symbolize`",
+      "Desactivar la ofuscación y pedirle al usuario que reproduzca el error",
+      "El keystore con el que se firmó"
+    ],
+    correcta: 1,
+    explicacion: "Los nombres ofuscados cambian en cada compilación. Solo los símbolos guardados de esa build traducen su traza; por eso se conservan en cada release."
+  },
+  {
+    p: "La app carga el temario con `flutter run`, pero la versión instalada desde la pista interna de Play no carga nada. ¿Qué es lo primero que revisas?",
+    opciones: [
+      "Que el servidor acepte el certificado de Google Play",
+      "Que `versionCode` sea mayor que el anterior",
+      "Que `android.permission.INTERNET` esté en el `AndroidManifest.xml` de `src/main`",
+      "Que la app esté ofuscada"
+    ],
+    correcta: 2,
+    explicacion: "La plantilla declara `INTERNET` solo en los manifest de debug y profile. La build de release no lo tiene salvo que lo añadas en `main`."
+  },
+  {
+    p: "¿Por qué `'1.10.0'.compareTo('1.9.0')` no sirve para saber si una versión es mayor?",
+    opciones: [
+      "Porque `compareTo` no existe en `String`",
+      "Porque compara carácter a carácter y `1` va antes que `9`, así que dice que 1.10.0 es menor",
+      "Porque las versiones con dos cifras no son válidas en Google Play",
+      "Porque solo funciona con el número de build"
+    ],
+    correcta: 1,
+    explicacion: "La comparación de texto es lexicográfica. Las versiones se comparan número por número: mayor, luego menor, luego parche."
+  }
+]} />

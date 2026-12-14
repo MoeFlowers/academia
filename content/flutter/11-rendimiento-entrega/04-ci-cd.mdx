@@ -1,0 +1,574 @@
+---
+titulo: CI/CD con GitHub Actions
+resumen: Un workflow que formatea, analiza, prueba con cobertura y construye tu app de Flutter en cada push y en cada pull request, con matrices, artefactos y secretos, y un vistazo a la entrega continua con fastlane, Codemagic y Shorebird.
+minutos: 35
+tarjetas:
+  - id: m11-ci-pasos-basicos
+    frente: "¿Qué cuatro comandos corre un workflow mínimo de Flutter antes de construir, y en qué orden?"
+    reverso: "`flutter pub get`, `dart format --output=none --set-exit-if-changed .`, `flutter analyze` y `flutter test --coverage`. Primero lo barato y rápido, para fallar pronto."
+  - id: m11-ci-version-fija
+    frente: "¿Por qué fijas la versión de Flutter en el CI (`flutter-version: 3.44.4`) en vez de usar siempre el último stable?"
+    reverso: "Para que el CI use el mismo SDK que tu equipo. Con otra versión cambian el formateador y las reglas del analizador, y el CI falla (o pasa) por motivos que no ves en local."
+  - id: m11-ci-run-number
+    frente: "¿Qué problema tiene usar `github.run_number` tal cual como número de build?"
+    reverso: "Se reinicia en 1 si creas o renombras el archivo del workflow, y un número de build ya usado no se puede volver a subir a la tienda. Súmale un desplazamiento mayor que el último publicado."
+  - id: m11-ci-secretos-pr
+    frente: "¿Por qué un workflow que firma la app falla en los pull requests que vienen de un fork?"
+    reverso: "GitHub no entrega los secretos del repositorio a los workflows disparados por PRs de forks. Firma y publica solo en `push` a `main` (o en etiquetas), no en `pull_request`."
+  - id: m11-ci-analyze-infos
+    frente: "¿En qué se diferencian `flutter analyze` y `dart analyze` con los avisos de nivel info?"
+    reverso: "`flutter analyze` falla también con infos (`--fatal-infos` viene activo); `dart analyze` solo con errores y warnings salvo que le pases `--fatal-infos`."
+---
+
+Hasta ahora `flutter test` y `flutter analyze` corrían cuando te acordabas. En un equipo eso no basta: alguien sube un cambio sin formatear, otro rompe una prueba que no ejecutó, y la rama principal amanece en rojo. La integración continua (CI) corre esas comprobaciones en una máquina limpia en cada push y en cada pull request, y bloquea el merge si algo falla. La entrega continua (CD) va un paso más allá: construye, firma y sube la app a la tienda sin que nadie toque Xcode. En esta lección escribes un workflow de GitHub Actions completo para un proyecto Flutter y conviertes en código Dart probado las reglas que normalmente se esconden en YAML.
+
+Lo que no puedes ejecutar en el campus (el workflow, los runners de GitHub, las tiendas) va en bloques de ejemplo marcados como tales. Los ejercicios son las piezas de lógica que sí se prueban: leer la versión del `pubspec`, calcular el número de build, decidir qué pasos correr y comprobar la cobertura.
+
+## Qué comprueba un CI de Flutter
+
+Cada paso atrapa un tipo distinto de problema y cuesta distinto tiempo. El orden importa: primero lo rápido, para que un error de formato no espere a que terminen cinco minutos de pruebas.
+
+| Paso | Comando | Qué atrapa |
+|---|---|---|
+| Dependencias | `flutter pub get` | Un `pubspec.lock` que no coincide, un paquete que ya no existe |
+| Formato | `dart format --output=none --set-exit-if-changed .` | Código sin formatear: diffs ruidosos en las revisiones |
+| Análisis | `flutter analyze` | Errores de tipos, imports sin usar, reglas de `analysis_options.yaml` |
+| Pruebas | `flutter test --coverage` | Comportamiento roto; deja `coverage/lcov.info` |
+| Build | `flutter build web` o `flutter build apk` | Lo que solo falla al compilar en release (assets que faltan, código de plataforma) |
+
+Dos detalles de estos comandos que conviene saber antes de que te sorprendan en el CI:
+
+- `dart format --set-exit-if-changed` devuelve código 1 si algún archivo cambiaría. Con `--output=none` no escribe nada ni imprime el código formateado: solo comprueba. En local corres `dart format .` sin esas opciones y arreglas.
+- `flutter analyze` trata los avisos de nivel info como fatales (`--fatal-infos` viene activo por defecto, compruébalo con `flutter analyze --help`). `dart analyze`, en cambio, solo falla con errores y warnings. Si en local usas el panel del editor y en el CI `flutter analyze`, un `prefer_const_constructors` que ignoraste rompe el build.
+
+<Nota tipo="cuidado">
+El formateador depende de la versión del SDK. Desde Dart 3.7 el estilo cambió (el formato "alto" que parte las listas de argumentos de otra manera), y cada versión menor puede ajustar detalles. Si en local tienes Flutter 3.44.4 y el CI instala el último stable, `dart format --set-exit-if-changed` puede fallar en el CI con código que en tu máquina está perfecto. Fija la misma versión en los dos lados.
+</Nota>
+
+## El workflow completo
+
+Un workflow de GitHub Actions es un archivo YAML en `.github/workflows/`. Este es uno completo para un proyecto Flutter, listo para copiar (no se ejecuta en el campus):
+
+```yaml
+# .github/workflows/ci.yml  (ejemplo, no se ejecuta en el campus)
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Un push nuevo a la misma rama cancela la ejecución anterior.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  calidad:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.44.4
+          cache: true
+
+      - run: flutter pub get
+      - run: dart format --output=none --set-exit-if-changed .
+      - run: flutter analyze
+      - run: flutter test --coverage
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cobertura
+          path: coverage/lcov.info
+          retention-days: 7
+
+  web:
+    needs: calidad
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.44.4
+          cache: true
+      - run: flutter build web --release --base-href /academia/
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web
+          path: build/web
+          if-no-files-found: error
+```
+
+Lo que hace cada parte:
+
+- **`on`**: corre en cada push a `main` y en cada pull request (hacia cualquier rama). El push a una rama de trabajo sin PR no dispara nada; cuando abres el PR, sí.
+- **`concurrency`**: si subes tres commits seguidos al mismo PR, solo la última ejecución llega al final. Ahorra minutos de runner.
+- **`permissions: contents: read`**: el token automático del workflow solo puede leer el repositorio. Dale más permisos solo al job que los necesite.
+- **`subosito/flutter-action@v2`**: instala Flutter. Con `channel` y `flutter-version` fijas el SDK exacto; también acepta `flutter-version-file: pubspec.yaml` si tu `pubspec` fija una versión exacta de Flutter en `environment`. `cache: true` guarda el SDK entre ejecuciones y, como la entrada `pub-cache` toma su valor por defecto de `cache`, también la caché de pub: la segunda ejecución no descarga los paquetes otra vez.
+- **`needs: calidad`** hace que el job `web` espere a que `calidad` pase, y el `if` lo limita a los push: en un PR no hace falta construir, basta con saber que el código es correcto.
+- **`actions/upload-artifact`** guarda archivos del runner para descargarlos desde la página de la ejecución: el informe de cobertura y la carpeta `build/web`. Con `if-no-files-found: error`, un build que no generó nada falla en vez de subir un artefacto vacío.
+
+Las versiones de las acciones (`@v6`, `@v2`, `@v7`) eran las vigentes al escribir esta lección. Cuando copies el workflow, mira el README de cada acción: GitHub avisa en el resumen de la ejecución cuando una acción usa una versión de Node que va a retirar.
+
+### Construir para Android en el CI
+
+El runner de Ubuntu trae el SDK de Android, pero Gradle necesita un JDK concreto. Para un `flutter build apk` añade antes `actions/setup-java`:
+
+```yaml
+# Paso extra para Android (ejemplo, no se ejecuta en el campus)
+- uses: actions/setup-java@v6
+  with:
+    distribution: temurin
+    java-version: '17' # la que pida tu versión del plugin de Android: mírala con flutter doctor -v
+- run: flutter build apk --release
+```
+
+Para iOS necesitas un runner `macos-latest`, que consume minutos varias veces más rápido que uno de Linux (revisa la tabla de multiplicadores vigente en la documentación de GitHub). Por eso muchos equipos solo construyen iOS en las etiquetas de versión, no en cada PR.
+
+## Matrices: varias combinaciones con un solo job
+
+Una matriz repite el mismo job con distintos valores. El caso típico en Flutter es probar contra el canal beta para enterarte antes de que una versión nueva rompa algo, sin que eso bloquee tus PRs:
+
+```yaml
+# (ejemplo, no se ejecuta en el campus)
+jobs:
+  pruebas:
+    strategy:
+      fail-fast: false
+      matrix:
+        canal: [stable, beta]
+        include:
+          - canal: stable
+            version: 3.44.4
+    runs-on: ubuntu-latest
+    continue-on-error: ${{ matrix.canal == 'beta' }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: ${{ matrix.canal }}
+          flutter-version: ${{ matrix.version }}
+          cache: true
+      - run: flutter test
+```
+
+- `fail-fast: false`: si beta falla, stable sigue hasta el final (por defecto, el primer fallo cancela el resto).
+- `continue-on-error` con una expresión: la ejecución de beta puede fallar sin poner en rojo el workflow.
+- `include` añade la variable `version` solo a la combinación stable; en beta queda vacía y la acción instala el último beta.
+
+La otra matriz habitual es por sistema operativo (`os: [ubuntu-latest, windows-latest]` con `runs-on: ${{ matrix.os }}`) cuando tienes código que depende de rutas o de `dart:io`.
+
+## La versión del pubspec, leída por código
+
+El `pubspec.yaml` tiene una línea `version: 1.4.2+17`. La parte antes del `+` es el nombre de versión que ven los usuarios (`versionName` en Android, `CFBundleShortVersionString` en iOS) y la parte después es el número de build (`versionCode`, `CFBundleVersion`). Un CI que publica necesita leerla: para etiquetar el release, para nombrar el artefacto o para comprobar que alguien la subió.
+
+Hay paquetes para leer YAML, pero para una sola línea de nivel superior basta una expresión regular. El detalle que importa: solo cuenta la clave `version` sin sangría. Una dependencia con `version:` dentro de otra clave no es la versión de la app.
+
+```dart ejercicio id="m11l4-leer-version" titulo="Leer la versión del pubspec" esperado="1.4.2+17\nnull\nnull"
+// Completa leerVersion: devuelve el valor de la línea `version:` de nivel
+// superior (sin sangría) del texto de un pubspec, o null si no la hay.
+// Pista: RegExp con multiLine: true para que ^ y $ marquen cada línea.
+String? leerVersion(String pubspec) {
+  return null;
+}
+
+void main() {
+  const pubspec = '''
+name: academia
+description: La academia en Flutter.
+version: 1.4.2+17
+
+environment:
+  sdk: ^3.12.0
+''';
+  print(leerVersion(pubspec));
+  print(leerVersion('name: sin_version'));
+  print(leerVersion('dependencies:\n  algo:\n    version: 2.0.0'));
+}
+```
+
+```dart solucion para="m11l4-leer-version"
+String? leerVersion(String pubspec) {
+  final coincidencia = RegExp(r'^version:\s*(\S+)\s*$', multiLine: true).firstMatch(pubspec);
+  return coincidencia?.group(1);
+}
+
+void main() {
+  const pubspec = '''
+name: academia
+description: La academia en Flutter.
+version: 1.4.2+17
+
+environment:
+  sdk: ^3.12.0
+''';
+  print(leerVersion(pubspec));
+  print(leerVersion('name: sin_version'));
+  print(leerVersion('dependencies:\n  algo:\n    version: 2.0.0'));
+}
+```
+
+Sin `multiLine: true`, `^` solo coincide al principio de todo el texto y la función devolvería `null` aunque la línea exista. En la lección siguiente separas esa cadena en sus partes y la validas.
+
+## El número de build en el CI
+
+La tienda exige que cada build subido tenga un número mayor que el anterior, y no acepta repetir uno ya usado (Google Play lo dice así en su documentación de versiones, y además pone un máximo de 2100000000). Subir a mano el `+17` del `pubspec` en cada release funciona hasta que dos personas lo suben en ramas distintas. La solución habitual es dejar que el CI lo calcule y pasarlo al build:
+
+```bash
+# (ejemplo) dentro de un paso run: del workflow
+flutter build appbundle --build-number=$((GITHUB_RUN_NUMBER + 1000))
+```
+
+`--build-number` y `--build-name` sobrescriben lo que diga el `pubspec` (están en `flutter build appbundle --help`). `GITHUB_RUN_NUMBER` es el número de ejecución del workflow, que sube en uno cada vez. Tiene dos trampas:
+
+1. **Se reinicia** en 1 si creas un workflow nuevo o renombras el archivo. Si ya publicaste el build 57, el siguiente sería el 1 y la tienda lo rechaza. Por eso se suma un desplazamiento mayor que el último número publicado.
+2. **No cambia al reintentar**: si vuelves a ejecutar un job fallido, `run_number` es el mismo (lo que sube es `run_attempt`). Si el primer intento llegó a subir el build, el reintento choca con el mismo número.
+
+Las expresiones `${{ }}` de GitHub no hacen sumas, así que la cuenta se hace en bash o en un script. Si la regla tiene casos (sin variable en local, un valor raro), vale la pena tenerla en Dart con pruebas, por ejemplo en `tool/numero_build.dart`, y que el workflow solo la llame. En el script real leerías `Platform.environment['GITHUB_RUN_NUMBER']` de `dart:io`; aquí la función recibe el valor para poder probarla.
+
+```dart ejercicio id="m11l4-numero-build" titulo="Número de build desde el CI" esperado="1057\n1\n1\nFormatException: Número de ejecución no válido: abc"
+// numeroDeBuild recibe el valor de GITHUB_RUN_NUMBER (null fuera del CI).
+// - null o cadena vacía: devuelve `local` (una build en tu máquina).
+// - un entero >= 1: devuelve ese número más `desplazamiento`.
+// - cualquier otra cosa: lanza FormatException('Número de ejecución no válido: <valor>').
+int numeroDeBuild(String? ejecucionCi, {int desplazamiento = 0, int local = 1}) {
+  return (int.tryParse(ejecucionCi ?? '') ?? 0) + desplazamiento;
+}
+
+void main() {
+  print(numeroDeBuild('57', desplazamiento: 1000));
+  print(numeroDeBuild(null, desplazamiento: 1000));
+  print(numeroDeBuild('', desplazamiento: 1000));
+  try {
+    numeroDeBuild('abc');
+  } on FormatException catch (e) {
+    print('FormatException: ${e.message}');
+  }
+}
+```
+
+```dart solucion para="m11l4-numero-build"
+int numeroDeBuild(String? ejecucionCi, {int desplazamiento = 0, int local = 1}) {
+  if (ejecucionCi == null || ejecucionCi.isEmpty) return local;
+  final numero = int.tryParse(ejecucionCi);
+  if (numero == null || numero < 1) {
+    throw FormatException('Número de ejecución no válido: $ejecucionCi');
+  }
+  return numero + desplazamiento;
+}
+
+void main() {
+  print(numeroDeBuild('57', desplazamiento: 1000));
+  print(numeroDeBuild(null, desplazamiento: 1000));
+  print(numeroDeBuild('', desplazamiento: 1000));
+  try {
+    numeroDeBuild('abc');
+  } on FormatException catch (e) {
+    print('FormatException: ${e.message}');
+  }
+}
+```
+
+El código inicial corre, pero se equivoca en silencio: en tu máquina (sin variable) devuelve 1000 en vez de 1, y con un valor basura como `abc` publica el build 0 en lugar de detenerse. En un script de CI, fallar con un mensaje claro es mejor que seguir con un número inventado.
+
+## Decidir qué pasos correr
+
+Si un PR solo cambia el `README.md`, correr pruebas y build gasta minutos sin aportar nada. GitHub ofrece filtros en el disparador:
+
+```yaml
+# (ejemplo, no se ejecuta en el campus)
+on:
+  pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+```
+
+Funciona, con una trampa que aparece el día que proteges la rama: si marcas el job `calidad` como comprobación obligatoria para hacer merge y el workflow se salta por el filtro, la comprobación se queda "pendiente" para siempre y el PR no se puede fusionar. La alternativa es que el workflow corra siempre y un primer paso decida qué hacer según los archivos cambiados (`git diff --name-only` contra la rama base). Esa decisión es lógica pura y se puede probar.
+
+```flutter ejercicio id="m11l4-pasos-ci" titulo="Qué pasos corre el CI"
+// Completa pasosDeCi con estas reglas:
+// - Si TODOS los archivos cambiados son documentación (terminan en .md
+//   o empiezan por docs/), no se corre nada: devuelve un conjunto vacío.
+// - Si no, siempre formato, analisis y pruebas.
+// - buildWeb solo cuando evento == 'push' y rama == 'main'.
+// - Una lista vacía (una ejecución manual, sin diff) NO es "solo documentación":
+//   corre las comprobaciones. Cuidado: `every` sobre una lista vacía es true.
+enum Paso { formato, analisis, pruebas, buildWeb }
+
+Set<Paso> pasosDeCi({
+  required String evento,
+  required String rama,
+  required List<String> archivos,
+}) {
+  return Paso.values.toSet();
+}
+```
+
+```dart prueba para="m11l4-pasos-ci"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+const comprobaciones = {Paso.formato, Paso.analisis, Paso.pruebas};
+
+void main() {
+  test('un PR que toca código corre las comprobaciones, sin build', () {
+    expect(
+      pasosDeCi(evento: 'pull_request', rama: 'feat/perfil', archivos: ['lib/main.dart']),
+      comprobaciones,
+    );
+  });
+
+  test('un push a main también construye la web', () {
+    expect(
+      pasosDeCi(evento: 'push', rama: 'main', archivos: ['lib/main.dart', 'pubspec.yaml']),
+      {...comprobaciones, Paso.buildWeb},
+    );
+  });
+
+  test('un push a otra rama no construye', () {
+    expect(
+      pasosDeCi(evento: 'push', rama: 'feat/perfil', archivos: ['lib/main.dart']),
+      comprobaciones,
+    );
+  });
+
+  test('solo documentación no corre nada', () {
+    expect(
+      pasosDeCi(evento: 'push', rama: 'main', archivos: ['README.md', 'docs/adr/0001-capas.md']),
+      isEmpty,
+    );
+  });
+
+  test('documentación más código corre las comprobaciones', () {
+    expect(
+      pasosDeCi(evento: 'pull_request', rama: 'docs/guia', archivos: ['README.md', 'lib/ruta.dart']),
+      comprobaciones,
+    );
+  });
+
+  test('sin lista de archivos (ejecución manual) corre las comprobaciones', () {
+    expect(pasosDeCi(evento: 'workflow_dispatch', rama: 'main', archivos: []), comprobaciones);
+  });
+}
+```
+
+```flutter solucion para="m11l4-pasos-ci"
+enum Paso { formato, analisis, pruebas, buildWeb }
+
+bool _esDocumentacion(String archivo) => archivo.endsWith('.md') || archivo.startsWith('docs/');
+
+Set<Paso> pasosDeCi({
+  required String evento,
+  required String rama,
+  required List<String> archivos,
+}) {
+  final soloDocs = archivos.isNotEmpty && archivos.every(_esDocumentacion);
+  if (soloDocs) return {};
+  return {
+    Paso.formato,
+    Paso.analisis,
+    Paso.pruebas,
+    if (evento == 'push' && rama == 'main') Paso.buildWeb,
+  };
+}
+```
+
+El `if` dentro del literal de conjunto (lo viste en el módulo 1 con listas) deja la regla en una sola expresión. En el workflow, el paso que decide escribe el resultado en `$GITHUB_OUTPUT` y los pasos siguientes lo leen con `if: steps.decidir.outputs.pruebas == 'true'`.
+
+## Un umbral de cobertura
+
+`flutter test --coverage` escribe `coverage/lcov.info`, un archivo de texto con un bloque por archivo de código:
+
+```text
+SF:lib/datos/repositorio_ruta.dart
+DA:12,1
+DA:13,1
+DA:20,0
+LF:3
+LH:2
+end_of_record
+```
+
+`SF` es el archivo, cada `DA` es una línea con las veces que se ejecutó, `LF` las líneas encontradas y `LH` las que se ejecutaron al menos una vez. El porcentaje total es la suma de todos los `LH` entre la suma de todos los `LF`, no el promedio de los porcentajes de cada archivo (un archivo de 3 líneas no pesa lo mismo que uno de 300).
+
+Un umbral mínimo en el CI evita que la cobertura baje sin que nadie lo note. No lo pongas muy alto: un 100 % obliga a probar getters triviales y empuja a escribir pruebas que no comprueban nada. Lo útil es que no baje.
+
+```flutter ejercicio id="m11l4-cobertura" titulo="Comprobar la cobertura"
+// porcentajeCobertura suma los LF y los LH de todos los bloques del lcov
+// y devuelve LH * 100 / LF. Sin líneas (LF total 0) devuelve 0.
+// cumpleMinimo dice si el porcentaje es mayor o igual que el mínimo.
+// Ahora solo mira el primer bloque y no comprueba nada.
+double porcentajeCobertura(String lcov) {
+  final lineas = lcov.split('\n');
+  final encontradas = int.parse(lineas.firstWhere((l) => l.startsWith('LF:')).substring(3));
+  final cubiertas = int.parse(lineas.firstWhere((l) => l.startsWith('LH:')).substring(3));
+  return cubiertas * 100 / encontradas;
+}
+
+bool cumpleMinimo(String lcov, double minimo) => true;
+```
+
+```dart prueba para="m11l4-cobertura"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+const lcov = '''
+SF:lib/ruta.dart
+DA:1,1
+DA:2,1
+DA:3,0
+LF:3
+LH:2
+end_of_record
+SF:lib/datos.dart
+DA:1,1
+LF:7
+LH:6
+end_of_record
+''';
+
+void main() {
+  test('suma las líneas de todos los archivos (8 de 10 = 80 %)', () {
+    expect(porcentajeCobertura(lcov), closeTo(80, 0.001));
+  });
+
+  test('un informe sin líneas da 0 %', () {
+    expect(porcentajeCobertura(''), 0);
+  });
+
+  test('acepta saltos de línea de Windows', () {
+    expect(porcentajeCobertura(lcov.replaceAll('\n', '\r\n')), closeTo(80, 0.001));
+  });
+
+  test('cumpleMinimo compara con el umbral', () {
+    expect(cumpleMinimo(lcov, 80), isTrue);
+    expect(cumpleMinimo(lcov, 80.5), isFalse);
+  });
+}
+```
+
+```flutter solucion para="m11l4-cobertura"
+import 'dart:convert';
+
+double porcentajeCobertura(String lcov) {
+  var encontradas = 0;
+  var cubiertas = 0;
+  for (final linea in const LineSplitter().convert(lcov)) {
+    if (linea.startsWith('LF:')) {
+      encontradas += int.parse(linea.substring(3));
+    } else if (linea.startsWith('LH:')) {
+      cubiertas += int.parse(linea.substring(3));
+    }
+  }
+  if (encontradas == 0) return 0;
+  return cubiertas * 100 / encontradas;
+}
+
+bool cumpleMinimo(String lcov, double minimo) => porcentajeCobertura(lcov) >= minimo;
+```
+
+`LineSplitter` (de `dart:convert`) parte por `\n`, `\r\n` o `\r`: un `split('\n')` dejaría un `\r` al final de cada línea en un archivo generado en Windows, y `int.parse('2\r')` lanza. En el workflow, un paso `dart run tool/cobertura.dart 70` que termina con `exit(1)` si no se cumple el mínimo hace fallar el job.
+
+## Secretos en el CI
+
+Firmar la app o subirla a una tienda necesita credenciales: el keystore de Android y sus contraseñas, la clave de la API de App Store Connect, una cuenta de servicio de Google Play. Nada de eso va en el repositorio. GitHub guarda secretos cifrados por repositorio o por entorno (Settings, Secrets and variables, Actions), y el workflow los lee con `${{ secrets.NOMBRE }}`.
+
+Un archivo binario como el keystore se guarda codificado en base64 y se reconstruye en el runner:
+
+```yaml
+# (ejemplo, no se ejecuta en el campus)
+- name: Preparar la firma
+  env:
+    KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+    KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+  run: |
+    echo "$KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
+    cat > android/key.properties <<EOF
+    storePassword=$KEYSTORE_PASSWORD
+    keyPassword=$KEYSTORE_PASSWORD
+    keyAlias=upload
+    storeFile=upload-keystore.jks
+    EOF
+```
+
+Reglas que evitan los sustos habituales:
+
+- **Pasa el secreto por `env`**, no interpolado dentro del script (`run: echo ${{ secrets.X }}`). La interpolación pega el valor en el texto del script antes de ejecutarlo; por `env` llega como variable.
+- **GitHub enmascara** los secretos en el registro (salen como `***`), pero solo si el valor aparece tal cual. Un secreto transformado (en base64, cortado) puede filtrarse. No imprimas nada derivado de un secreto.
+- **Los PRs desde forks no reciben secretos.** Un workflow con `on: pull_request` lanzado desde el fork de otra persona corre sin ellos, a propósito: si no, cualquiera podría abrir un PR que los imprima. Firma y publica en `push` a `main` o al crear una etiqueta (`on: push: tags: ['v*']`).
+- **Usa entornos** (`environment: produccion` en el job) para los secretos de publicación: puedes exigir que alguien apruebe la ejecución antes de que el job vea esas credenciales.
+
+Las variables que no son secretas (la URL de la API de pruebas, el nombre del flavor) van en `vars` o en un archivo para `--dart-define-from-file`, que viste en la lección 3 de este módulo. Recuerda que todo lo que pasas con `--dart-define` queda dentro del binario: una clave de API privada no se vuelve secreta por venir de un secreto del CI.
+
+<Nota tipo="clave">
+Un secreto del CI protege la credencial mientras se construye. Lo que metes en la app (con `--dart-define`, en un asset o en el código) lo puede extraer cualquiera que descargue el APK o la web. Las claves que deben ser privadas viven en tu servidor, nunca en el cliente.
+</Nota>
+
+## Entrega continua, a alto nivel
+
+Con el CI en verde, el siguiente paso es que un merge a `main` (o una etiqueta) termine con la app en una pista de prueba de la tienda. La lección siguiente explica la firma y las tiendas a mano; estas herramientas automatizan ese recorrido:
+
+- **fastlane**: herramienta de línea de comandos (en Ruby) que automatiza firma, capturas y subida a Google Play y App Store Connect con "lanes" que corres en local o en cualquier CI.
+- **Codemagic**: servicio de CI/CD orientado a Flutter, con máquinas macOS para construir iOS y pasos de firma y publicación ya preparados, útil si no tienes una Mac.
+- **Shorebird**: publica parches del código Dart en apps ya instaladas en Android e iOS sin pasar por la revisión de la tienda; los cambios de código nativo siguen necesitando un release normal, y conviene revisar sus condiciones y las políticas vigentes de cada tienda.
+
+El patrón más común en equipos pequeños: GitHub Actions para el CI de cada PR, y la publicación con fastlane en un job que solo corre al crear una etiqueta `v1.4.2`. Ningún build llega a producción directamente: va a la pista interna o a TestFlight y alguien lo promueve a mano.
+
+<Quiz preguntas={[
+  {
+    p: "Tu PR pasa todas las pruebas en local pero el CI falla en `dart format --set-exit-if-changed`. Usas Flutter 3.44.4 y el workflow tiene `channel: stable` sin `flutter-version`. ¿Qué es lo más probable?",
+    opciones: [
+      "El CI instaló otro stable con un formateador distinto: fija `flutter-version: 3.44.4`",
+      "`--set-exit-if-changed` no funciona en Linux",
+      "Falta correr `flutter pub get` antes de formatear",
+      "Hay que pasar `--fatal-infos` al formateador"
+    ],
+    correcta: 0,
+    explicacion: "El estilo del formateador depende de la versión del SDK. Sin versión fija, el CI usa el último stable, que puede formatear distinto que tu 3.44.4."
+  },
+  {
+    p: "Renombras `ci.yml` a `entrega.yml` y la siguiente subida a Google Play falla por versionCode repetido. Usabas `--build-number=${{ github.run_number }}`. ¿Por qué?",
+    opciones: [
+      "Google Play no acepta builds desde GitHub Actions",
+      "El workflow renombrado empezó a contar de nuevo desde 1 y ese número ya se había usado",
+      "`run_number` cambia en cada reintento",
+      "`--build-number` solo funciona en iOS"
+    ],
+    correcta: 1,
+    explicacion: "`run_number` es por workflow: un archivo nuevo empieza en 1. Súmale un desplazamiento mayor que el último versionCode publicado."
+  },
+  {
+    p: "¿Por qué el job que firma la app no debe correr en `pull_request`?",
+    opciones: [
+      "Porque firmar tarda demasiado para un PR",
+      "Porque `flutter build appbundle` no funciona en PRs",
+      "Porque los PRs desde forks no reciben secretos, y abrirlos a esos PRs permitiría que cualquiera los leyera",
+      "Porque `actions/checkout` no descarga el código del PR"
+    ],
+    correcta: 2,
+    explicacion: "GitHub no entrega secretos a workflows de PRs de forks, justamente para que un PR malicioso no pueda imprimirlos. Firma en push a main o en etiquetas."
+  },
+  {
+    p: "Proteges `main` exigiendo el job `calidad`, y añades `paths-ignore: ['**.md']`. Un PR que solo cambia el README queda bloqueado. ¿Qué pasa?",
+    opciones: [
+      "El job falló porque no hay archivos Dart",
+      "El workflow se saltó por el filtro y la comprobación obligatoria quedó pendiente",
+      "`paths-ignore` no acepta comodines",
+      "Los PRs de documentación necesitan otro token"
+    ],
+    correcta: 1,
+    explicacion: "Si el filtro salta el workflow, la comprobación obligatoria nunca informa y queda pendiente. Por eso se decide dentro del job, como en el ejercicio de los pasos."
+  }
+]} />

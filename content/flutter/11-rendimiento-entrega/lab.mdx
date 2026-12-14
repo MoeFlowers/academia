@@ -1,0 +1,160 @@
+---
+titulo: La academia en producción
+resumen: ruta_flutter deja de ser un proyecto que solo corre en tu máquina. Entornos dev y prod con --dart-define-from-file, una franja que marca el entorno, un workflow de GitHub Actions que formatea, analiza, prueba con cobertura y construye la web en cada push, builds de release para la web en una subcarpeta y para Windows, y una mejora de rendimiento medida en modo profile.
+comando: cd labs/ruta_flutter && flutter run -d windows --dart-define-from-file=config/dev.json
+criterios:
+  - "Existen `config/dev.json` y `config/prod.json` con al menos `ENTORNO` y `URL_BASE`. Solo `main.dart` lee `String.fromEnvironment` (con `const` y `defaultValue: 'dev'`) y construye una `ConfiguracionApp` que se inyecta; `grep -rn \"fromEnvironment\" lib/` lista un único archivo. Una prueba cubre dev, prod y un nombre desconocido que lanza."
+  - "Con `config/dev.json` la app muestra una franja `DEV` (un `Banner`) y con `config/prod.json` no muestra ninguna. Dos pruebas de widgets lo comprueban pasando la configuración por constructor, sin defines."
+  - "El `pubspec.yaml` tiene una versión `mayor.menor.parche+build` y una prueba lee el archivo (con `File('pubspec.yaml')` de `dart:io`) y comprueba esa forma con el `Version.parse` de la lección 5."
+  - "`.github/workflows/ci.yml` corre en `push` y `pull_request`, fija la misma versión de Flutter que usas en local con `subosito/flutter-action` y caché, y ejecuta en este orden `flutter pub get`, `dart format --output=none --set-exit-if-changed .`, `flutter analyze` y `flutter test --coverage`, y sube `coverage/lcov.info` como artefacto."
+  - "Un segundo job, que solo corre en push y espera al primero (`needs`), ejecuta `flutter build web --release --base-href /ruta_flutter/ --dart-define-from-file=config/prod.json` y sube `build/web` como artefacto. Si el repositorio está en GitHub, la última ejecución está en verde; si no, los mismos comandos corren en local en ese orden y todos terminan con código 0."
+  - "`dart run tool/cobertura.dart 60` (o el umbral que elijas) lee `coverage/lcov.info` con la función de la lección 4 y termina con código 1 si la cobertura total queda por debajo; el workflow lo ejecuta después de las pruebas."
+  - "La build web, copiada a una carpeta `ruta_flutter/` dentro de la raíz de un servidor estático local, abre en `http://localhost:<puerto>/ruta_flutter/` sin errores 404 en la consola del navegador, y recargar estando en el detalle de un módulo vuelve a ese detalle."
+  - "`flutter build windows --release --dart-define-from-file=config/prod.json` genera `build\\windows\\x64\\runner\\Release`; esa carpeta, copiada a otra ubicación (o en un zip descomprimido), arranca sin franja y con el título de ventana \"La Ruta\" en vez del nombre del proyecto."
+  - "`docs/rendimiento.md` describe una sesión en modo profile (`flutter run --profile`): qué escenario mediste, el dato de DevTools antes (tiempos de fotograma o número de reconstrucciones), la causa, el cambio y el dato después en las mismas condiciones. Una prueba protege la mejora (por ejemplo, contando reconstrucciones como en la lección 2)."
+---
+
+Los laboratorios anteriores construyeron una app que funciona: módulos, progreso, navegación, Cubits, capas, datos de una API con caché. Pero solo funciona en tu máquina, en modo debug, con la configuración escrita en el código. En este laboratorio la preparas para salir: separas los entornos, haces que una máquina limpia compruebe cada cambio, generas las builds que entregarías y mides el rendimiento como lo vería un usuario. Practicas el módulo entero: DevTools y modo profile (lecciones 1 y 2), entornos con `--dart-define-from-file` (lección 3), CI con GitHub Actions (lección 4), versionado (lección 5) y las builds web y de Windows (lección 6).
+
+No hace falta publicar en ninguna tienda: Android e iOS necesitan cuentas de desarrollador y, en el caso de iOS, una Mac. Si las tienes, al final hay un paso opcional.
+
+## Punto de partida
+
+Trabaja sobre `labs/ruta_flutter`. Antes de tocar nada:
+
+```bash
+cd labs/ruta_flutter
+flutter analyze
+flutter test
+dart format --output=none --set-exit-if-changed .
+```
+
+Los tres tienen que terminar limpios: es exactamente lo que va a exigir el CI, y es mejor descubrir ahora los avisos acumulados en diez laboratorios que en la primera ejecución en rojo. Si `dart format` falla, ejecuta `dart format .` y haz un commit solo con ese cambio, para que no se mezcle con el resto.
+
+La carpeta `labs/` de la academia no se sube a git. Para el workflow, `ruta_flutter` necesita su propio repositorio: `git init` dentro de la carpeta y, si quieres verlo correr de verdad, un repositorio en tu cuenta de GitHub (puede ser privado).
+
+Una organización posible de lo nuevo:
+
+```
+config/
+  dev.json
+  prod.json
+lib/
+  main.dart                 lee el entorno y arma ConfiguracionApp
+  configuracion/
+    configuracion_app.dart  Entorno, ConfiguracionApp
+    franja_entorno.dart
+tool/
+  cobertura.dart
+test/
+  configuracion_test.dart
+  version_test.dart
+.github/
+  workflows/
+    ci.yml
+docs/
+  rendimiento.md
+```
+
+## Pasos sugeridos
+
+### 1. Entornos
+
+Parte de la `ConfiguracionApp` de la lección 3. Los archivos de configuración no tienen secretos (una URL base no lo es), así que van al repositorio:
+
+```json
+{
+  "ENTORNO": "dev",
+  "URL_BASE": "http://localhost:8080"
+}
+```
+
+`main.dart` es el único que lee las constantes y le pasa la configuración al resto: a get_it (lab 7) para que la fuente remota del lab 8 use `URL_BASE`, y al widget raíz para la franja. Si en el lab 8 activabas el modo sin red con `--dart-define=SIN_RED=true`, puede pasar a ser una clave más de `config/dev.json`.
+
+Recuerda la regla de la lección 3: el valor por defecto es `dev`, y el build de producción pasa `config/prod.json` siempre de forma explícita, en el workflow y en tus comandos.
+
+### 2. La franja
+
+El `Banner` de la lección 3 alrededor del `MaterialApp.router` (o de su `builder`), visible en dev y ausente en prod. Las pruebas construyen el widget raíz con una configuración u otra: no dependen de con qué defines se ejecutó `flutter test`.
+
+### 3. La versión
+
+Pon en el `pubspec.yaml` una versión con build, por ejemplo `version: 0.11.0+1`. La prueba lee el archivo real:
+
+```dart
+import 'dart:io';
+
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  test('la versión del pubspec tiene la forma mayor.menor.parche+build', () {
+    final pubspec = File('pubspec.yaml').readAsStringSync();
+    // Busca la línea version: (lección 4) y valídala con Version.parse (lección 5).
+  });
+}
+```
+
+`flutter test` se ejecuta con la raíz del proyecto como carpeta actual, por eso la ruta relativa funciona. Muestra la versión en una pantalla "Acerca de" con `AboutListTile` si quieres el ejercicio completo; sin `package_info_plus`, puedes pasarla con una clave más de `--dart-define-from-file` o escribirla en la configuración.
+
+### 4. El workflow
+
+Parte del workflow de la lección 4 y adáptalo:
+
+- La versión de Flutter, la misma que te muestra `flutter --version`.
+- El job de calidad con los cuatro pasos y el artefacto de cobertura, más el paso del umbral (`dart run tool/cobertura.dart 60`).
+- El job de la web con `needs`, el `if` para push y el build con `--base-href` y `config/prod.json`.
+
+Antes de subirlo, ejecuta en local los mismos comandos en el mismo orden. Si quieres no olvidarte, guárdalos en un script (`tool/ci.ps1`, por ejemplo) que corres antes de cada push.
+
+Si tu repositorio está en GitHub, abre un pull request con un cambio pequeño y comprueba que el job web **no** corre en el PR y sí corre al fusionar en `main`. Descarga el artefacto `web` desde la página de la ejecución: es lo que publicarías.
+
+### 5. El umbral de cobertura
+
+`tool/cobertura.dart` es un programa de consola con `main(List<String> args)`: lee `coverage/lcov.info` con `dart:io`, calcula el porcentaje con la función de la lección 4 (súmalo todo, no promedies archivos), lo imprime y llama a `exit(1)` si queda por debajo del umbral recibido en `args`. Empieza con un umbral un poco por debajo de tu cobertura actual; su trabajo es que no baje, no llegar a un número redondo.
+
+Pon la lógica en una función dentro de `lib/` o en un archivo aparte importable, para poder probarla con `flutter test` como en la lección; el `main` del script solo lee el archivo y decide el código de salida.
+
+### 6. La build web en una subcarpeta
+
+```bash
+flutter build web --release --base-href /ruta_flutter/ --dart-define-from-file=config/prod.json
+```
+
+Para probarla como estaría publicada, copia el contenido de `build/web` a una carpeta `servir/ruta_flutter/` y sirve `servir/` con cualquier servidor estático que ya tengas (por ejemplo `python -m http.server 8080` dentro de `servir/`, si tienes Python). Abre `http://localhost:8080/ruta_flutter/`, entra al detalle de un módulo y recarga. Con la estrategia de URL por defecto (`#`), la recarga vuelve al detalle sin configurar nada en el servidor. Si cambiaste a `usePathUrlStrategy()`, este servidor simple dará 404 al recargar: es justo lo que explica la lección 6.
+
+Construye también con `--wasm` y compara en la pestaña Network del navegador qué archivos se descargan en cada caso.
+
+### 7. La build de Windows
+
+```bash
+flutter build windows --release --dart-define-from-file=config/prod.json
+```
+
+El título de la ventana sale de `windows/runner/main.cpp`, en la llamada a `window.Create`. Cámbialo a "La Ruta" y vuelve a construir. Después copia la carpeta `build\windows\x64\runner\Release` completa a otro sitio (tu escritorio, por ejemplo) y arranca el `.exe` desde ahí: si falta algo de la carpeta, lo verás ahora y no en la máquina de otra persona.
+
+Si quieres ir más allá, empaqueta un MSIX con el paquete `msix` siguiendo su documentación.
+
+### 8. Perfilar y mejorar
+
+Elige un escenario que el usuario repita: desplazarte por la lista de módulos, abrir y cerrar el detalle, marcar una lección como completada. Ejecuta en modo profile (en debug los tiempos no significan nada, lección 1):
+
+```bash
+flutter run --profile -d windows --dart-define-from-file=config/prod.json
+```
+
+Abre DevTools, graba el escenario en Performance y mira las barras de UI y Raster de cada frame. Para saber qué widgets se construyen en un frame lento, activa las opciones de "Enhance tracing" (lección 1) y vuelve a grabar; recuerda que esas opciones encarecen cada frame, así que no compares tiempos tomados con ellas activas contra tiempos tomados sin ellas. Para contar reconstrucciones, `debugPrintRebuildDirtyWidgets` en una ejecución de debug complementa la medida. Candidatos habituales en esta app después de diez laboratorios: un `BlocBuilder` alto que reconstruye toda la lista cuando cambia una lección, filas sin `const`, un formateador de fechas o un `Dio` creados dentro de `build`, el filtro de la lista calculado en cada fotograma.
+
+`docs/rendimiento.md` es corto: el escenario, la medida antes, la causa, el cambio, la medida después. Mide las dos veces igual (mismo modo, mismo dispositivo, mismo recorrido). Si no encuentras jank, mide reconstrucciones: pasar de 13 filas reconstruidas a 1 al completar una lección es una mejora real aunque los fotogramas ya fueran rápidos. Luego escribe la prueba que cuenta reconstrucciones, como en la lección 2, para que nadie la deshaga sin enterarse.
+
+### 9. Opcional: una tienda
+
+Si tienes cuenta de Google Play: crea el keystore, configura `key.properties` fuera de git, construye con `flutter build appbundle --dart-define-from-file=config/prod.json --obfuscate --split-debug-info=build/simbolos/<version>` y sube el bundle a la pista de prueba interna. Guarda la carpeta de símbolos. No pongas el keystore ni sus contraseñas en el workflow sin la lección 4 delante: van como secretos y solo en `push` a `main` o en etiquetas.
+
+## Pistas
+
+- Si el CI falla en `dart format` y en local pasa, compara `flutter --version` con la versión del workflow.
+- Si el CI falla en `flutter analyze` con avisos que tu editor muestra como información, recuerda que `flutter analyze` los trata como fatales.
+- Si la build web sale en blanco al abrirla desde la subcarpeta, revisa en la pestaña Network a qué URL pide `main.dart.js`: si apunta a la raíz del servidor, el `--base-href` no se aplicó.
+- Si la franja aparece en la build de producción, imprime el entorno al arrancar en `main.dart` y comprueba que pasaste `--dart-define-from-file=config/prod.json` al comando de build y no solo al de `run`.
+- Si la prueba del `pubspec` no encuentra el archivo, ejecuta `flutter test` desde la raíz de `ruta_flutter`, no desde `test/`.
+- Si en la línea de tiempo de un frame no ves los nombres de tus widgets, activa "Enhance tracing" antes de grabar, no después.

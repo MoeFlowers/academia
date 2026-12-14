@@ -1,0 +1,536 @@
+---
+titulo: Reconstrucciones de más y jank
+resumen: Qué hace que Flutter reconstruya más de lo necesario y cómo evitarlo partiendo widgets, con const, select y estado local; listas e imágenes grandes, RepaintBoundary, trabajo fuera del hilo de UI y una frase sobre shaders e Impeller.
+minutos: 35
+tarjetas:
+  - id: m11-const-salta-subarbol
+    frente: "¿Por qué un widget `const` no se reconstruye cuando su padre llama a `build`?"
+    reverso: "Porque una expresión `const` devuelve siempre la misma instancia. Flutter compara el widget nuevo con el anterior y, si es idéntico, no vuelve a construir ese subárbol."
+  - id: m11-setstate-alto
+    frente: "Un `setState` en la pantalla reconstruye un catálogo que no cambió. ¿Qué haces si no puedes hacerlo `const`?"
+    reverso: "Partes el widget: mueves el estado que cambia (y su `setState`) a un StatefulWidget pequeño que envuelve solo la parte que depende de él. El catálogo queda fuera de ese `build`."
+  - id: m11-future-en-build
+    frente: "¿Qué pasa si escribes `FutureBuilder(future: cargar(), ...)` dentro de `build`?"
+    reverso: "Cada reconstrucción crea un Future nuevo y repite la carga (otra petición de red). Crea el Future una vez en `initState` y guárdalo en el State."
+  - id: m11-cachewidth
+    frente: "¿Para qué sirve `cacheWidth` en `Image.asset` o `Image.network`?"
+    reverso: "Para decodificar la imagen al tamaño en que se muestra (ancho lógico por `devicePixelRatio`) y no a su resolución original. Una foto de 4000 px mostrada a 100 px ocupa mucha menos memoria."
+  - id: m11-repaintboundary
+    frente: "¿Cuándo ayuda un `RepaintBoundary`?"
+    reverso: "Cuando una zona pequeña se repinta muy seguido (un reloj, un progreso animado) al lado de otra grande y estática, o al revés. Separa sus capas para que una no repinte a la otra. Envolver todo cuesta memoria y no ayuda."
+---
+
+En la lección anterior viste que la barra de UI de la pestaña Performance mide el tiempo de tu Dart por frame. Cuando esa barra se pasa del presupuesto, la causa casi siempre es una de pocas: reconstruir más widgets de los que cambiaron, construir hijos que no se ven o decodificar imágenes más grandes de lo necesario. Esta lección las recorre con pruebas que cuentan cuántas veces se construye un widget, la misma idea que `debugPrintRebuildDirtyWidgets` pero comprobable.
+
+## Reconstruir es barato, hasta que no lo es
+
+Un widget es una configuración inmutable, y crear miles por frame es normal: Flutter está hecho para eso. El problema no es una reconstrucción, sino tres cosas que se suman:
+
+- **El tamaño del subárbol.** `setState` marca el State como sucio y su `build` vuelve a correr, y con él el de todos los hijos que reciban un widget nuevo. Si el `setState` está en la raíz de la pantalla, se reconstruye la pantalla entera.
+- **Lo que haces en `build`.** Ordenar una lista de 5000 productos, compilar una expresión regular o formatear cien fechas con `intl` en cada frame se nota.
+- **La frecuencia.** Una reconstrucción al tocar un botón no importa. Una por frame durante una animación o un desplazamiento, sí.
+
+Cómo decide Flutter qué reconstruir: al correr un `build`, compara cada hijo nuevo con el que había en esa posición. Si es **la misma instancia** (`identical`), no hace nada con ese subárbol. Si es otra instancia del mismo tipo, actualiza el elemento y llama a su `build`. Toda la lección sale de esa regla.
+
+## Las cuatro causas típicas
+
+**`setState` demasiado arriba.** Un contador del carrito en el State de la pantalla hace que cada toque reconstruya el catálogo, la cabecera y el pie, aunque solo cambió un número.
+
+**`context.watch` de todo el estado.** Un widget que muestra el nombre del usuario pero hace `context.watch<PerfilCubit>()` se reconstruye cuando cambian los puntos, el avatar o cualquier otro campo.
+
+**Crear en `build` lo que debería vivir más.** Un `Future` en `FutureBuilder(future: cargar())`, un `TextEditingController()` o un `ScrollController()` creados en `build` se crean de nuevo en cada reconstrucción: el Future repite la petición y el controller pierde el texto o la posición.
+
+**Falta de `const`.** `Text('Catálogo')` sin `const` es una instancia nueva en cada `build`; con `const` es siempre la misma y Flutter la salta.
+
+## Partir widgets y usar const
+
+La primera herramienta es `const`. Una expresión `const` se evalúa al compilar y devuelve siempre la misma instancia, así que un `const Cabecera()` dentro de un `build` que se repite nunca se vuelve a construir.
+
+```dart
+@override
+Widget build(BuildContext context) {
+  return Column(
+    children: [
+      const Cabecera(), // misma instancia siempre: Flutter la salta
+      Text('En el carrito: $_enCarrito'),
+    ],
+  );
+}
+```
+
+<Nota tipo="dato">
+`flutter_lints` 6 ya no incluye la regla `prefer_const_constructors`, así que el analizador no te avisa de cada `const` que falta. Si la quieres, agrégala en `analysis_options.yaml` bajo `linter: rules:`. El `const` ayuda, pero la ganancia grande viene de mover el estado, no de poner `const` en cada `Text`.
+</Nota>
+
+Cuando el widget recibe datos que no son constantes (`Catalogo(productos: widget.productos)`), `const` no se puede usar. Entonces se parte: el estado que cambia y su `setState` bajan a un StatefulWidget pequeño que contiene solo lo que depende de ese estado. El `build` de la pantalla deja de correr con cada toque y el catálogo, que vive en ese `build`, no se toca.
+
+La prueba de abajo cuenta con un contador global cuántas veces corre el `build` del catálogo. En una app no harías esto; aquí sustituye a mirar `debugPrintRebuildDirtyWidgets` en la consola.
+
+```flutter ejercicio id="m11l2-partir" titulo="Que el carrito no reconstruya el catálogo"
+import 'package:flutter/material.dart';
+
+int construccionesCatalogo = 0;
+
+class Catalogo extends StatelessWidget {
+  const Catalogo({super.key, required this.productos});
+
+  final List<String> productos;
+
+  @override
+  Widget build(BuildContext context) {
+    construccionesCatalogo++;
+    return Column(children: [for (final producto in productos) Text(producto)]);
+  }
+}
+
+// Cada toque en "Agregar al carrito" llama a setState en TiendaPantalla y
+// reconstruye también el Catalogo, que no cambió. Catalogo no puede ser const
+// porque recibe widget.productos. Mueve el contador y su setState a un
+// StatefulWidget propio (por ejemplo, BotonCarrito) para que cada toque solo
+// reconstruya el texto y el botón.
+class TiendaPantalla extends StatefulWidget {
+  const TiendaPantalla({super.key, required this.productos});
+
+  final List<String> productos;
+
+  @override
+  State<TiendaPantalla> createState() => _TiendaPantallaState();
+}
+
+class _TiendaPantallaState extends State<TiendaPantalla> {
+  int _enCarrito = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Column(
+        children: [
+          Catalogo(productos: widget.productos),
+          Text('En el carrito: $_enCarrito'),
+          FilledButton(
+            onPressed: () => setState(() => _enCarrito++),
+            child: const Text('Agregar al carrito'),
+          ),
+        ],
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m11l2-partir"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  setUp(() => construccionesCatalogo = 0);
+
+  testWidgets('cada toque suma uno al carrito', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: TiendaPantalla(productos: ['Café', 'Té'])));
+    await tester.tap(find.text('Agregar al carrito'));
+    await tester.pump();
+    await tester.tap(find.text('Agregar al carrito'));
+    await tester.pump();
+    expect(find.text('En el carrito: 2'), findsOneWidget);
+    expect(find.text('Café'), findsOneWidget);
+  });
+
+  testWidgets('tocar el botón no reconstruye el catálogo', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: TiendaPantalla(productos: ['Café', 'Té'])));
+    expect(construccionesCatalogo, 1);
+
+    for (var i = 0; i < 3; i++) {
+      await tester.tap(find.text('Agregar al carrito'));
+      await tester.pump();
+    }
+    expect(construccionesCatalogo, 1, reason: 'el catálogo se construyó $construccionesCatalogo veces');
+  });
+}
+```
+
+```flutter solucion para="m11l2-partir"
+import 'package:flutter/material.dart';
+
+int construccionesCatalogo = 0;
+
+class Catalogo extends StatelessWidget {
+  const Catalogo({super.key, required this.productos});
+
+  final List<String> productos;
+
+  @override
+  Widget build(BuildContext context) {
+    construccionesCatalogo++;
+    return Column(children: [for (final producto in productos) Text(producto)]);
+  }
+}
+
+class TiendaPantalla extends StatelessWidget {
+  const TiendaPantalla({super.key, required this.productos});
+
+  final List<String> productos;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: Column(
+        children: [
+          Catalogo(productos: productos),
+          const BotonCarrito(),
+        ],
+      ),
+    );
+  }
+}
+
+class BotonCarrito extends StatefulWidget {
+  const BotonCarrito({super.key});
+
+  @override
+  State<BotonCarrito> createState() => _BotonCarritoState();
+}
+
+class _BotonCarritoState extends State<BotonCarrito> {
+  int _enCarrito = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Text('En el carrito: $_enCarrito'),
+        FilledButton(
+          onPressed: () => setState(() => _enCarrito++),
+          child: const Text('Agregar al carrito'),
+        ),
+      ],
+    );
+  }
+}
+```
+
+`TiendaPantalla` quedó sin estado: ya no tiene nada que cambie. En una app real el contador del carrito viviría en un Cubit (módulo 6), y la misma idea se aplica con otra herramienta, que es la siguiente sección.
+
+## Escuchar solo lo que usas
+
+Con un Cubit, el equivalente a "`setState` demasiado arriba" es `context.watch` o un `BlocBuilder` sobre un estado grande. Ya conoces la solución del módulo 6: `context.select` en `build` (o `BlocSelector` como widget) reconstruye solo cuando cambia el valor que extraes, comparado con `==`.
+
+Para estado que solo le importa a un trozo de la interfaz (mostrar u ocultar la contraseña, el valor de un `Slider` mientras se arrastra) no hace falta un Cubit ni un `setState` en la pantalla. Un `ValueNotifier` con un `ValueListenableBuilder` reconstruye solo su `builder`:
+
+```dart
+class _FormularioState extends State<Formulario> {
+  final _verClave = ValueNotifier(false);
+
+  @override
+  void dispose() {
+    _verClave.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        const CampoUsuario(),
+        ValueListenableBuilder<bool>(
+          valueListenable: _verClave,
+          builder: (context, ver, _) => TextField(
+            obscureText: !ver,
+            decoration: InputDecoration(
+              suffixIcon: IconButton(
+                icon: Icon(ver ? Icons.visibility_off : Icons.visibility),
+                onPressed: () => _verClave.value = !ver,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+```
+
+El tercer parámetro del `builder` es `child`: si le pasas a `ValueListenableBuilder` un `child` que no depende del valor, se construye una vez y llega intacto en cada reconstrucción. `AnimatedBuilder` tiene el mismo parámetro y por la misma razón: pasar ya construida la parte que no cambia.
+
+```flutter ejercicio id="m11l2-select" titulo="Un saludo que ignora los puntos"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+class Perfil {
+  const Perfil({required this.nombre, required this.puntos});
+
+  final String nombre;
+  final int puntos;
+}
+
+class PerfilCubit extends Cubit<Perfil> {
+  PerfilCubit() : super(const Perfil(nombre: 'Ana', puntos: 0));
+
+  void sumarPuntos(int cantidad) => emit(Perfil(nombre: state.nombre, puntos: state.puntos + cantidad));
+
+  void cambiarNombre(String nombre) => emit(Perfil(nombre: nombre, puntos: state.puntos));
+}
+
+int construccionesSaludo = 0;
+
+// Saludo solo muestra el nombre, pero context.watch lo reconstruye cada vez
+// que cambian los puntos. Usa context.select para que solo se reconstruya
+// cuando cambia el nombre. Deja el construccionesSaludo++ al principio de build.
+class Saludo extends StatelessWidget {
+  const Saludo({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    construccionesSaludo++;
+    final perfil = context.watch<PerfilCubit>().state;
+    return Text('Hola, ${perfil.nombre}');
+  }
+}
+```
+
+```dart prueba para="m11l2-select"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget app(PerfilCubit cubit) => BlocProvider.value(
+      value: cubit,
+      child: const MaterialApp(home: Saludo()),
+    );
+
+void main() {
+  setUp(() => construccionesSaludo = 0);
+
+  testWidgets('sumar puntos no reconstruye el saludo', (tester) async {
+    final cubit = PerfilCubit();
+    addTearDown(cubit.close);
+    await tester.pumpWidget(app(cubit));
+    expect(construccionesSaludo, 1);
+
+    for (var i = 0; i < 3; i++) {
+      cubit.sumarPuntos(10);
+      await tester.pump();
+    }
+    expect(construccionesSaludo, 1, reason: 'el saludo se construyó $construccionesSaludo veces');
+  });
+
+  testWidgets('cambiar el nombre sí lo reconstruye', (tester) async {
+    final cubit = PerfilCubit();
+    addTearDown(cubit.close);
+    await tester.pumpWidget(app(cubit));
+
+    cubit.cambiarNombre('Luis');
+    await tester.pump();
+    expect(find.text('Hola, Luis'), findsOneWidget);
+    expect(construccionesSaludo, 2);
+  });
+}
+```
+
+```flutter solucion para="m11l2-select"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+class Perfil {
+  const Perfil({required this.nombre, required this.puntos});
+
+  final String nombre;
+  final int puntos;
+}
+
+class PerfilCubit extends Cubit<Perfil> {
+  PerfilCubit() : super(const Perfil(nombre: 'Ana', puntos: 0));
+
+  void sumarPuntos(int cantidad) => emit(Perfil(nombre: state.nombre, puntos: state.puntos + cantidad));
+
+  void cambiarNombre(String nombre) => emit(Perfil(nombre: nombre, puntos: state.puntos));
+}
+
+int construccionesSaludo = 0;
+
+class Saludo extends StatelessWidget {
+  const Saludo({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    construccionesSaludo++;
+    final nombre = context.select((PerfilCubit cubit) => cubit.state.nombre);
+    return Text('Hola, $nombre');
+  }
+}
+```
+
+## No crees en build lo que debe vivir más
+
+`build` puede correr en cualquier momento: porque el padre se reconstruyó, porque cambió el tema, porque apareció el teclado. Todo lo que crees ahí se crea de nuevo cada vez. Para un `Text` da igual; para un `Future` que representa una petición, no.
+
+El caso más común es el `FutureBuilder` con el Future creado en su propio parámetro. Es traicionero porque no se ve: `FutureBuilder` conserva el dato anterior mientras espera el nuevo, así que la pantalla no parpadea. Solo lo notas en la pestaña Network de DevTools, con la misma petición repetida cada vez que algo arriba se reconstruye.
+
+```flutter ejercicio id="m11l2-future" titulo="Cargar las ofertas una sola vez"
+import 'package:flutter/material.dart';
+
+// Ofertas crea el Future dentro de build: cada vez que el padre se
+// reconstruye, vuelve a llamar a cargar (en una app, otra petición de red).
+// Conviértelo en StatefulWidget, crea el Future una vez en initState y
+// pásaselo al FutureBuilder.
+class Ofertas extends StatelessWidget {
+  const Ofertas({super.key, required this.cargar});
+
+  final Future<List<String>> Function() cargar;
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<String>>(
+      future: cargar(),
+      builder: (context, foto) {
+        if (!foto.hasData) return const Text('Cargando...');
+        return Column(children: [for (final oferta in foto.data!) Text(oferta)]);
+      },
+    );
+  }
+}
+```
+
+```dart prueba para="m11l2-future"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('muestra las ofertas cuando terminan de cargar', (tester) async {
+    Future<List<String>> cargar() async => ['Café 2x1', 'Té 20%'];
+
+    await tester.pumpWidget(MaterialApp(home: Ofertas(cargar: cargar)));
+    expect(find.text('Cargando...'), findsOneWidget);
+    await tester.pump();
+    expect(find.text('Café 2x1'), findsOneWidget);
+  });
+
+  testWidgets('reconstruir el padre no repite la carga', (tester) async {
+    var cargas = 0;
+    Future<List<String>> cargar() async {
+      cargas++;
+      return ['Café 2x1'];
+    }
+
+    // Sin const a propósito: cada pumpWidget entrega un Ofertas nuevo,
+    // como cuando el padre se reconstruye.
+    for (var i = 0; i < 3; i++) {
+      await tester.pumpWidget(MaterialApp(home: Ofertas(cargar: cargar)));
+      await tester.pump();
+    }
+    expect(find.text('Café 2x1'), findsOneWidget);
+    expect(cargas, 1, reason: 'cargar se llamó $cargas veces');
+  });
+}
+```
+
+```flutter solucion para="m11l2-future"
+import 'package:flutter/material.dart';
+
+class Ofertas extends StatefulWidget {
+  const Ofertas({super.key, required this.cargar});
+
+  final Future<List<String>> Function() cargar;
+
+  @override
+  State<Ofertas> createState() => _OfertasState();
+}
+
+class _OfertasState extends State<Ofertas> {
+  late final Future<List<String>> _ofertas;
+
+  @override
+  void initState() {
+    super.initState();
+    _ofertas = widget.cargar();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<List<String>>(
+      future: _ofertas,
+      builder: (context, foto) {
+        if (!foto.hasData) return const Text('Cargando...');
+        return Column(children: [for (final oferta in foto.data!) Text(oferta)]);
+      },
+    );
+  }
+}
+```
+
+Con un Cubit la carga vive en el Cubit (módulo 6) y este problema no aparece: la pantalla solo dibuja estados. El `FutureBuilder` sigue siendo útil para cosas pequeñas y locales, y ahí la regla es la de esta lección.
+
+## Listas grandes
+
+Lo viste en el módulo 4: `ListView.builder` construye solo las filas visibles (más un margen), mientras que `ListView(children: [...])` necesita crear de entrada todos los widgets hijos. Con 20 filas da igual; con 2000, el primer frame se nota.
+
+Dos parámetros ayudan más al desplazar:
+
+- **`itemExtent`**: si todas las filas miden lo mismo, díselo. La lista calcula la posición de cualquier fila con una multiplicación en vez de medir cada una, y saltar al final (o arrastrar la barra de desplazamiento) deja de construir todo lo que hay en medio.
+- **`prototypeItem`**: lo mismo cuando no sabes la altura de antemano pero todas son iguales; la lista mide el prototipo una vez.
+
+Y lo que hagas en `itemBuilder` corre por cada fila que entra en pantalla, durante el desplazamiento. Formatea precios y fechas en el modelo o en el Cubit, no ahí.
+
+## Imágenes
+
+Una foto de 4000 × 3000 px decodificada ocupa unos 48 MB en memoria (4 bytes por píxel), aunque la muestres en una miniatura de 100 × 75. Decodificarla también cuesta más tiempo. `cacheWidth` y `cacheHeight` le dicen al motor que la decodifique al tamaño en que se va a mostrar:
+
+```dart
+final ancho = (100 * MediaQuery.devicePixelRatioOf(context)).round();
+Image.asset('assets/productos/cafe.jpg', width: 100, cacheWidth: ancho);
+```
+
+Multiplica por `devicePixelRatio`: en un teléfono con densidad 3, 100 puntos lógicos son 300 píxeles reales. Pasa solo uno de los dos (`cacheWidth` o `cacheHeight`) y la proporción se conserva. El interruptor "Highlight oversized images" del inspector marca las imágenes que se decodifican más grandes de lo que se muestran.
+
+Para que la imagen de la siguiente pantalla aparezca sin espera, `precacheImage(AssetImage('assets/banner.jpg'), context)` la decodifica antes y la deja en la caché de imágenes. Llámalo en `didChangeDependencies` (necesita el `context` con sus dependencias listas, como viste en el módulo 4), no en `initState`.
+
+## RepaintBoundary
+
+Hasta aquí todo era la barra de UI. `RepaintBoundary` trabaja sobre el pintado. Flutter agrupa lo que pinta en capas, y cuando algo cambia repinta la capa entera que lo contiene. Un `RepaintBoundary` pone a su hijo en una capa propia: si el hijo cambia, solo se repinta su capa; si cambia lo de fuera, el hijo no se repinta.
+
+Ayuda cuando una zona pequeña cambia en cada frame al lado de una grande y estática: un reloj en la cabecera de un catálogo, un indicador de progreso animado sobre un formulario largo, un gráfico que se redibuja junto a una tabla. Con `debugRepaintRainbowEnabled` (lección 1) lo ves: sin el límite, todo parpadea; con él, solo el reloj.
+
+No ayuda envolverlo todo. Cada capa ocupa memoria y el motor tiene que componerlas; con cientos de capas el hilo raster empeora. Además, `ListView` ya envuelve cada fila en un `RepaintBoundary` (es su parámetro `addRepaintBoundaries`, activo por defecto), y widgets como `Hero` o las transiciones de ruta crean los suyos. Ponlo donde DevTools te diga que hay repintados de más, no por costumbre.
+
+## Trabajo pesado fuera del hilo de UI
+
+Si después de todo esto un frame sigue lento y el CPU profiler señala una función tuya (decodificar un JSON de varios megas, filtrar miles de registros, generar un PDF), no es un problema de widgets: es trabajo de CPU en el hilo de UI. Lo sacas con `Isolate.run` o `compute`, como en la lección anterior, y la pantalla muestra un estado de carga mientras tanto. Recuerda que crear un isolate cuesta unos milisegundos y que los datos de entrada se copian: no vale la pena para trabajos de 2 ms.
+
+## Shaders e Impeller
+
+El tirón que aparecía la primera vez que se ejecutaba una animación (con Skia, el motor de render anterior, los shaders de la GPU se compilaban en ese momento) ya no ocurre con Impeller, el motor de Flutter por defecto en iOS y en Android moderno, que compila sus shaders al construir la app.
+
+<Quiz preguntas={[
+  {
+    p: "En `build` escribes `const Cabecera()` y `Cabecera()` en dos sitios. El padre se reconstruye. ¿Qué pasa con cada una?",
+    opciones: ["Las dos se reconstruyen igual, `const` solo ahorra memoria", "La `const` se salta porque es la misma instancia; la otra es una instancia nueva y se reconstruye", "Ninguna se reconstruye porque `Cabecera` no tiene estado"],
+    correcta: 1,
+    explicacion: "Flutter compara la instancia nueva con la anterior. La expresión `const` devuelve siempre la misma y se salta ese subárbol; sin `const`, cada `build` crea otra."
+  },
+  {
+    p: "Un widget hace `final perfil = context.watch<PerfilCubit>().state;` y solo usa `perfil.nombre`. ¿Cuándo se reconstruye?",
+    opciones: ["Solo cuando cambia el nombre", "Con cada estado nuevo del Cubit, cambie o no el nombre", "Nunca, `watch` lee una sola vez"],
+    correcta: 1,
+    explicacion: "`watch` se suscribe al estado completo. Para reconstruir solo cuando cambia el nombre, `context.select((PerfilCubit c) => c.state.nombre)`."
+  },
+  {
+    p: "Muestras miniaturas de 80 puntos de ancho a partir de fotos de 3000 px en una lista. La memoria se dispara al desplazar. ¿Qué cambias primero?",
+    opciones: ["Envolver cada miniatura en un `RepaintBoundary`", "Pasar `cacheWidth` con 80 por el `devicePixelRatio`", "Cambiar `ListView.builder` por `ListView`"],
+    correcta: 1,
+    explicacion: "Cada foto se decodifica a 3000 px aunque se vea a 80. `cacheWidth` la decodifica al tamaño que se muestra y la memoria baja en proporción."
+  },
+  {
+    p: "Para que la app vaya más fluida, envuelves cada widget de la pantalla en un `RepaintBoundary`. ¿Qué es lo más probable?",
+    opciones: ["Mejora siempre, porque se repinta menos", "Empeora: cada límite es una capa con memoria y costo de composición, y casi ninguno separa algo que cambie", "No cambia nada, `RepaintBoundary` solo funciona en debug"],
+    correcta: 1,
+    explicacion: "`RepaintBoundary` ayuda cuando separa algo que cambia mucho de algo que no. Ponerlo en todas partes multiplica las capas y carga al hilo raster."
+  },
+  {
+    p: "`FutureBuilder(future: repositorio.cargar(), ...)` está dentro de `build`. La pantalla no parpadea. ¿Hay problema?",
+    opciones: ["No, si no parpadea está bien", "Sí: cada reconstrucción repite la carga, aunque `FutureBuilder` conserve el dato anterior y no se note", "Sí: no compila porque `future` debe ser un campo"],
+    correcta: 1,
+    explicacion: "Cada `build` crea un Future nuevo y con él una petición nueva. Crea el Future una vez en `initState` o deja la carga en un Cubit."
+  }
+]} />
