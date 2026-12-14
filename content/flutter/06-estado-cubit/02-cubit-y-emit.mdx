@@ -1,0 +1,722 @@
+---
+titulo: Cubit y emit
+resumen: Escribes Cubits en Dart puro (estado inicial, emit, state, close), los pruebas con test() y blocTest sin montar widgets, y aprendes por qué el estado tiene que ser inmutable y comparable con equatable.
+minutos: 35
+tarjetas:
+  - id: m6-cubit-emit
+    frente: "¿Qué hace `emit(nuevo)` en un Cubit y cuándo no hace nada?"
+    reverso: "Reemplaza `state` y publica el valor en `stream`. No hace nada si `nuevo == state` (salvo que sea el primer `emit`). Después de `close` lanza `Bad state: Cannot emit new states after calling close`."
+  - id: m6-mutar-estado
+    frente: "¿Por qué `emit(state..add(x))` no reconstruye la interfaz?"
+    reverso: "Porque modifica la misma lista: el estado \"nuevo\" es el mismo objeto que el anterior, `==` da `true` y `emit` lo descarta. Crea una lista nueva: `emit([...state, x])`."
+  - id: m6-equatable-props
+    frente: "¿Qué pasa si olvidas un campo en los `props` de un estado `Equatable`?"
+    reverso: "Dos estados que solo difieren en ese campo se consideran iguales, así que `emit` ignora el cambio y la interfaz no se actualiza. En `props` van todos los campos del estado."
+  - id: m6-bloctest-partes
+    frente: "¿Qué hacen `build`, `seed`, `act` y `expect` en un `blocTest`?"
+    reverso: "`build` crea el Cubit; `seed` le pone un estado de partida que no se cuenta; `act` llama a sus métodos; `expect` es la lista de estados que debió emitir, en orden. El Cubit se cierra solo al final."
+  - id: m6-blocobserver
+    frente: "¿Dónde registras los cambios de estado de todos los Cubits de la app?"
+    reverso: "En una subclase de `BlocObserver` asignada a `Bloc.observer` en `main`. Su `onChange(bloc, change)` recibe cada cambio de cualquier Cubit, con `change.currentState` y `change.nextState`."
+  - id: m6-close-cubit
+    frente: "¿Qué hace el `close` de un Cubit que escucha un stream?"
+    reverso: "Cancela la suscripción (y cualquier `Timer`) y termina con `return super.close();`, que cierra el stream de estados."
+---
+
+En la lección anterior hiciste la lista de lo que le pedimos a una clase de estado: que viva fuera de los widgets, que exponga un estado de solo lectura con métodos de negocio, que avise cuando cambia y que se pueda probar sola. `Cubit`, del paquete `bloc`, es exactamente eso y nada más. En esta lección no hay widgets: escribes Cubits, los pruebas con `test()` y `blocTest`, y aprendes las dos reglas que evitan casi todos los errores con Cubit: el estado es inmutable y se compara por valor. En la lección 4 los conectarás a la interfaz.
+
+## Un Cubit en diez líneas
+
+```dart
+import 'package:bloc/bloc.dart';
+
+class CantidadCubit extends Cubit<int> {
+  CantidadCubit() : super(1); // estado inicial
+
+  void incrementar() => emit(state + 1);
+  void decrementar() => emit(state - 1);
+}
+```
+
+Todo Cubit tiene cuatro piezas:
+
+| Pieza | Qué es |
+|---|---|
+| `super(inicial)` | El estado antes del primer `emit`. Es obligatorio: un Cubit nunca está "sin estado". |
+| `state` | El estado actual. Es de solo lectura desde fuera. |
+| `emit(nuevo)` | Reemplaza el estado y lo publica. Está marcado `@protected`: solo los métodos del propio Cubit deberían llamarlo, y el analizador te avisa si lo haces desde un widget. |
+| `stream` | Un `Stream<int>` de difusión (broadcast) con cada estado nuevo. Quien se suscribe recibe los cambios a partir de ese momento, no el estado actual. |
+
+Y un ciclo de vida: `close()` cierra el stream. Después, cualquier `emit` lanza este error:
+
+```
+Bad state: Cannot emit new states after calling close
+```
+
+Los widgets no llaman a `emit`: llaman a métodos con nombre de negocio (`incrementar`, `agregar`, `aplicarCupon`). Así la regla "la cantidad no baja de 1" vive en un solo lugar y ningún botón puede saltársela.
+
+### Se prueba como cualquier clase de Dart
+
+Un Cubit no importa nada de Flutter. Se crea, se usa y se comprueba con `test()`, igual que el carrito del módulo 2:
+
+```dart
+test('incrementar suma uno', () {
+  final cubit = CantidadCubit();
+  cubit.incrementar();
+  expect(cubit.state, 2);
+  cubit.close();
+});
+```
+
+`state` se actualiza en el mismo instante del `emit` (es síncrono), así que no hace falta esperar nada. Lo que sí es asíncrono es la entrega por `stream`, como viste en el módulo 3 con los controllers.
+
+```flutter ejercicio id="m6l2-cantidad" titulo="Un Cubit con límites"
+import 'package:bloc/bloc.dart';
+
+// CantidadCubit controla las unidades de un producto en el pedido.
+// Empieza en 1. Completa los métodos:
+// - incrementar suma uno, pero nunca pasa de maximo (10).
+// - decrementar resta uno, pero nunca baja de 1.
+class CantidadCubit extends Cubit<int> {
+  CantidadCubit() : super(1);
+
+  static const maximo = 10;
+
+  void incrementar() {
+    // Completa aquí.
+  }
+
+  void decrementar() {
+    // Completa aquí.
+  }
+}
+```
+
+```dart prueba para="m6l2-cantidad"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  late CantidadCubit cubit;
+
+  setUp(() => cubit = CantidadCubit());
+  tearDown(() => cubit.close());
+
+  test('empieza en 1', () {
+    expect(cubit.state, 1);
+  });
+
+  test('incrementar suma uno', () {
+    cubit.incrementar();
+    cubit.incrementar();
+    expect(cubit.state, 3);
+  });
+
+  test('decrementar resta uno', () {
+    cubit.incrementar();
+    cubit.decrementar();
+    expect(cubit.state, 1);
+  });
+
+  test('nunca baja de 1', () {
+    cubit.decrementar();
+    expect(cubit.state, 1);
+  });
+
+  test('nunca pasa del máximo', () {
+    for (var i = 0; i < 15; i++) {
+      cubit.incrementar();
+    }
+    expect(cubit.state, CantidadCubit.maximo);
+  });
+}
+```
+
+```flutter solucion para="m6l2-cantidad"
+import 'package:bloc/bloc.dart';
+
+class CantidadCubit extends Cubit<int> {
+  CantidadCubit() : super(1);
+
+  static const maximo = 10;
+
+  void incrementar() {
+    if (state < maximo) emit(state + 1);
+  }
+
+  void decrementar() {
+    if (state > 1) emit(state - 1);
+  }
+}
+```
+
+## emit ignora los estados iguales
+
+Mira el código de `emit` en bloc 9 (resumido):
+
+```dart
+void emit(State state) {
+  if (_stateController.isClosed) {
+    throw StateError('Cannot emit new states after calling close');
+  }
+  if (state == _state && _emitted) return; // igual al actual: no hace nada
+  onChange(Change<State>(currentState: this.state, nextState: state));
+  _state = state;
+  _stateController.add(_state);
+  _emitted = true;
+}
+```
+
+Si el estado nuevo es `==` al actual, `emit` no hace nada: no cambia `state`, no llama a `onChange` y no publica en `stream`, así que ningún widget se reconstruye. Es la misma idea que `distinct` del módulo 3. La única excepción es el primer `emit`, que pasa aunque sea igual al estado inicial.
+
+Esa línea es la razón de las dos reglas de esta lección. Para que funcione, `==` tiene que significar "tiene los mismos datos": si el estado se modifica en su sitio, o si `==` compara identidad cuando debería comparar valores, `emit` toma decisiones equivocadas.
+
+## blocTest: probar la secuencia de estados
+
+Con `test()` compruebas el estado final. Muchas veces te importa la **secuencia**: qué estados emitió y en qué orden. El paquete `bloc_test` trae `blocTest`, que se suscribe al stream, ejecuta tu acción, cierra el Cubit y compara la lista de estados emitidos:
+
+```dart
+import 'package:bloc_test/bloc_test.dart';
+
+blocTest<CantidadCubit, int>(
+  'incrementar dos veces emite 2 y 3',
+  build: CantidadCubit.new,
+  act: (cubit) => cubit
+    ..incrementar()
+    ..incrementar(),
+  expect: () => [2, 3],
+);
+
+blocTest<CantidadCubit, int>(
+  'en el máximo, incrementar no emite nada',
+  build: CantidadCubit.new,
+  seed: () => 10,
+  act: (cubit) => cubit.incrementar(),
+  expect: () => <int>[],
+);
+```
+
+| Parámetro | Para qué |
+|---|---|
+| `build` | Crea el Cubit. Se llama dentro de la prueba, así que cada `blocTest` tiene uno nuevo. |
+| `setUp` | Prepara lo que `build` necesita (un controller, un repositorio falso). |
+| `seed` | Un estado de partida que se emite antes de escuchar: no aparece en `expect`. |
+| `act` | Llama a los métodos. Si devuelve un `Future`, `blocTest` lo espera. |
+| `wait` | Una espera extra después de `act`, para trabajo con temporizadores. |
+| `skip` | Cuántos estados ignorar al principio. |
+| `expect` | La lista de estados esperados, en orden. Admite matchers (`isA<...>()`). |
+| `verify` | Comprobaciones extra al final, por ejemplo que se llamó a un repositorio. |
+| `errors` | Los errores que el Cubit debía lanzar o reportar. |
+
+`expect` compara con `==`. Con `int` o `String` no hay nada que pensar; con listas y clases propias, sí, y es lo que sigue.
+
+## Estados inmutables
+
+Un Cubit de favoritos con una lista como estado. Esta versión parece correcta:
+
+```dart
+class FavoritosCubit extends Cubit<List<String>> {
+  FavoritosCubit() : super([]);
+
+  void agregar(String libro) => emit(state..add(libro)); // mal
+}
+```
+
+`state..add(libro)` agrega el libro a **la misma lista** y devuelve esa lista. El primer `emit` pasa (por la excepción del primer `emit`), pero desde el segundo `emit` compara la lista consigo misma, `==` da `true` y lo descarta. Este `blocTest` lo destapa:
+
+```dart
+blocTest<FavoritosCubit, List<String>>(
+  'agregar dos libros emite dos estados',
+  build: FavoritosCubit.new,
+  act: (cubit) => cubit
+    ..agregar('Rayuela')
+    ..agregar('Ficciones'),
+  expect: () => [
+    ['Rayuela'],
+    ['Rayuela', 'Ficciones'],
+  ],
+);
+```
+
+La salida real:
+
+```
+Expected: [['Rayuela'], ['Rayuela', 'Ficciones']]
+  Actual: [['Rayuela', 'Ficciones']]
+   Which: at location [0][1] is ['Rayuela', 'Ficciones'] which longer than expected
+```
+
+Un solo estado emitido, y además con los dos elementos: el primer estado que guardó la prueba era la misma lista, modificada después. En la app se ve así: el primer favorito aparece y los siguientes no, hasta que otra cosa reconstruye la pantalla. El arreglo es crear una lista nueva cada vez:
+
+```dart
+void agregar(String libro) => emit([...state, libro]);
+void quitar(String libro) => emit(state.where((l) => l != libro).toList());
+```
+
+<Nota tipo="cuidado">
+Todas las operaciones que modifican en su sitio tienen el mismo problema: `add`, `remove`, `sort`, `state[i] = x`, `mapa[clave] = valor`, o cambiar un campo de un objeto que está dentro del estado. Una red de seguridad: inicia el Cubit con `const []`. Una lista `const` no se puede modificar, así que el error sale enseguida como `Unsupported operation: Cannot add to an unmodifiable list` en vez de esconderse.
+</Nota>
+
+```flutter ejercicio id="m6l2-mutar" titulo="El bug de mutar la lista"
+import 'package:bloc/bloc.dart';
+
+// FavoritosCubit modifica la lista del estado en su sitio. La primera vez
+// parece funcionar, pero los siguientes emit se descartan.
+// Reescribe agregar y quitar para que cada emit reciba una lista nueva
+// y el estado anterior nunca cambie.
+class FavoritosCubit extends Cubit<List<String>> {
+  FavoritosCubit() : super([]);
+
+  void agregar(String libro) => emit(state..add(libro));
+
+  void quitar(String libro) => emit(state..remove(libro));
+}
+```
+
+```dart prueba para="m6l2-mutar"
+import 'package:bloc_test/bloc_test.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  blocTest<FavoritosCubit, List<String>>(
+    'agregar dos libros emite dos estados',
+    build: FavoritosCubit.new,
+    act: (cubit) => cubit
+      ..agregar('Rayuela')
+      ..agregar('Ficciones'),
+    expect: () => [
+      ['Rayuela'],
+      ['Rayuela', 'Ficciones'],
+    ],
+  );
+
+  blocTest<FavoritosCubit, List<String>>(
+    'quitar un libro emite la lista sin él',
+    build: FavoritosCubit.new,
+    seed: () => ['Rayuela', 'Ficciones'],
+    act: (cubit) => cubit.quitar('Rayuela'),
+    expect: () => [
+      ['Ficciones'],
+    ],
+  );
+
+  test('el estado anterior no cambia', () {
+    final cubit = FavoritosCubit();
+    final antes = cubit.state;
+    cubit.agregar('Rayuela');
+    expect(antes, isEmpty, reason: 'agregar modificó la lista del estado anterior');
+    cubit.close();
+  });
+}
+```
+
+```flutter solucion para="m6l2-mutar"
+import 'package:bloc/bloc.dart';
+
+class FavoritosCubit extends Cubit<List<String>> {
+  FavoritosCubit() : super(const []);
+
+  void agregar(String libro) => emit([...state, libro]);
+
+  void quitar(String libro) => emit(state.where((l) => l != libro).toList());
+}
+```
+
+## Clases de estado: copyWith y equatable
+
+Un estado real tiene varios campos: los productos del carrito y el cupón aplicado. Lo modelas como una clase inmutable con `copyWith`, como en el módulo 2:
+
+```dart
+class EstadoCarrito {
+  const EstadoCarrito({this.productos = const [], this.cupon});
+
+  final List<Producto> productos;
+  final String? cupon;
+
+  EstadoCarrito copyWith({List<Producto>? productos, String? cupon}) {
+    return EstadoCarrito(
+      productos: productos ?? this.productos,
+      cupon: cupon ?? this.cupon,
+    );
+  }
+}
+```
+
+Y el Cubit nunca toca los campos: crea un estado nuevo a partir del actual.
+
+```dart
+void agregar(Producto producto) {
+  emit(state.copyWith(productos: [...state.productos, producto]));
+}
+```
+
+Falta una pieza. Sin sobrescribir `==`, dos `EstadoCarrito` con los mismos datos son distintos (Dart compara identidad). Tiene dos efectos: `emit` no descarta nada aunque el estado no haya cambiado, y `blocTest` no puede compararlos. Con una clase así, un `blocTest` que espera `[EstadoCarrito(cupon: 'ACADEMIA10')]` falla con un mensaje que parece absurdo:
+
+```
+Expected: [Instance of 'EstadoCarrito']
+  Actual: [Instance of 'EstadoCarrito']
+   Which: at location [0] is <Instance of 'EstadoCarrito'> instead of <Instance of 'EstadoCarrito'>
+WARNING: Please ensure state instances extend Equatable, override == and hashCode, or implement Comparable.
+```
+
+Podrías escribir `==` y `hashCode` a mano (lo hiciste en el módulo 2), pero con listas tienes que comparar elemento por elemento y es fácil equivocarse. El paquete `equatable` lo hace por ti: extiendes `Equatable` y listas los campos en `props`.
+
+```dart
+import 'package:equatable/equatable.dart';
+
+class Producto extends Equatable {
+  const Producto(this.nombre, this.precio);
+
+  final String nombre;
+  final double precio;
+
+  @override
+  List<Object?> get props => [nombre, precio];
+}
+```
+
+`Equatable` genera `==`, `hashCode` y, en modo debug, un `toString` como `Producto(Café, 4.5)`, que hace legibles los fallos de `blocTest`. Compara las listas de `props` elemento por elemento, también las listas anidadas.
+
+<Nota tipo="clave">
+En `props` van **todos** los campos. Si olvidas `cupon`, aplicar un cupón produce un estado "igual" al anterior, `emit` lo descarta y la pantalla no cambia, sin ningún error. Es el bug de la lista mutada con otra cara.
+</Nota>
+
+```flutter ejercicio id="m6l2-equatable" titulo="Estados comparables con equatable"
+import 'package:bloc/bloc.dart';
+import 'package:equatable/equatable.dart';
+
+// El Cubit y el copyWith están bien, pero Producto y EstadoCarrito comparan
+// por identidad: blocTest no puede comprobar los estados y aplicar el mismo
+// cupón dos veces emite dos veces.
+// Haz que Producto y EstadoCarrito extiendan Equatable con todos sus campos en props.
+class Producto {
+  const Producto(this.nombre, this.precio);
+
+  final String nombre;
+  final double precio;
+}
+
+class EstadoCarrito {
+  const EstadoCarrito({this.productos = const [], this.cupon});
+
+  final List<Producto> productos;
+  final String? cupon;
+
+  double get total {
+    final suma = productos.fold(0.0, (acumulado, p) => acumulado + p.precio);
+    return cupon == 'ACADEMIA10' ? suma * 0.9 : suma;
+  }
+
+  EstadoCarrito copyWith({List<Producto>? productos, String? cupon}) {
+    return EstadoCarrito(
+      productos: productos ?? this.productos,
+      cupon: cupon ?? this.cupon,
+    );
+  }
+}
+
+class CarritoCubit extends Cubit<EstadoCarrito> {
+  CarritoCubit() : super(const EstadoCarrito());
+
+  void agregar(Producto producto) {
+    emit(state.copyWith(productos: [...state.productos, producto]));
+  }
+
+  void aplicarCupon(String codigo) => emit(state.copyWith(cupon: codigo));
+}
+```
+
+```dart prueba para="m6l2-equatable"
+import 'package:bloc_test/bloc_test.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+const cafe = Producto('Café', 4.0);
+const te = Producto('Té', 6.0);
+
+void main() {
+  blocTest<CarritoCubit, EstadoCarrito>(
+    'agregar emite un carrito con el producto',
+    build: CarritoCubit.new,
+    act: (cubit) => cubit
+      ..agregar(cafe)
+      ..agregar(te),
+    expect: () => const [
+      EstadoCarrito(productos: [cafe]),
+      EstadoCarrito(productos: [cafe, te]),
+    ],
+  );
+
+  blocTest<CarritoCubit, EstadoCarrito>(
+    'aplicar un cupón emite un estado nuevo',
+    build: CarritoCubit.new,
+    seed: () => const EstadoCarrito(productos: [cafe]),
+    act: (cubit) => cubit.aplicarCupon('ACADEMIA10'),
+    expect: () => const [
+      EstadoCarrito(productos: [cafe], cupon: 'ACADEMIA10'),
+    ],
+  );
+
+  blocTest<CarritoCubit, EstadoCarrito>(
+    'aplicar el mismo cupón dos veces emite una sola vez',
+    build: CarritoCubit.new,
+    act: (cubit) => cubit
+      ..aplicarCupon('ACADEMIA10')
+      ..aplicarCupon('ACADEMIA10'),
+    expect: () => const [
+      EstadoCarrito(cupon: 'ACADEMIA10'),
+    ],
+  );
+
+  test('el cupón ACADEMIA10 descuenta un 10 %', () {
+    const estado = EstadoCarrito(productos: [cafe, te], cupon: 'ACADEMIA10');
+    expect(estado.total, closeTo(9.0, 0.001));
+  });
+}
+```
+
+```flutter solucion para="m6l2-equatable"
+import 'package:bloc/bloc.dart';
+import 'package:equatable/equatable.dart';
+
+class Producto extends Equatable {
+  const Producto(this.nombre, this.precio);
+
+  final String nombre;
+  final double precio;
+
+  @override
+  List<Object?> get props => [nombre, precio];
+}
+
+class EstadoCarrito extends Equatable {
+  const EstadoCarrito({this.productos = const [], this.cupon});
+
+  final List<Producto> productos;
+  final String? cupon;
+
+  double get total {
+    final suma = productos.fold(0.0, (acumulado, p) => acumulado + p.precio);
+    return cupon == 'ACADEMIA10' ? suma * 0.9 : suma;
+  }
+
+  EstadoCarrito copyWith({List<Producto>? productos, String? cupon}) {
+    return EstadoCarrito(
+      productos: productos ?? this.productos,
+      cupon: cupon ?? this.cupon,
+    );
+  }
+
+  @override
+  List<Object?> get props => [productos, cupon];
+}
+
+class CarritoCubit extends Cubit<EstadoCarrito> {
+  CarritoCubit() : super(const EstadoCarrito());
+
+  void agregar(Producto producto) {
+    emit(state.copyWith(productos: [...state.productos, producto]));
+  }
+
+  void aplicarCupon(String codigo) => emit(state.copyWith(cupon: codigo));
+}
+```
+
+`total` es un getter y no va en `props`: se calcula a partir de campos que ya están ahí. Si lo guardaras como campo, tendrías que recordarlo en cada `copyWith` y podría quedar desincronizado.
+
+<Nota tipo="dato">
+En proyectos grandes, `copyWith`, `==` y `props` se generan con `freezed` y `build_runner`. Ese paquete no está instalado en el campus (necesita generación de código), así que aquí los escribes a mano. Saber hacerlo a mano te deja leer lo que genera `freezed` y depurarlo cuando algo no cuadra.
+</Nota>
+
+## onChange y BlocObserver: ver cada cambio
+
+Cuando la pantalla muestra algo raro, la primera pregunta es qué estados pasaron. `emit` llama a `onChange` antes de cambiar el estado, con el estado actual y el siguiente. Puedes sobrescribirlo en un Cubit concreto:
+
+```dart
+class CantidadCubit extends Cubit<int> {
+  CantidadCubit() : super(1);
+
+  void incrementar() => emit(state + 1);
+
+  @override
+  void onChange(Change<int> change) {
+    super.onChange(change); // primero, siempre
+    print('$runtimeType $change');
+  }
+}
+```
+
+Que imprime `CantidadCubit Change { currentState: 1, nextState: 2 }`. Para registrar los cambios de **todos** los Cubits, sin tocar cada uno, existe `BlocObserver`:
+
+```dart
+class RegistroObserver extends BlocObserver {
+  @override
+  void onChange(BlocBase<dynamic> bloc, Change<dynamic> change) {
+    super.onChange(bloc, change);
+    debugPrint('${bloc.runtimeType}: ${change.currentState} -> ${change.nextState}');
+  }
+
+  @override
+  void onError(BlocBase<dynamic> bloc, Object error, StackTrace stackTrace) {
+    debugPrint('${bloc.runtimeType} falló: $error');
+    super.onError(bloc, error, stackTrace);
+  }
+}
+
+void main() {
+  Bloc.observer = RegistroObserver();
+  runApp(const MiApp());
+}
+```
+
+`BlocObserver` también tiene `onCreate` y `onClose`, útiles para detectar un Cubit que nunca se cierra. En producción, `onError` es el lugar natural para enviar errores a tu servicio de reportes. Como el estado es inmutable y comparable, cada línea del registro es una foto fiel de un momento: con estado mutable, todas las líneas apuntarían al mismo objeto.
+
+## Un Cubit con recursos: close
+
+Un Cubit que escucha algo (un stream, un `Timer`) abre recursos igual que un `State` del módulo 4, y los cierra en el mismo tipo de lugar: sobrescribiendo `close`.
+
+Un temporizador de estudio de 25 minutos necesita un pulso cada segundo. Si el Cubit crea su propio `Timer`, la prueba tendría que esperar segundos reales. Mejor que reciba el pulso como un `Stream` desde fuera: en la app, `Stream.periodic`; en la prueba, un `StreamController` que avanza cuando tú quieres. Es la misma idea que el repositorio abstracto del módulo 2: lo que no controlas, lo inyectas.
+
+```dart
+class TemporizadorCubit extends Cubit<int> {
+  TemporizadorCubit({required int segundos, Stream<void>? pulsos}) : super(segundos) {
+    _suscripcion = (pulsos ?? Stream<void>.periodic(const Duration(seconds: 1))).listen((_) => _pulso());
+  }
+
+  late final StreamSubscription<void> _suscripcion;
+
+  void _pulso() => emit(state - 1);
+
+  @override
+  Future<void> close() {
+    _suscripcion.cancel();
+    return super.close();
+  }
+}
+```
+
+`close` está marcado `@mustCallSuper`: si olvidas `super.close()`, el analizador te avisa, y el stream de estados queda abierto.
+
+```flutter ejercicio id="m6l2-temporizador" titulo="Un temporizador de estudio"
+import 'dart:async';
+
+import 'package:bloc/bloc.dart';
+
+// TemporizadorCubit cuenta hacia atrás un segundo por cada pulso.
+// Tiene dos fallos:
+// 1. Sigue restando después de llegar a 0. Haz que en 0 no emita nada más.
+// 2. Nunca cancela la suscripción a los pulsos. Sobrescribe close para
+//    cancelarla y termina con return super.close().
+class TemporizadorCubit extends Cubit<int> {
+  TemporizadorCubit({required int segundos, Stream<void>? pulsos}) : super(segundos) {
+    _suscripcion = (pulsos ?? Stream<void>.periodic(const Duration(seconds: 1))).listen((_) => _pulso());
+  }
+
+  late final StreamSubscription<void> _suscripcion;
+
+  void _pulso() => emit(state - 1);
+}
+```
+
+```dart prueba para="m6l2-temporizador"
+import 'dart:async';
+
+import 'package:bloc_test/bloc_test.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  late StreamController<void> pulsos;
+
+  blocTest<TemporizadorCubit, int>(
+    'resta un segundo por pulso',
+    setUp: () => pulsos = StreamController<void>(),
+    build: () => TemporizadorCubit(segundos: 5, pulsos: pulsos.stream),
+    act: (_) => pulsos
+      ..add(null)
+      ..add(null),
+    expect: () => [4, 3],
+  );
+
+  blocTest<TemporizadorCubit, int>(
+    'se detiene en cero',
+    setUp: () => pulsos = StreamController<void>(),
+    build: () => TemporizadorCubit(segundos: 2, pulsos: pulsos.stream),
+    act: (_) => pulsos
+      ..add(null)
+      ..add(null)
+      ..add(null)
+      ..add(null),
+    expect: () => [1, 0],
+  );
+
+  test('close cancela la suscripción a los pulsos', () async {
+    final controlador = StreamController<void>();
+    final cubit = TemporizadorCubit(segundos: 60, pulsos: controlador.stream);
+    expect(controlador.hasListener, isTrue);
+
+    await cubit.close();
+    expect(controlador.hasListener, isFalse, reason: 'la suscripción sigue viva después de close');
+  });
+}
+```
+
+```flutter solucion para="m6l2-temporizador"
+import 'dart:async';
+
+import 'package:bloc/bloc.dart';
+
+class TemporizadorCubit extends Cubit<int> {
+  TemporizadorCubit({required int segundos, Stream<void>? pulsos}) : super(segundos) {
+    _suscripcion = (pulsos ?? Stream<void>.periodic(const Duration(seconds: 1))).listen((_) => _pulso());
+  }
+
+  late final StreamSubscription<void> _suscripcion;
+
+  void _pulso() {
+    if (state > 0) emit(state - 1);
+  }
+
+  @override
+  Future<void> close() {
+    _suscripcion.cancel();
+    return super.close();
+  }
+}
+```
+
+Para pausar y reanudar, la suscripción ya trae `pause()` y `resume()`. Si el estado necesitara saber si está corriendo, pasaría de `int` a una clase `EstadoTemporizador(restantes, corriendo)` con `Equatable`, igual que el carrito.
+
+<Quiz preguntas={[
+  {
+    p: "Un Cubit tiene `state == 3` y llamas a `emit(3)` por segunda vez. ¿Qué pasa?",
+    opciones: ["Emite 3 otra vez y los widgets se reconstruyen", "No pasa nada: `emit` descarta un estado igual al actual", "Lanza un `StateError`"],
+    correcta: 1,
+    explicacion: "`emit` compara con `==` y, si es igual (y no es el primer `emit`), no cambia el estado, no llama a `onChange` y no publica nada."
+  },
+  {
+    p: "Tu Cubit hace `emit(state..add(producto))`. ¿Qué ves en la app al agregar el segundo producto?",
+    opciones: ["El producto aparece normalmente", "La pantalla no cambia, porque `emit` recibe la misma lista y la descarta", "Un error de compilación"],
+    correcta: 1,
+    explicacion: "El operador cascada devuelve la misma lista, ya modificada. `emit` la compara consigo misma, `==` da `true` y no publica nada."
+  },
+  {
+    p: "Tu estado extiende `Equatable` con `props => [productos]`, pero también tiene un campo `cupon`. ¿Qué pasa al aplicar un cupón?",
+    opciones: ["Funciona igual, `Equatable` compara todos los campos por reflexión", "El estado nuevo se considera igual al anterior, `emit` lo descarta y la pantalla no muestra el cupón", "No compila hasta agregar `cupon` a `props`"],
+    correcta: 1,
+    explicacion: "`Equatable` solo compara lo que pones en `props`. No hay reflexión ni aviso del compilador: el olvido se nota como un cambio que no aparece."
+  },
+  {
+    p: "En un `blocTest` usas `seed: () => 10` y `act` llama a `incrementar()`, que emite 11. ¿Qué pones en `expect`?",
+    opciones: ["`() => [10, 11]`", "`() => [11]`", "`() => [1, 11]`"],
+    correcta: 1,
+    explicacion: "`seed` fija el estado de partida antes de escuchar el stream, así que no aparece en la lista de estados emitidos."
+  },
+  {
+    p: "Tu Cubit escucha un stream en el constructor. ¿Dónde cancelas la suscripción?",
+    opciones: ["En un método `dispose` del Cubit", "Sobrescribiendo `close`, cancelando y terminando con `return super.close();`", "No hace falta: el Cubit la cancela al cerrarse"],
+    correcta: 1,
+    explicacion: "Los Cubits no tienen `dispose`: tienen `close`. Y `bloc` no sabe nada de tus suscripciones, así que cancelarlas es tu trabajo, igual que en un `State`."
+  }
+]} />

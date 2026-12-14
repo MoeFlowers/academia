@@ -1,0 +1,641 @@
+---
+titulo: Patrones avanzados
+resumen: MultiBlocProvider, qué hacer cuando un Cubit depende de otro, cuándo pasar de Cubit a Bloc con eventos y transformadores, y cómo persistir el estado entre sesiones con shared_preferences (y qué hace HydratedCubit).
+minutos: 35
+tarjetas:
+  - id: m6-multiblocprovider-orden
+    frente: "En un `MultiBlocProvider`, ¿puede el `create` de un provider leer el Cubit de otro?"
+    reverso: "Sí, si el otro está antes en la lista: los providers se anidan en orden, así que cada `create` ve los de arriba con `context.read`. Los de abajo, no."
+  - id: m6-cubit-depende-close
+    frente: "Un Cubit se suscribe al `stream` de otro en su constructor. ¿Qué tiene que hacer en `close`?"
+    reverso: "Cancelar la `StreamSubscription` y luego llamar a `super.close()`. Si no, el otro Cubit sigue llamándolo y su `emit` lanza `Cannot emit new states after calling close`."
+  - id: m6-derivado-no-cubit
+    frente: "El costo de envío depende solo de las unidades del carrito. ¿Lo guardas en un `EnvioCubit`?"
+    reverso: "No: es un valor derivado. Calcúlalo donde se muestra (`context.select` sobre el carrito y una función pura) o como getter del estado del carrito."
+  - id: m6-bloc-vs-cubit
+    frente: "¿Cuándo vale la pena un `Bloc` con eventos en vez de un `Cubit`?"
+    reverso: "Cuando necesitas controlar la concurrencia de eventos (ignorar dobles envíos, quedarte con la última búsqueda, procesar en orden) o registrar cada evento. Para lo demás, Cubit es menos código."
+  - id: m6-transformer-defecto
+    frente: "¿Cómo procesa un `Bloc` dos eventos del mismo tipo que llegan seguidos, si no le das `transformer`?"
+    reverso: "En paralelo (concurrente): el segundo empieza sin esperar al primero, y si tarda menos emite antes. `transformer: (eventos, mapper) => eventos.asyncExpand(mapper)` los hace secuenciales."
+  - id: m6-persistir-prefs
+    frente: "¿Cómo persistes el estado de un Cubit con `shared_preferences` sin hacer async su constructor?"
+    reverso: "Esperas `SharedPreferences.getInstance()` en `main` y se lo pasas al Cubit: lee el estado inicial de forma síncrona (`prefs.getBool(...)`) y escribe en cada cambio (en el método o en `onChange`)."
+---
+
+Con lo visto hasta aquí puedes escribir casi cualquier pantalla. Esta lección cubre lo que aparece cuando la app crece: varios Cubits a la vez, Cubits cuyo estado depende de otro, operaciones donde importa el orden o la concurrencia, y estado que debe sobrevivir a cerrar la app. Son las decisiones que más se notan en un proyecto real, porque equivocarse en ellas no rompe nada el primer día: lo enreda poco a poco.
+
+## MultiBlocProvider
+
+Igual que `MultiBlocListener`, `MultiBlocProvider` aplana providers anidados:
+
+```dart
+MultiBlocProvider(
+  providers: [
+    BlocProvider(create: (_) => SesionCubit()),
+    BlocProvider(create: (_) => CarritoCubit()),
+    BlocProvider(create: (context) => ProgresoCubit(context.read<SesionCubit>())),
+  ],
+  child: const AcademiaApp(),
+)
+```
+
+Los providers se anidan en el orden de la lista: el primero queda más arriba. Por eso el tercero puede leer el `SesionCubit` en su `create`, y el primero no podría leer el `ProgresoCubit`. Si un `create` lee un Cubit que está más abajo en la lista, obtienes el mismo `ProviderNotFoundException` de la lección 4.
+
+Para objetos que no son Cubits (un repositorio, un cliente HTTP) existe `RepositoryProvider` y su versión múltiple `MultiRepositoryProvider`. Funcionan igual, con una diferencia: no saben cerrar lo que proveen, así que si el repositorio tiene recursos que liberar se lo dices con el parámetro `dispose: (repo) => repo.cerrar()`. Los usarás en el módulo 7 con los repositorios.
+
+## Cuando un Cubit depende de otro
+
+El caso típico: el costo de envío depende de cuántas unidades hay en el carrito. La primera idea es que el `EnvioCubit` escuche al `CarritoCubit`:
+
+```dart
+class EnvioCubit extends Cubit<int> {
+  EnvioCubit(CarritoCubit carrito) : super(_costo(carrito.state)) {
+    carrito.stream.listen((unidades) => emit(_costo(unidades)));
+  }
+
+  static int _costo(int unidades) => unidades >= 3 ? 0 : 500;
+}
+```
+
+Funciona, con una trampa que ya conoces del módulo 4: `listen` crea una suscripción que nadie cancela. Si el `EnvioCubit` se cierra antes que el carrito (sale su pantalla, por ejemplo), el carrito sigue avisándole y el `emit` sobre un Cubit cerrado lanza esto, copiado de una ejecución real:
+
+```
+Bad state: Cannot emit new states after calling close
+package:bloc/src/bloc_base.dart 100:9   BlocBase.emit
+```
+
+El arreglo es el mismo patrón que `dispose`: guardar la suscripción y cancelarla en `close`.
+
+```flutter ejercicio id="m6l6-suscripcion" titulo="Cancelar la suscripción en close"
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+class CarritoCubit extends Cubit<int> {
+  CarritoCubit() : super(0);
+
+  void agregar() => emit(state + 1);
+}
+
+// EnvioCubit escucha al carrito: el envío es gratis desde 3 unidades y cuesta 500 si no.
+// Nunca cancela la suscripción. Guárdala en un campo y cancélala en close
+// (sobrescribe close, cancela y luego llama a super.close()).
+class EnvioCubit extends Cubit<int> {
+  EnvioCubit(CarritoCubit carrito) : super(_costo(carrito.state)) {
+    carrito.stream.listen((unidades) => emit(_costo(unidades)));
+  }
+
+  static int _costo(int unidades) => unidades >= 3 ? 0 : 500;
+}
+
+class ResumenEnvio extends StatelessWidget {
+  const ResumenEnvio({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        BlocBuilder<EnvioCubit, int>(builder: (context, costo) => Text('Envío: $costo')),
+        FilledButton(
+          onPressed: () => context.read<CarritoCubit>().agregar(),
+          child: const Text('Agregar'),
+        ),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m6l6-suscripcion"
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  test('el envío sigue al carrito', () async {
+    final carrito = CarritoCubit();
+    final envio = EnvioCubit(carrito);
+    expect(envio.state, 500);
+
+    carrito
+      ..agregar()
+      ..agregar()
+      ..agregar();
+    await Future<void>.delayed(Duration.zero);
+    expect(envio.state, 0);
+  });
+
+  test('cerrar el EnvioCubit no rompe el carrito', () async {
+    final carrito = CarritoCubit();
+    final envio = EnvioCubit(carrito);
+
+    await envio.close();
+    carrito.agregar();
+    await Future<void>.delayed(Duration.zero);
+    expect(carrito.state, 1);
+  });
+
+  testWidgets('MultiBlocProvider: el segundo create lee el primero', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: MultiBlocProvider(
+        providers: [
+          BlocProvider(create: (_) => CarritoCubit()),
+          BlocProvider(create: (context) => EnvioCubit(context.read<CarritoCubit>())),
+        ],
+        child: const Scaffold(body: ResumenEnvio()),
+      ),
+    ));
+    expect(find.text('Envío: 500'), findsOneWidget);
+
+    for (var i = 0; i < 3; i++) {
+      await tester.tap(find.text('Agregar'));
+      await tester.pump();
+    }
+    expect(find.text('Envío: 0'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m6l6-suscripcion"
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+class CarritoCubit extends Cubit<int> {
+  CarritoCubit() : super(0);
+
+  void agregar() => emit(state + 1);
+}
+
+class EnvioCubit extends Cubit<int> {
+  EnvioCubit(CarritoCubit carrito) : super(_costo(carrito.state)) {
+    _suscripcion = carrito.stream.listen((unidades) => emit(_costo(unidades)));
+  }
+
+  late final StreamSubscription<int> _suscripcion;
+
+  static int _costo(int unidades) => unidades >= 3 ? 0 : 500;
+
+  @override
+  Future<void> close() async {
+    await _suscripcion.cancel();
+    return super.close();
+  }
+}
+
+class ResumenEnvio extends StatelessWidget {
+  const ResumenEnvio({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        BlocBuilder<EnvioCubit, int>(builder: (context, costo) => Text('Envío: $costo')),
+        FilledButton(
+          onPressed: () => context.read<CarritoCubit>().agregar(),
+          child: const Text('Agregar'),
+        ),
+      ],
+    );
+  }
+}
+```
+
+### Mejor: que no se conozcan
+
+Que el ejercicio funcione no quiere decir que sea el mejor diseño. Un Cubit que recibe otro en el constructor queda acoplado: para probar el `EnvioCubit` necesitas un `CarritoCubit` real, el orden de creación importa (el carrito tiene que existir antes) y cada dependencia nueva es otra suscripción que cerrar. Hay tres alternativas, de la más simple a la más estructurada:
+
+**1. Si es un valor derivado, no es estado.** El costo de envío es una función de las unidades: no necesita su propio Cubit. Calcúlalo donde se muestra:
+
+```dart
+int costoEnvio(int unidades) => unidades >= 3 ? 0 : 500;
+
+// En un build:
+final envio = context.select((CarritoCubit c) => costoEnvio(c.state));
+```
+
+`context.select` reconstruye solo cuando el costo cambia, y `costoEnvio` es una función pura que se prueba con un `test()` de una línea. Si el valor se usa en varios sitios, ponlo como getter del estado del carrito (`estado.costoEnvio`).
+
+**2. Si un Cubit debe reaccionar a otro, conéctalos en la UI.** Por ejemplo, al cerrar sesión hay que vaciar el carrito. En vez de que el carrito escuche a la sesión, un `BlocListener` hace de puente:
+
+```dart
+BlocListener<SesionCubit, EstadoSesion>(
+  listenWhen: (_, actual) => actual is SesionCerrada,
+  listener: (context, _) => context.read<CarritoCubit>().vaciar(),
+  child: const AcademiaApp(),
+)
+```
+
+Los dos Cubits siguen sin saber nada el uno del otro, cada uno se prueba solo, y la regla "cerrar sesión vacía el carrito" queda escrita en un único sitio visible.
+
+**3. Si los dos necesitan los mismos datos, la fuente es un repositorio.** Cuando dos Cubits muestran el mismo dato (el progreso del alumno en la Ruta y en el perfil), ninguno debería ser el dueño. El dato vive en un repositorio que expone un `Stream`, y cada Cubit se suscribe a él (y cancela en `close`, como en el ejercicio). Es la arquitectura del módulo 7: los Cubits orquestan, los repositorios guardan la verdad.
+
+<Nota tipo="clave">
+La pregunta que decide es "¿de quién es este dato?". Si la respuesta es "de otro Cubit", calcúlalo (1). Si es "de nadie, pero tiene que pasar algo cuando cambia", conéctalo en la UI (2). Si es "de los dos", sácalo a un repositorio (3). La suscripción directa entre Cubits queda para casos puntuales, y siempre con su `cancel` en `close`.
+</Nota>
+
+## Bloc con eventos
+
+`Cubit` es un caso particular de `Bloc`. En un Cubit, la UI llama a métodos (`carrito.agregar()`); en un Bloc, la UI **agrega eventos** (`bloc.add(ProductoAgregado())`) y el Bloc decide cómo responder a cada tipo en manejadores que registras con `on<Evento>`:
+
+```dart
+sealed class EventoPrestamo {}
+
+final class Prestar extends EventoPrestamo {
+  Prestar(this.titulo);
+  final String titulo;
+}
+
+class PrestamosBloc extends Bloc<EventoPrestamo, List<String>> {
+  PrestamosBloc() : super(const []) {
+    on<Prestar>((evento, emit) => emit([...state, evento.titulo]));
+  }
+}
+```
+
+El manejador recibe el evento y un `Emitter`, que se llama como una función (`emit(nuevoEstado)`). Puede ser `async`, y entonces el `emit` debe ocurrir antes de que su `Future` termine: no lo guardes para llamarlo más tarde. Si agregas un evento sin manejador registrado, `add` falla con `Bad state: add(Prestar) was called without a registered event handler.` (es lo que verás al probar el código inicial del siguiente ejercicio).
+
+### ¿Cuándo vale la pena?
+
+Un Bloc es más código: una clase por evento, el registro de manejadores, `add` en vez de una llamada. Lo que compras con él:
+
+- **Control de concurrencia por tipo de evento.** Qué pasa si llega un evento mientras el anterior todavía se procesa. Es la razón principal.
+- **Trazabilidad.** Cada cambio tiene un evento con nombre; `onTransition` y `BlocObserver` te dan "evento, estado anterior, estado nuevo", útil para depurar flujos largos.
+- **Entradas que son streams** (una búsqueda mientras se escribe, eventos de un socket), donde los transformadores encajan de forma natural.
+
+Para un formulario, una lista que se carga o un contador, Cubit basta. Empieza siempre con Cubit: pasar a Bloc después es mecánico (cada método se vuelve un evento).
+
+```flutter ejercicio id="m6l6-bloc" titulo="Un Bloc de préstamos"
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+sealed class EventoPrestamo {}
+
+final class Prestar extends EventoPrestamo {
+  Prestar(this.titulo);
+  final String titulo;
+}
+
+final class Devolver extends EventoPrestamo {
+  Devolver(this.titulo);
+  final String titulo;
+}
+
+// Registra un manejador para cada evento en el constructor:
+// - Prestar agrega el título al final de la lista, salvo que ya esté prestado
+//   (en ese caso no emite nada).
+// - Devolver quita el título de la lista.
+// Emite siempre listas nuevas: no modifiques state.
+class PrestamosBloc extends Bloc<EventoPrestamo, List<String>> {
+  PrestamosBloc() : super(const []);
+}
+```
+
+```dart prueba para="m6l6-bloc"
+import 'package:bloc_test/bloc_test.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  blocTest<PrestamosBloc, List<String>>(
+    'prestar agrega el título',
+    build: PrestamosBloc.new,
+    act: (bloc) => bloc
+      ..add(Prestar('Rayuela'))
+      ..add(Prestar('Ficciones')),
+    expect: () => [
+      ['Rayuela'],
+      ['Rayuela', 'Ficciones'],
+    ],
+  );
+
+  blocTest<PrestamosBloc, List<String>>(
+    'prestar un título ya prestado no emite nada',
+    build: PrestamosBloc.new,
+    seed: () => ['Rayuela'],
+    act: (bloc) => bloc.add(Prestar('Rayuela')),
+    expect: () => <List<String>>[],
+  );
+
+  blocTest<PrestamosBloc, List<String>>(
+    'devolver quita el título',
+    build: PrestamosBloc.new,
+    seed: () => ['Rayuela', 'Ficciones'],
+    act: (bloc) => bloc.add(Devolver('Rayuela')),
+    expect: () => [
+      ['Ficciones'],
+    ],
+  );
+}
+```
+
+```flutter solucion para="m6l6-bloc"
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+sealed class EventoPrestamo {}
+
+final class Prestar extends EventoPrestamo {
+  Prestar(this.titulo);
+  final String titulo;
+}
+
+final class Devolver extends EventoPrestamo {
+  Devolver(this.titulo);
+  final String titulo;
+}
+
+class PrestamosBloc extends Bloc<EventoPrestamo, List<String>> {
+  PrestamosBloc() : super(const []) {
+    on<Prestar>((evento, emit) {
+      if (state.contains(evento.titulo)) return;
+      emit([...state, evento.titulo]);
+    });
+    on<Devolver>((evento, emit) {
+      emit([for (final titulo in state) if (titulo != evento.titulo) titulo]);
+    });
+  }
+}
+```
+
+`blocTest` (lección 2) funciona igual con un Bloc: en `act` agregas eventos en vez de llamar métodos, y `seed` pone el estado de partida sin pasar por eventos.
+
+### Transformadores: qué pasa con eventos simultáneos
+
+Cada `on<Evento>` acepta un `transformer`, una función que recibe el stream de eventos de ese tipo y una función `mapper` que convierte un evento en el stream de su manejador. Decide cómo se combinan. Sin `transformer`, los eventos se procesan **en paralelo**: el segundo empieza sin esperar a que termine el primero.
+
+Con manejadores síncronos no se nota. Con manejadores `async` sí. Imagina un Bloc que guarda notas en un servidor, donde cada guardado tarda lo que tarda la red. Si el usuario guarda "lento" (50 ms) y enseguida "rápido" (10 ms), así queda el estado en una ejecución real:
+
+```
+concurrente [rapido, lento]
+secuencial  [lento, rapido]
+```
+
+En paralelo, el segundo termina primero y el orden se pierde. Según el caso querrás otra estrategia:
+
+| Estrategia | Qué hace | Caso típico |
+|---|---|---|
+| Concurrente (por defecto) | Todos a la vez | Eventos independientes |
+| Secuencial | Uno detrás de otro, en orden | Guardados, operaciones que dependen de la anterior |
+| Descartar (*droppable*) | Ignora los que llegan mientras uno se procesa | Doble toque en "Pagar" |
+| Reiniciar (*restartable*) | Cancela el que está en curso y empieza el nuevo | Búsqueda mientras se escribe |
+
+Las tres últimas vienen hechas en el paquete `bloc_concurrency` (`sequential()`, `droppable()`, `restartable()`), que no está instalado en el campus. En un proyecto real lo agregas y escribes `on<Guardar>(_guardar, transformer: sequential())`. Aquí escribes la secuencial a mano: `Stream.asyncExpand` (módulo 3) procesa cada elemento esperando a que termine el stream del anterior, que es justo "uno detrás de otro".
+
+```flutter ejercicio id="m6l6-secuencial" titulo="Procesar en orden"
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+sealed class EventoNotas {}
+
+final class Guardar extends EventoNotas {
+  Guardar(this.texto, this.demora);
+  final String texto;
+  final Duration demora;
+}
+
+// Cada Guardar simula una llamada de red que tarda evento.demora.
+// Hoy los guardados corren en paralelo y el orden final depende de cuál tarda menos.
+// Pasa un transformer a on<Guardar> para que se procesen en orden de llegada.
+class NotasBloc extends Bloc<EventoNotas, List<String>> {
+  NotasBloc() : super(const []) {
+    on<Guardar>((evento, emit) async {
+      await Future<void>.delayed(evento.demora);
+      emit([...state, evento.texto]);
+    });
+  }
+}
+```
+
+```dart prueba para="m6l6-secuencial"
+import 'package:bloc_test/bloc_test.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  blocTest<NotasBloc, List<String>>(
+    'guarda en el orden en que llegaron los eventos',
+    build: NotasBloc.new,
+    act: (bloc) => bloc
+      ..add(Guardar('primera', const Duration(milliseconds: 50)))
+      ..add(Guardar('segunda', const Duration(milliseconds: 10))),
+    wait: const Duration(milliseconds: 150),
+    expect: () => [
+      ['primera'],
+      ['primera', 'segunda'],
+    ],
+  );
+
+  blocTest<NotasBloc, List<String>>(
+    'un solo guardado funciona igual',
+    build: NotasBloc.new,
+    act: (bloc) => bloc.add(Guardar('única', const Duration(milliseconds: 10))),
+    wait: const Duration(milliseconds: 50),
+    expect: () => [
+      ['única'],
+    ],
+  );
+}
+```
+
+```flutter solucion para="m6l6-secuencial"
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+sealed class EventoNotas {}
+
+final class Guardar extends EventoNotas {
+  Guardar(this.texto, this.demora);
+  final String texto;
+  final Duration demora;
+}
+
+class NotasBloc extends Bloc<EventoNotas, List<String>> {
+  NotasBloc() : super(const []) {
+    on<Guardar>(
+      (evento, emit) async {
+        await Future<void>.delayed(evento.demora);
+        emit([...state, evento.texto]);
+      },
+      transformer: (eventos, mapper) => eventos.asyncExpand(mapper),
+    );
+  }
+}
+```
+
+`wait` le dice a `blocTest` cuánto esperar después de `act` antes de comparar: hace falta porque los manejadores tardan. Un Cubit no tiene esta perilla; para obtener lo mismo tendrías que encolar las llamadas a mano. Ese es el tipo de problema que justifica un Bloc.
+
+## Persistir el estado
+
+Un Cubit vive en memoria: al cerrar la app, el tema oscuro que eligió el usuario o el progreso de su repaso desaparecen. Hay dos formas habituales de guardarlo.
+
+### HydratedCubit (explicado, no ejecutable aquí)
+
+El paquete `hydrated_bloc` agrega `HydratedCubit` y `HydratedBloc`: guardan cada estado automáticamente en disco y lo restauran al crear el Cubit. No está instalado en el campus, así que este código **no se comprobó ejecutándolo**; es la forma que documenta el paquete para su versión 10:
+
+```dart
+// No ejecutable en el campus: necesita hydrated_bloc y path_provider.
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:hydrated_bloc/hydrated_bloc.dart';
+import 'package:path_provider/path_provider.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  HydratedBloc.storage = await HydratedStorage.build(
+    storageDirectory: kIsWeb
+        ? HydratedStorageDirectory.web
+        : HydratedStorageDirectory((await getApplicationDocumentsDirectory()).path),
+  );
+  runApp(const AcademiaApp());
+}
+
+class TemaCubit extends HydratedCubit<bool> {
+  TemaCubit() : super(false);
+
+  void alternar() => emit(!state);
+
+  @override
+  bool? fromJson(Map<String, dynamic> json) => json['oscuro'] as bool?;
+
+  @override
+  Map<String, dynamic>? toJson(bool state) => {'oscuro': state};
+}
+```
+
+Tú escribes `fromJson` y `toJson`; el paquete se encarga de cuándo leer y escribir. Es cómodo, con dos costos: todo el estado se serializa en cada cambio (piensa qué guardas: un estado `Cargando` o un mensaje de error no deberían sobrevivir a un reinicio), y en las pruebas tienes que simular el almacenamiento.
+
+### Con shared_preferences (ejecutable)
+
+La alternativa explícita: el Cubit recibe un `SharedPreferences` ya abierto, lee su estado inicial de ahí y escribe cuando cambia. `SharedPreferences.getInstance()` es asíncrono, pero el constructor de un Cubit no puede serlo; por eso se abre una vez en `main`, antes de `runApp`, y se inyecta:
+
+```dart
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final prefs = await SharedPreferences.getInstance();
+  runApp(
+    BlocProvider(
+      create: (_) => TemaCubit(prefs),
+      child: const AcademiaApp(),
+    ),
+  );
+}
+```
+
+`WidgetsFlutterBinding.ensureInitialized()` hace falta porque `shared_preferences` habla con la plataforma antes de `runApp`. Dentro del Cubit, la lectura es síncrona (`prefs.getBool('oscuro')`) y la escritura devuelve un `Future` que no hace falta esperar para actualizar la interfaz. Puedes escribir dentro de cada método o, si todos los cambios deben guardarse, en `onChange` (lección 2), que el Cubit llama en cada `emit` con el estado anterior y el nuevo.
+
+En las pruebas, `SharedPreferences.setMockInitialValues({...})` reemplaza el almacenamiento real por uno en memoria con los valores que le pases, y reinicia la instancia que devuelve `getInstance()`. Funciona en un `test()` normal, sin widgets.
+
+`shared_preferences` 2.5 marca esta API (`SharedPreferences`) como heredada y sugiere `SharedPreferencesAsync` o `SharedPreferencesWithCache` para código nuevo. La clásica sigue funcionando y es la que más vas a ver en proyectos existentes; la idea de inyectar la instancia ya abierta es la misma con cualquiera de las tres.
+
+```flutter ejercicio id="m6l6-persistir" titulo="Un tema que sobrevive al reinicio"
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+// TemaCubit guarda si el tema es oscuro (true) o claro (false).
+// 1. El estado inicial sale de prefs.getBool('oscuro'), o false si no hay nada guardado.
+// 2. alternar() cambia el estado y lo guarda en la clave 'oscuro'.
+class TemaCubit extends Cubit<bool> {
+  TemaCubit(this._prefs) : super(false);
+
+  final SharedPreferences _prefs;
+
+  void alternar() => emit(!state);
+}
+```
+
+```dart prueba para="m6l6-persistir"
+import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  test('sin nada guardado empieza en claro', () async {
+    SharedPreferences.setMockInitialValues({});
+    final cubit = TemaCubit(await SharedPreferences.getInstance());
+    expect(cubit.state, isFalse);
+  });
+
+  test('lee el valor guardado', () async {
+    SharedPreferences.setMockInitialValues({'oscuro': true});
+    final cubit = TemaCubit(await SharedPreferences.getInstance());
+    expect(cubit.state, isTrue);
+  });
+
+  test('alternar guarda el nuevo valor', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    final cubit = TemaCubit(prefs);
+
+    cubit.alternar();
+    expect(cubit.state, isTrue);
+    expect(prefs.getBool('oscuro'), isTrue);
+  });
+
+  test('un Cubit nuevo (la app reiniciada) recupera lo que eligió el anterior', () async {
+    SharedPreferences.setMockInitialValues({});
+    final prefs = await SharedPreferences.getInstance();
+    TemaCubit(prefs).alternar();
+
+    final despuesDeReiniciar = TemaCubit(prefs);
+    expect(despuesDeReiniciar.state, isTrue);
+  });
+}
+```
+
+```flutter solucion para="m6l6-persistir"
+import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class TemaCubit extends Cubit<bool> {
+  TemaCubit(this._prefs) : super(_prefs.getBool(_clave) ?? false);
+
+  static const _clave = 'oscuro';
+  final SharedPreferences _prefs;
+
+  void alternar() => emit(!state);
+
+  @override
+  void onChange(Change<bool> change) {
+    super.onChange(change);
+    _prefs.setBool(_clave, change.nextState);
+  }
+}
+```
+
+La solución guarda en `onChange`, así cualquier método nuevo que emita también persiste. Escribir `_prefs.setBool(...)` dentro de `alternar` pasa las mismas pruebas. Fíjate en el inicializador: `super(_prefs.getBool(...))` puede usar `_prefs` porque es un parámetro formal (`this._prefs`), disponible en la lista de inicialización.
+
+<Nota tipo="cuidado">
+`setBool` devuelve un `Future` que el ejemplo no espera: la caché en memoria de `SharedPreferences` se actualiza al momento (por eso `prefs.getBool` ya ve el valor nuevo), y la escritura en disco termina después. Si la app se cierra justo en ese instante, el último cambio puede perderse. Para un tema o un progreso es aceptable; para algo que no se puede perder, espera el `Future` y maneja el error.
+</Nota>
+
+## Qué viene
+
+Con esto cierras las piezas de `flutter_bloc`. En el laboratorio las juntas en la pantalla de Repaso de esta academia: un Cubit con estados sellados, un repositorio falso, persistencia y pruebas. En el módulo 7 los repositorios dejan de ser falsos y aparecen la inyección de dependencias con get_it y la separación en capas.
+
+<Quiz preguntas={[
+  {
+    p: "En un `MultiBlocProvider`, el primer provider crea un `ProgresoCubit(context.read<SesionCubit>())` y el segundo crea el `SesionCubit`. ¿Qué pasa?",
+    opciones: ["Funciona: `MultiBlocProvider` resuelve el orden solo", "`ProviderNotFoundException`: el primero no ve al segundo, que está más abajo", "Funciona solo con `lazy: false`"],
+    correcta: 1,
+    explicacion: "Los providers se anidan en el orden de la lista. El `create` de uno solo ve a los anteriores."
+  },
+  {
+    p: "Tu `FiltroCubit` muestra solo los libros disponibles de un `CatalogoCubit`. ¿Qué diseño acopla menos?",
+    opciones: ["`FiltroCubit` recibe el `CatalogoCubit` y escucha su `stream`", "Calcular los disponibles desde el estado del catálogo (`context.select` o un getter del estado)", "Que `CatalogoCubit` llame a `filtroCubit.actualizar()` en cada `emit`"],
+    correcta: 1,
+    explicacion: "Es un valor derivado: no necesita su propio Cubit ni suscripciones. Las otras dos opciones atan los Cubits entre sí."
+  },
+  {
+    p: "Un Bloc de búsqueda recibe un evento por cada letra que escribe el usuario y cada búsqueda va a la red. Quieres mostrar solo el resultado de la última. ¿Qué estrategia usas?",
+    opciones: ["Concurrente, la que viene por defecto", "Secuencial", "Reiniciar (*restartable*): cancela la búsqueda en curso al llegar una nueva"],
+    correcta: 2,
+    explicacion: "En paralelo, una respuesta vieja que tarde más podría pisar a la nueva; en secuencia, harías todas las búsquedas intermedias. Reiniciar descarta lo que ya no importa."
+  },
+  {
+    p: "¿Por qué el `TemaCubit` recibe un `SharedPreferences` ya abierto en vez de llamar a `SharedPreferences.getInstance()` en su constructor?",
+    opciones: ["Porque `getInstance()` es asíncrono y el constructor no puede esperar; así el estado inicial se lee de forma síncrona", "Porque `getInstance()` solo funciona en `main`", "Por rendimiento: `getInstance()` lee el disco cada vez"],
+    correcta: 0,
+    explicacion: "Un constructor no puede ser `async`. Abriendo las preferencias en `main` y pasándolas, el Cubit arranca ya con el valor guardado, sin un estado intermedio. Además, en las pruebas inyectas la instancia simulada."
+  }
+]} />

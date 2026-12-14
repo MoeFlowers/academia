@@ -1,0 +1,726 @@
+---
+titulo: Los límites de setState
+resumen: Qué resuelve setState, dónde deja de alcanzar (estado compartido, prop drilling, lógica mezclada con la interfaz) y cómo InheritedWidget y ValueNotifier preparan el terreno para Cubit.
+minutos: 35
+tarjetas:
+  - id: m6-setstate-alcance
+    frente: "¿Qué reconstruye `setState` y qué no?"
+    reverso: "Reconstruye el State donde lo llamas y su subárbol. No avisa a widgets que estén fuera de ese subárbol, como otra ruta abierta con `Navigator.push` o un hermano lejano."
+  - id: m6-prop-drilling
+    frente: "¿Qué es el prop drilling?"
+    reverso: "Pasar un dato o un callback por constructores de widgets intermedios que no lo usan, solo para que llegue a un descendiente que sí lo necesita."
+  - id: m6-depend-on-inherited
+    frente: "¿Qué hace `context.dependOnInheritedWidgetOfExactType<T>()`?"
+    reverso: "Busca hacia arriba el `T` más cercano y registra al widget como dependiente: cuando aparece un `T` nuevo y su `updateShouldNotify` devuelve `true`, el dependiente se reconstruye."
+  - id: m6-valuelistenablebuilder
+    frente: "¿Qué reconstruye un `ValueListenableBuilder` cuando cambia su `ValueNotifier`?"
+    reverso: "Solo lo que devuelve su `builder`. El resto de la pantalla no se entera, y no hace falta ningún `setState`."
+  - id: m6-inherited-base
+    frente: "¿Sobre qué mecanismo de Flutter están construidos `Provider` y el `BlocProvider` de flutter_bloc?"
+    reverso: "Sobre `InheritedWidget`: `BlocProvider` usa un `InheritedProvider` del paquete provider, que a su vez es un widget heredado. `context.watch` depende de él; `context.read` solo lo lee."
+---
+
+En el módulo 4 guardaste estado en un `State` y lo cambiaste con `setState`. Para un interruptor, un campo de texto o una animación es justo lo que necesitas. Pero tu proyecto real va a tener un carrito que se ve en tres pantallas, una sesión que todas consultan y reglas de negocio que quieres probar sin abrir la interfaz. Esta lección muestra en qué punto `setState` deja de alcanzar, cómo comparte datos Flutter por debajo (`InheritedWidget`) y qué le pedimos a una clase de estado. Es la base de todo el módulo: Cubit es la respuesta ordenada a estos problemas.
+
+## Lo que setState hace bien
+
+`setState` marca el State como sucio y Flutter vuelve a llamar a su `build` en el siguiente fotograma. Nada más. Eso lo hace ideal para el **estado efímero**: datos que pertenecen a un solo widget y que a nadie más le importan.
+
+| Estado efímero (setState) | Estado de la app (algo más) |
+|---|---|
+| La pestaña elegida en un `TabBar` | Los productos del carrito |
+| Si un panel está expandido | El usuario con sesión iniciada |
+| El texto de un buscador mientras escribes | Los favoritos que se ven en varias pantallas |
+| El progreso de una animación | El resultado de una carga desde la red |
+
+La pregunta que decide es: ¿alguien fuera de este widget necesita leer o cambiar el dato? Si la respuesta es no, `setState` sigue siendo la opción correcta y no hay que buscar nada más complicado.
+
+## Dónde se rompe
+
+### Estado compartido y prop drilling
+
+Una tienda: la barra superior muestra cuántos productos hay en el carrito y cada fila de la lista tiene un botón "Agregar". Si cada fila guarda su propio contador, la barra nunca se entera. La solución de Flutter puro es **levantar el estado**: guardarlo en el ancestro común más cercano y bajar el valor y un callback por los constructores.
+
+```dart
+class Tienda extends StatefulWidget {
+  const Tienda({super.key});
+
+  @override
+  State<Tienda> createState() => _TiendaState();
+}
+
+class _TiendaState extends State<Tienda> {
+  int _cantidad = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Cabecera(cantidad: _cantidad)),
+      // ListaProductos no usa onAgregar: solo lo pasa a cada fila.
+      body: ListaProductos(onAgregar: () => setState(() => _cantidad++)),
+    );
+  }
+}
+```
+
+Funciona, pero mira `ListaProductos`: recibe `onAgregar` sin usarlo, solo para entregárselo a `FilaProducto`. Eso es **prop drilling**. Con dos niveles se tolera. Con cinco (la pantalla, una sección, una cuadrícula, una tarjeta, el botón), cada widget intermedio tiene parámetros que no le importan, y agregar un dato nuevo obliga a tocar todos los constructores del camino.
+
+```flutter ejercicio id="m6l1-levantar" titulo="Levantar el estado"
+import 'package:flutter/material.dart';
+
+// Cada fila guarda su propio contador y la cabecera siempre dice 0.
+// Levanta el estado a Tienda:
+// 1. Convierte Tienda en StatefulWidget con un campo _cantidad.
+// 2. Pasa la cantidad a Cabecera.
+// 3. Pasa un callback onAgregar a ListaProductos, y de ahí a cada FilaProducto.
+// FilaProducto puede quedar como StatelessWidget.
+const productos = ['Café', 'Té', 'Galletas'];
+
+class Tienda extends StatelessWidget {
+  const Tienda({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Cabecera(cantidad: 0)),
+      body: const ListaProductos(),
+    );
+  }
+}
+
+class Cabecera extends StatelessWidget {
+  const Cabecera({super.key, required this.cantidad});
+
+  final int cantidad;
+
+  @override
+  Widget build(BuildContext context) => Text('En el carrito: $cantidad');
+}
+
+class ListaProductos extends StatelessWidget {
+  const ListaProductos({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      children: [for (final nombre in productos) FilaProducto(nombre: nombre)],
+    );
+  }
+}
+
+class FilaProducto extends StatefulWidget {
+  const FilaProducto({super.key, required this.nombre});
+
+  final String nombre;
+
+  @override
+  State<FilaProducto> createState() => _FilaProductoState();
+}
+
+class _FilaProductoState extends State<FilaProducto> {
+  int _agregados = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      title: Text('${widget.nombre} ($_agregados)'),
+      trailing: TextButton(
+        key: ValueKey('agregar-${widget.nombre}'),
+        onPressed: () => setState(() => _agregados++),
+        child: const Text('Agregar'),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m6l1-levantar"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('la cabecera empieza en 0', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Tienda()));
+    expect(find.text('En el carrito: 0'), findsOneWidget);
+  });
+
+  testWidgets('la cabecera suma lo que agregan todas las filas', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Tienda()));
+
+    await tester.tap(find.byKey(const ValueKey('agregar-Café')));
+    await tester.tap(find.byKey(const ValueKey('agregar-Café')));
+    await tester.tap(find.byKey(const ValueKey('agregar-Té')));
+    await tester.pump();
+
+    expect(find.text('En el carrito: 3'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m6l1-levantar"
+import 'package:flutter/material.dart';
+
+const productos = ['Café', 'Té', 'Galletas'];
+
+class Tienda extends StatefulWidget {
+  const Tienda({super.key});
+
+  @override
+  State<Tienda> createState() => _TiendaState();
+}
+
+class _TiendaState extends State<Tienda> {
+  int _cantidad = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Cabecera(cantidad: _cantidad)),
+      body: ListaProductos(onAgregar: () => setState(() => _cantidad++)),
+    );
+  }
+}
+
+class Cabecera extends StatelessWidget {
+  const Cabecera({super.key, required this.cantidad});
+
+  final int cantidad;
+
+  @override
+  Widget build(BuildContext context) => Text('En el carrito: $cantidad');
+}
+
+class ListaProductos extends StatelessWidget {
+  const ListaProductos({super.key, required this.onAgregar});
+
+  final VoidCallback onAgregar;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      children: [
+        for (final nombre in productos) FilaProducto(nombre: nombre, onAgregar: onAgregar),
+      ],
+    );
+  }
+}
+
+class FilaProducto extends StatelessWidget {
+  const FilaProducto({super.key, required this.nombre, required this.onAgregar});
+
+  final String nombre;
+  final VoidCallback onAgregar;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      title: Text(nombre),
+      trailing: TextButton(
+        key: ValueKey('agregar-$nombre'),
+        onPressed: onAgregar,
+        child: const Text('Agregar'),
+      ),
+    );
+  }
+}
+```
+
+Fíjate en lo que cambió: `setState` en `Tienda` reconstruye toda la pantalla (la cabecera y las tres filas) para cambiar un número en la barra. En esta tienda no importa; en una lista de 200 tarjetas con imágenes, sí.
+
+### Otra pantalla no se entera
+
+El problema se agrava con la navegación. Si desde la tienda abres el carrito con `Navigator.push` y le pasas `_cantidad` y el callback, la nueva ruta **no** está dentro del subárbol de `Tienda`: vive en el `Navigator`, más arriba. Cuando el carrito llama al callback, `setState` reconstruye la tienda (que está tapada) y la pantalla del carrito sigue mostrando el número viejo, porque su `builder` no vuelve a correr. El estado tiene que vivir **por encima** de las dos rutas, y ningún `State` de una pantalla cumple eso.
+
+### Lógica mezclada con la interfaz
+
+El tercer problema aparece con las reglas de negocio. Este `onPressed` es habitual en una primera versión:
+
+```dart
+onPressed: () {
+  setState(() {
+    if (_cantidad < 5) _cantidad++;          // máximo 5 por pedido
+    _total = _cantidad * precio;
+    if (_cantidad >= 3) _total *= 0.9;       // 10 % de descuento desde 3
+  });
+},
+```
+
+Para probar el descuento tienes que montar la pantalla, encontrar el botón, pulsarlo tres veces y leer un `Text`. La regla está atrapada en el widget: no la puedes reutilizar en otra pantalla ni probarla con un `test()` de Dart como hiciste en el módulo 2 con el carrito. Y cuando la regla crezca (cupones, stock, una llamada al servidor), el State crecerá con ella.
+
+<Nota tipo="clave">
+Los tres problemas tienen la misma raíz: el estado y su lógica viven **dentro** de un widget. La salida es sacarlos a un objeto de Dart que los widgets puedan leer, escuchar y llamar, y que se pueda probar solo.
+</Nota>
+
+## ValueNotifier: el estado fuera del widget
+
+Flutter trae una clase pequeña para eso: `ValueNotifier<T>`. Guarda un `value` y avisa a sus oyentes cuando cambia (si el valor nuevo es `==` al anterior, no avisa). `ValueListenableBuilder` es el widget que escucha y reconstruye solo su `builder`:
+
+```dart
+final carrito = ValueNotifier<int>(0);
+
+ValueListenableBuilder<int>(
+  valueListenable: carrito,
+  builder: (context, cantidad, child) => Text('En el carrito: $cantidad'),
+);
+
+carrito.value++; // solo ese Text se reconstruye
+```
+
+Si heredas de `ValueNotifier`, la regla de negocio queda en una clase de Dart que no sabe nada de widgets:
+
+```dart
+class CarritoNotifier extends ValueNotifier<int> {
+  CarritoNotifier() : super(0);
+
+  void agregar() {
+    if (value < 5) value++;
+  }
+}
+```
+
+Y la pruebas con un `test()` normal, sin `pumpWidget`: creas el objeto, llamas a `agregar` y miras `value`. El widget queda en lo que debería ser: leer y llamar.
+
+```flutter ejercicio id="m6l1-notifier" titulo="Un ValueNotifier con regla"
+import 'package:flutter/material.dart';
+
+// 1. Completa CarritoNotifier.agregar: suma uno, pero nunca pasa de maximo.
+// 2. Cabecera lee carrito.value una sola vez y no se entera de los cambios.
+//    Usa un ValueListenableBuilder para que muestre 'En el carrito: N' actualizado.
+// Fíjate en que no hay ningún StatefulWidget ni ningún setState.
+const productos = ['Café', 'Té', 'Galletas'];
+
+class CarritoNotifier extends ValueNotifier<int> {
+  CarritoNotifier() : super(0);
+
+  static const maximo = 5;
+
+  void agregar() {
+    // Completa aquí.
+  }
+}
+
+class Tienda extends StatelessWidget {
+  const Tienda({super.key, required this.carrito});
+
+  final CarritoNotifier carrito;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Cabecera(carrito: carrito)),
+      body: ListView(
+        children: [
+          for (final nombre in productos)
+            ListTile(
+              title: Text(nombre),
+              trailing: TextButton(
+                key: ValueKey('agregar-$nombre'),
+                onPressed: carrito.agregar,
+                child: const Text('Agregar'),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class Cabecera extends StatelessWidget {
+  const Cabecera({super.key, required this.carrito});
+
+  final CarritoNotifier carrito;
+
+  @override
+  Widget build(BuildContext context) {
+    return Text('En el carrito: ${carrito.value}');
+  }
+}
+```
+
+```dart prueba para="m6l1-notifier"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  test('agregar suma uno', () {
+    final carrito = CarritoNotifier();
+    carrito.agregar();
+    carrito.agregar();
+    expect(carrito.value, 2);
+  });
+
+  test('agregar nunca pasa del máximo', () {
+    final carrito = CarritoNotifier();
+    for (var i = 0; i < 8; i++) {
+      carrito.agregar();
+    }
+    expect(carrito.value, CarritoNotifier.maximo);
+  });
+
+  testWidgets('la cabecera se actualiza al agregar', (tester) async {
+    final carrito = CarritoNotifier();
+    addTearDown(carrito.dispose);
+    await tester.pumpWidget(MaterialApp(home: Tienda(carrito: carrito)));
+    expect(find.text('En el carrito: 0'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('agregar-Té')));
+    await tester.pump();
+    expect(find.text('En el carrito: 1'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m6l1-notifier"
+import 'package:flutter/material.dart';
+
+const productos = ['Café', 'Té', 'Galletas'];
+
+class CarritoNotifier extends ValueNotifier<int> {
+  CarritoNotifier() : super(0);
+
+  static const maximo = 5;
+
+  void agregar() {
+    if (value < maximo) value++;
+  }
+}
+
+class Tienda extends StatelessWidget {
+  const Tienda({super.key, required this.carrito});
+
+  final CarritoNotifier carrito;
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: Cabecera(carrito: carrito)),
+      body: ListView(
+        children: [
+          for (final nombre in productos)
+            ListTile(
+              title: Text(nombre),
+              trailing: TextButton(
+                key: ValueKey('agregar-$nombre'),
+                onPressed: carrito.agregar,
+                child: const Text('Agregar'),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class Cabecera extends StatelessWidget {
+  const Cabecera({super.key, required this.carrito});
+
+  final CarritoNotifier carrito;
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<int>(
+      valueListenable: carrito,
+      builder: (context, cantidad, _) => Text('En el carrito: $cantidad'),
+    );
+  }
+}
+```
+
+Quedan dos cosas sin resolver. La primera: el notifier sigue bajando por constructores (`Tienda` lo pasa a `Cabecera`). La segunda: alguien tiene que crearlo y llamar a su `dispose`; en la prueba lo hace `addTearDown`, en una app lo haría un `State` encima de las pantallas. Las dos se resuelven con el mismo mecanismo.
+
+## InheritedWidget: la base de todo
+
+Ya usaste widgets heredados sin saberlo: `Theme.of(context)`, `MediaQuery.sizeOf(context)` y `Navigator.of(context)` buscan hacia arriba en el árbol un widget que alguien puso más arriba. Ese widget es un `InheritedWidget`, y es la forma en que Flutter comparte datos con un subárbol entero sin pasarlos por los constructores.
+
+```dart
+class CarritoScope extends InheritedWidget {
+  const CarritoScope({
+    super.key,
+    required this.cantidad,
+    required this.agregar,
+    required super.child,
+  });
+
+  final int cantidad;
+  final VoidCallback agregar;
+
+  static CarritoScope of(BuildContext context) {
+    final scope = context.dependOnInheritedWidgetOfExactType<CarritoScope>();
+    assert(scope != null, 'No hay un CarritoScope encima de este widget');
+    return scope!;
+  }
+
+  @override
+  bool updateShouldNotify(CarritoScope oldWidget) => oldWidget.cantidad != cantidad;
+}
+```
+
+Tres piezas:
+
+- **`dependOnInheritedWidgetOfExactType<T>()`** encuentra el `T` más cercano hacia arriba (es una búsqueda directa, no recorre el árbol) y **registra la dependencia**: el widget que llamó queda anotado como dependiente.
+- **`updateShouldNotify`** se llama cuando el padre reconstruye el `CarritoScope` con valores nuevos. Si devuelve `true`, Flutter reconstruye a todos los dependientes, estén donde estén debajo. Si devuelve `false`, nadie se entera.
+- **`getInheritedWidgetOfExactType<T>()`** (sin "depend") encuentra el widget pero **no** registra la dependencia. Sirve para un botón que solo llama a `agregar` y no muestra la cantidad: no necesita reconstruirse cuando cambia.
+
+El `InheritedWidget` es inmutable, como todo widget, así que el estado sigue viviendo en un `State` de arriba que lo reconstruye con `setState`. La diferencia es que ahora ese `setState` solo despierta a quien llamó a `of`, no a toda la pantalla, porque el `child` que recibe es la misma instancia de antes y Flutter no lo reconstruye.
+
+```flutter ejercicio id="m6l1-inherited" titulo="Un InheritedWidget para el carrito"
+import 'package:flutter/material.dart';
+
+// TiendaConCarrito guarda la cantidad y la publica con CarritoScope.
+// Cabecera y FilaProducto la leen sin recibir nada por constructor.
+// 1. Implementa CarritoScope.of con context.dependOnInheritedWidgetOfExactType.
+// 2. updateShouldNotify siempre devuelve false: haz que avise cuando cambia la cantidad.
+const productos = ['Café', 'Té', 'Galletas'];
+
+class CarritoScope extends InheritedWidget {
+  const CarritoScope({
+    super.key,
+    required this.cantidad,
+    required this.agregar,
+    required super.child,
+  });
+
+  final int cantidad;
+  final VoidCallback agregar;
+
+  static CarritoScope of(BuildContext context) {
+    // Busca el CarritoScope más cercano y registra la dependencia.
+    throw UnimplementedError('CarritoScope.of');
+  }
+
+  @override
+  bool updateShouldNotify(CarritoScope oldWidget) => false;
+}
+
+class TiendaConCarrito extends StatefulWidget {
+  const TiendaConCarrito({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<TiendaConCarrito> createState() => _TiendaConCarritoState();
+}
+
+class _TiendaConCarritoState extends State<TiendaConCarrito> {
+  int _cantidad = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return CarritoScope(
+      cantidad: _cantidad,
+      agregar: () => setState(() => _cantidad++),
+      child: widget.child,
+    );
+  }
+}
+
+class PantallaTienda extends StatelessWidget {
+  const PantallaTienda({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Cabecera()),
+      body: ListView(
+        children: [for (final nombre in productos) FilaProducto(nombre: nombre)],
+      ),
+    );
+  }
+}
+
+class Cabecera extends StatelessWidget {
+  const Cabecera({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Text('En el carrito: ${CarritoScope.of(context).cantidad}');
+  }
+}
+
+class FilaProducto extends StatelessWidget {
+  const FilaProducto({super.key, required this.nombre});
+
+  final String nombre;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      title: Text(nombre),
+      trailing: TextButton(
+        key: ValueKey('agregar-$nombre'),
+        onPressed: CarritoScope.of(context).agregar,
+        child: const Text('Agregar'),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m6l1-inherited"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Widget app() => const MaterialApp(home: TiendaConCarrito(child: PantallaTienda()));
+
+void main() {
+  testWidgets('la cabecera lee la cantidad del CarritoScope', (tester) async {
+    await tester.pumpWidget(app());
+    expect(find.text('En el carrito: 0'), findsOneWidget);
+  });
+
+  testWidgets('agregar desde una fila actualiza la cabecera', (tester) async {
+    await tester.pumpWidget(app());
+
+    await tester.tap(find.byKey(const ValueKey('agregar-Café')));
+    await tester.pump();
+    await tester.tap(find.byKey(const ValueKey('agregar-Galletas')));
+    await tester.pump();
+
+    expect(find.text('En el carrito: 2'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m6l1-inherited"
+import 'package:flutter/material.dart';
+
+const productos = ['Café', 'Té', 'Galletas'];
+
+class CarritoScope extends InheritedWidget {
+  const CarritoScope({
+    super.key,
+    required this.cantidad,
+    required this.agregar,
+    required super.child,
+  });
+
+  final int cantidad;
+  final VoidCallback agregar;
+
+  static CarritoScope of(BuildContext context) {
+    final scope = context.dependOnInheritedWidgetOfExactType<CarritoScope>();
+    assert(scope != null, 'No hay un CarritoScope encima de este widget');
+    return scope!;
+  }
+
+  @override
+  bool updateShouldNotify(CarritoScope oldWidget) => oldWidget.cantidad != cantidad;
+}
+
+class TiendaConCarrito extends StatefulWidget {
+  const TiendaConCarrito({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  State<TiendaConCarrito> createState() => _TiendaConCarritoState();
+}
+
+class _TiendaConCarritoState extends State<TiendaConCarrito> {
+  int _cantidad = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return CarritoScope(
+      cantidad: _cantidad,
+      agregar: () => setState(() => _cantidad++),
+      child: widget.child,
+    );
+  }
+}
+
+class PantallaTienda extends StatelessWidget {
+  const PantallaTienda({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Cabecera()),
+      body: ListView(
+        children: [for (final nombre in productos) FilaProducto(nombre: nombre)],
+      ),
+    );
+  }
+}
+
+class Cabecera extends StatelessWidget {
+  const Cabecera({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Text('En el carrito: ${CarritoScope.of(context).cantidad}');
+  }
+}
+
+class FilaProducto extends StatelessWidget {
+  const FilaProducto({super.key, required this.nombre});
+
+  final String nombre;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      title: Text(nombre),
+      trailing: TextButton(
+        key: ValueKey('agregar-$nombre'),
+        onPressed: CarritoScope.of(context).agregar,
+        child: const Text('Agregar'),
+      ),
+    );
+  }
+}
+```
+
+Si pones `TiendaConCarrito` envolviendo al `MaterialApp` (o justo debajo, en su `builder`), el carrito queda por encima del `Navigator` y todas las rutas lo ven: el problema de "otra pantalla no se entera" desaparece.
+
+<Nota tipo="dato">
+Nadie escribe un `InheritedWidget` por cada dato en una app real: es mucho código repetido (el `of`, el `updateShouldNotify`, el `State` que lo sostiene, el `dispose`). El paquete `provider` lo envuelve en un widget genérico, y el `BlocProvider` de flutter_bloc está construido sobre `provider`. Cuando en la lección 4 escribas `context.watch<CarritoCubit>()`, por debajo se llama a `dependOnInheritedWidgetOfExactType`; `context.read` es la versión sin dependencia, como `getInheritedWidgetOfExactType`.
+</Nota>
+
+## Separar la lógica de la presentación
+
+Junta lo que viste y sale la lista de lo que le pedimos a una clase de estado:
+
+1. **Vive fuera de los widgets**, en Dart puro: se crea, se usa y se prueba con `test()`.
+2. **Expone un estado de solo lectura** y métodos con nombre de negocio (`agregar`, `aplicarCupon`, `cargar`), no setters sueltos.
+3. **Avisa cuando cambia**, para que la interfaz se reconstruya sola y solo donde hace falta.
+4. **Llega a los widgets por el árbol** (un widget heredado), no por constructores.
+5. **Tiene un ciclo de vida claro**: alguien la crea y alguien la cierra.
+
+`ValueNotifier` cumple 1, 2 a medias (cualquiera puede escribir `carrito.value = 99`) y 3. Le faltan convenciones para lo que viene: estados inmutables, carga asíncrona con estados de error, registrar cada cambio para depurar. Eso es `Cubit`, del paquete `bloc`: una clase con un estado, un método `emit` protegido y un `Stream` de cambios. `flutter_bloc` añade las piezas 4 y 5 (`BlocProvider`, `BlocBuilder`). La próxima lección empieza por el Cubit solo, sin widgets.
+
+<Quiz preguntas={[
+  {
+    p: "¿Cuál de estos datos es estado efímero, bien resuelto con `setState`?",
+    opciones: ["Los productos del carrito, que se ven en la barra y en la pantalla del carrito", "Si el panel de detalles de una tarjeta está expandido", "El usuario con sesión iniciada"],
+    correcta: 1,
+    explicacion: "Solo a esa tarjeta le importa si está expandida. Los otros dos se leen desde varias pantallas: necesitan vivir por encima de ellas."
+  },
+  {
+    p: "Desde la tienda abres el carrito con `Navigator.push` y le pasas un callback que hace `setState` en la tienda. El carrito llama al callback. ¿Qué ves?",
+    opciones: ["El carrito se actualiza, porque `setState` reconstruye todo lo que se abrió desde la tienda", "La tienda se reconstruye, pero el carrito sigue mostrando el valor viejo", "Un error de `setState() called after dispose()`"],
+    correcta: 1,
+    explicacion: "La ruta nueva vive en el `Navigator`, fuera del subárbol de la tienda. `setState` solo reconstruye el State donde se llama y lo que cuelga de él."
+  },
+  {
+    p: "Tu `InheritedWidget` tiene `updateShouldNotify` que devuelve `false` siempre. ¿Qué pasa cuando el padre lo reconstruye con otra cantidad?",
+    opciones: ["Los widgets que llamaron a `of` no se reconstruyen y muestran la cantidad vieja", "Flutter lanza un error porque el valor cambió", "Se reconstruye toda la app"],
+    correcta: 0,
+    explicacion: "`updateShouldNotify` decide si se avisa a los dependientes. Con `false`, nadie se entera aunque el dato cambie."
+  },
+  {
+    p: "Un botón solo llama a `agregar` del `CarritoScope` y no muestra nada del carrito. ¿Cómo debería obtener el scope?",
+    opciones: ["Con `dependOnInheritedWidgetOfExactType`, para estar siempre al día", "Con `getInheritedWidgetOfExactType`, que no registra la dependencia", "Recibiéndolo por constructor desde la pantalla"],
+    correcta: 1,
+    explicacion: "Si no muestra el dato, no necesita reconstruirse cuando cambia. Es la misma diferencia que habrá entre `context.read` y `context.watch`."
+  },
+  {
+    p: "¿Qué ventaja concreta tiene mover la regla \"máximo 5 por pedido\" a un `CarritoNotifier`?",
+    opciones: ["La interfaz se dibuja más rápido", "Se prueba con un `test()` de Dart, sin montar widgets, y se reutiliza en otras pantallas", "Ya no hace falta llamar a `dispose`"],
+    correcta: 1,
+    explicacion: "La regla deja de depender de botones y finders. El `dispose` sigue siendo necesario: el notifier tiene oyentes que liberar."
+  }
+]} />
