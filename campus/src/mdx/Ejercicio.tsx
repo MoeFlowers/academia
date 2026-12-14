@@ -1,6 +1,8 @@
-import { useCallback, useState } from 'react';
+import { lazy, Suspense, useCallback, useState } from 'react';
 import { Check, Eye, Loader2, Play, RotateCcw, ScanSearch, TimerOff, TriangleAlert } from 'lucide-react';
-import { DartEditor } from './DartEditor';
+
+// CodeMirror is the heaviest dependency; load it only on pages that have exercises.
+const DartEditor = lazy(() => import('./DartEditor').then((m) => ({ default: m.DartEditor })));
 import { analyzeCode, runCode, type Diagnostic, type RunResult } from '@/lib/runner';
 import { cn } from '@/lib/cn';
 
@@ -96,7 +98,15 @@ export function Ejercicio({
         </button>
       </header>
 
-      <DartEditor value={code} onChange={change} onRun={run} label={`Código del ejercicio ${titulo ?? id}`} />
+      <Suspense
+        fallback={
+          <pre className="overflow-x-auto bg-raised px-4 py-3 font-mono text-[14px] leading-[1.4] text-ink" aria-busy="true">
+            {code}
+          </pre>
+        }
+      >
+        <DartEditor value={code} onChange={change} onRun={run} label={`Código del ejercicio ${titulo ?? id}`} />
+      </Suspense>
 
       <div className="border-t border-line bg-paper px-4 py-3 text-sm" aria-live="polite">
         <PanelView panel={panel} esperado={esperado} matches={matches} />

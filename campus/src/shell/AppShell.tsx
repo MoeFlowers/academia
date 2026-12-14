@@ -33,6 +33,22 @@ export function AppShell() {
       if (e.key === 'Escape') {
         setDrawerOpen(false);
         menuButton.current?.focus();
+        return;
+      }
+      // Keep Tab inside the open drawer (it is a modal dialog).
+      if (e.key === 'Tab') {
+        const drawer = document.getElementById('drawer');
+        const focusables = drawer?.querySelectorAll<HTMLElement>('a[href], button:not([disabled])');
+        if (!focusables?.length) return;
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) {
+          e.preventDefault();
+          last.focus();
+        } else if (!e.shiftKey && document.activeElement === last) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
     document.addEventListener('keydown', onKey);

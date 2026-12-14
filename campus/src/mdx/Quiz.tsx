@@ -49,8 +49,8 @@ export function Quiz({ preguntas }: { preguntas: Pregunta[] }) {
           const chosen = answers[qi];
           return (
             <li key={qi}>
-              <p className="font-medium text-ink">
-                {qi + 1}. {q.p}
+              <p className="font-medium text-ink [&_code]:font-mono [&_code]:text-[0.88em]">
+                {qi + 1}. <span dangerouslySetInnerHTML={{ __html: inlineCode(q.p) }} />
               </p>
               <div className="mt-3 grid gap-2" role="group" aria-label={`Opciones de la pregunta ${qi + 1}`}>
                 {q.opciones.map((op, oi) => {

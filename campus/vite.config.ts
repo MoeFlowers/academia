@@ -34,6 +34,8 @@ export default defineConfig({
     tailwindcss(),
   ],
   resolve: {
+    // Lessons live in ../content, outside this package: resolve their imports from here.
+    dedupe: ['react', 'react-dom', '@mdx-js/react'],
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),
       '@content': contentDir,
