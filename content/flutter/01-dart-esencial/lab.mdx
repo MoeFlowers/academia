@@ -1,0 +1,75 @@
+---
+titulo: Inventario en consola
+resumen: Un programa de consola que imprime el reporte de un inventario. Practicas funciones con parámetros con nombre, colecciones, métodos funcionales, switch expresión y tus primeras pruebas con package:test.
+comando: dart create -t console labs/inventario
+criterios:
+  - "`dart run` imprime el reporte completo: cada producto con su estado, el valor total, los productos con poco stock y el más caro"
+  - "`dart analyze` no reporta ningún problema"
+  - "El inventario es una lista de records con nombre, precio y stock, definida en `lib/`"
+  - "Usas `fold` para calcular el valor total"
+  - "Usas un `switch` expresión para la etiqueta del estado del stock"
+  - "Al menos una función recibe parámetros con nombre, con `required` o con valor por defecto"
+  - "El reporte no falla con un inventario vacío (prueba la función con `[]`)"
+  - "`dart test` pasa con al menos 3 pruebas"
+---
+
+Vas a construir un programa de consola que tiene un inventario escrito en el código y muestra un reporte. No hay interfaz ni Flutter todavía: el objetivo es que uses todo lo del módulo en un proyecto real de Dart, con la estructura de carpetas y las pruebas que vas a tener en cualquier app.
+
+## Lo que debe imprimir
+
+Algo con esta forma (los productos y los números son tuyos):
+
+```text
+INVENTARIO
+Café         4.50 x 20   Disponible
+Azúcar       1.80 x  0   Agotado
+Aceite       5.00 x  3   Poco stock
+
+Valor total: 105.00
+Poco stock: Aceite
+Más caro: Aceite (5.00)
+```
+
+## Estructura del proyecto
+
+`dart create -t console` te deja tres carpetas que importan:
+
+- `bin/inventario.dart`: el punto de entrada. Solo debe llamar a tus funciones e imprimir.
+- `lib/inventario.dart`: la lógica. Aquí van los datos y las funciones que calculan.
+- `test/inventario_test.dart`: las pruebas. Ya trae un ejemplo con `package:test`.
+
+Borra la función `calculate` de ejemplo de `lib/` y su prueba de `test/`, y escribe las tuyas.
+
+## Pasos sugeridos
+
+1. **Los datos.** En `lib/inventario.dart` define un `typedef` para el record de producto (`nombre`, `precio`, `stock`) y una lista con 6 a 8 productos. Incluye al menos uno agotado y uno con poco stock.
+2. **El estado.** Escribe una función que reciba el stock y devuelva `'Agotado'`, `'Poco stock'` o `'Disponible'` con un `switch` expresión. Decide tú el umbral de "poco stock" y pásalo como parámetro con nombre con valor por defecto.
+3. **Los cálculos.** Una función por pregunta: valor total, nombres con poco stock, producto más caro. Cada una recibe la lista como parámetro, así puedes probarla con datos distintos.
+4. **El formato.** Una función que convierte un producto en su línea del reporte. Usa `padRight`, `padLeft` y `toStringAsFixed(2)` para alinear columnas.
+5. **El punto de entrada.** En `bin/inventario.dart`, arma el reporte llamando a lo anterior.
+6. **Las pruebas.** Al menos tres: el total de una lista conocida, el estado para distintos stocks (incluye los bordes del umbral) y el resultado con una lista vacía.
+
+## Pistas
+
+- Importa tu librería en `bin/` y en `test/` con `import 'package:inventario/inventario.dart';`. El nombre del paquete sale del nombre de la carpeta.
+- Para el total, `fold` con un valor inicial `0.0`. Recuerda por qué no `reduce`.
+- Para el más caro, piensa qué devuelves si la lista está vacía. Un tipo nullable y `?? 'N/D'` al imprimir es una salida razonable.
+- Ordenar para buscar el máximo modifica la lista. Si lo haces, ordena una copia.
+- Una prueba tiene esta forma:
+
+```dart
+import 'package:inventario/inventario.dart';
+import 'package:test/test.dart';
+
+void main() {
+  test('sin stock es Agotado', () {
+    expect(estadoStock(0), 'Agotado');
+  });
+}
+```
+
+- Corre `dart analyze` antes de dar el laboratorio por terminado: el proyecto ya trae reglas de estilo (`package:lints`) y vale la pena dejarlo limpio desde ahora.
+
+<Nota tipo="dato">
+Separar la lógica (`lib/`) del punto de entrada (`bin/`) es la misma idea que vas a aplicar en Flutter: los cálculos viven fuera de los widgets para poder probarlos sin pantalla.
+</Nota>

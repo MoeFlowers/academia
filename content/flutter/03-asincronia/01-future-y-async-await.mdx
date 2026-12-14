@@ -1,0 +1,290 @@
+---
+titulo: Future y async/await
+resumen: Cómo Dart atiende varias esperas con un solo hilo, qué es un Future y por qué await hace que el código asíncrono se lea de arriba abajo.
+minutos: 30
+tarjetas:
+  - id: m3-event-loop-colas
+    frente: "¿En qué orden atiende el event loop sus dos colas?"
+    reverso: "Primero vacía toda la cola de microtareas. Luego toma un solo evento de la cola de eventos, lo procesa y vuelve a vaciar las microtareas."
+  - id: m3-future
+    frente: "¿Qué es un `Future<T>`?"
+    reverso: "Un valor de tipo `T` (o un error) que estará listo más adelante. Empieza incompleto y se completa una sola vez."
+  - id: m3-async-hasta-await
+    frente: "Al llamar a una función `async`, ¿qué parte de su cuerpo corre de inmediato?"
+    reverso: "Todo hasta el primer `await`, de forma síncrona. Ahí devuelve un Future incompleto a quien la llamó."
+  - id: m3-future-void
+    frente: "¿Por qué declarar `Future<void>` y no `void` en una función `async` sin valor de retorno?"
+    reverso: "Porque con `void` nadie puede esperarla (`await` no compila) ni enterarse de sus errores."
+  - id: m3-bloquear-ui
+    frente: "¿Por qué un bucle síncrono de 200 ms congela una app Flutter?"
+    reverso: "Ocupa el único hilo del isolate: el event loop no puede procesar toques ni pintar frames hasta que el bucle termine."
+---
+
+Una app Flutter pasa casi todo su tiempo esperando: la respuesta de una API, una lectura de disco, el siguiente frame. Dart resuelve esas esperas sin crear hilos, con un **event loop** y con objetos `Future`. En esta lección vas a ver cómo funciona ese ciclo, cómo escribir código asíncrono con `async` y `await`, y por qué un cálculo largo congela la interfaz aunque esté dentro de una función `async`.
+
+## Un hilo y un event loop
+
+Cada programa Dart corre dentro de un **isolate**: un hilo con su propia memoria. Ahí el código nunca se interrumpe a la mitad. Una función síncrona corre hasta terminar, y todo lo que no puede resolverse en ese momento (un temporizador, una respuesta de red) se agenda para después.
+
+El event loop administra dos colas:
+
+| Cola | Qué entra | Ejemplos |
+|---|---|---|
+| Microtareas | Trabajo corto que debe correr apenas termine el código actual | `scheduleMicrotask`, callbacks de `then` sobre un Future ya completado |
+| Eventos | Todo lo que viene de afuera o está programado | temporizadores, E/S, toques en pantalla, `Future(...)`, `Future.delayed` |
+
+El ciclo es siempre el mismo:
+
+1. Ejecuta el código síncrono actual hasta el final.
+2. Vacía **toda** la cola de microtareas.
+3. Toma **un** evento de la cola de eventos y lo procesa. Vuelve al paso 2.
+
+Cuando las dos colas están vacías y no queda nada pendiente (ni temporizadores ni puertos abiertos), el programa termina.
+
+```dart
+import 'dart:async';
+
+void main() {
+  print('A');
+  Future(() => print('B'));                        // cola de eventos
+  scheduleMicrotask(() => print('C'));             // cola de microtareas
+  Future.delayed(Duration.zero, () => print('D')); // cola de eventos, después de B
+  print('E');
+}
+// Imprime: A, E, C, B, D
+```
+
+`A` y `E` son síncronos, así que salen primero. Luego el loop vacía las microtareas (`C`) y después atiende los eventos en el orden en que llegaron (`B`, `D`).
+
+```dart ejercicio id="m3l1-colas" titulo="Ordenar sin mover líneas" esperado="uno\ndos\ntres"
+import 'dart:async';
+
+void main() {
+  // Sin cambiar el orden de las tres líneas, cambia SOLO cómo se agenda
+  // cada print (directo, con scheduleMicrotask o con Future) para que
+  // la salida sea: uno, dos, tres.
+  print('tres');
+  print('dos');
+  print('uno');
+}
+```
+
+```dart solucion para="m3l1-colas"
+import 'dart:async';
+
+void main() {
+  Future(() => print('tres'));
+  scheduleMicrotask(() => print('dos'));
+  print('uno');
+}
+```
+
+## Qué es un Future
+
+Un `Future<T>` representa un resultado que todavía no existe. Tiene tres estados: incompleto, completado con un valor de tipo `T` o completado con un error. Se completa una sola vez.
+
+```dart
+final inmediato = Future.value(42);                      // ya completado
+final fallido = Future<int>.error(StateError('sin red')); // completado con error
+final tardio = Future.delayed(
+  const Duration(milliseconds: 100),
+  () => 'listo',
+);                                                       // se completa en 100 ms
+```
+
+En Flutter casi nunca creas Futures a mano: te los devuelven las APIs. `http.get`, `SharedPreferences.getInstance()` o `Navigator.push` devuelven un Future, y tu trabajo es esperarlo.
+
+## async y await
+
+`await` pausa la función actual hasta que el Future se complete y te entrega su valor. Solo se puede usar dentro de una función marcada con `async`, y esa función siempre devuelve un Future.
+
+```dart
+Future<String> buscarUsuario(int id) async {
+  await Future.delayed(const Duration(milliseconds: 50)); // simula la red
+  return 'usuario $id';
+}
+
+Future<void> main() async {
+  final nombre = await buscarUsuario(7);
+  print(nombre); // usuario 7
+}
+```
+
+Fíjate en el tipo: la función hace `return 'usuario $id'` (un `String`), pero declara `Future<String>`. Dart envuelve el valor por ti. Si una función `async` produce un `T`, su tipo de retorno es `Future<T>`.
+
+### Lo que corre antes del primer await
+
+Llamar a una función `async` no la pone en cola: empieza a correr **ya**, de forma síncrona, hasta su primer `await`. En ese punto devuelve un Future incompleto y quien la llamó sigue con su siguiente línea.
+
+```dart
+Future<void> tarea() async {
+  print('2 tarea empieza');
+  await Future.delayed(const Duration(milliseconds: 10));
+  print('4 tarea termina');
+}
+
+Future<void> main() async {
+  print('1 main');
+  final pendiente = tarea();
+  print('3 main sigue');
+  await pendiente;
+  print('5 fin');
+}
+// Imprime en orden: 1, 2, 3, 4, 5
+```
+
+<Nota tipo="clave">
+`await` no bloquea el hilo: suspende solo la función donde está escrito. Mientras espera, el event loop sigue atendiendo otros eventos (en Flutter, toques y frames). Por eso la interfaz no se congela durante una petición de red.
+</Nota>
+
+```dart ejercicio id="m3l1-await" titulo="El await que falta" esperado="Inicio\nCargando...\nDatos listos\nFin"
+Future<void> cargarDatos() async {
+  print('Cargando...');
+  await Future.delayed(const Duration(milliseconds: 20));
+  print('Datos listos');
+}
+
+Future<void> main() async {
+  print('Inicio');
+  // Ahora "Fin" sale antes que "Datos listos".
+  // Cambia una sola línea para que salga al final.
+  cargarDatos();
+  print('Fin');
+}
+```
+
+```dart solucion para="m3l1-await"
+Future<void> cargarDatos() async {
+  print('Cargando...');
+  await Future.delayed(const Duration(milliseconds: 20));
+  print('Datos listos');
+}
+
+Future<void> main() async {
+  print('Inicio');
+  await cargarDatos();
+  print('Fin');
+}
+```
+
+## then frente a await
+
+Antes de `async`/`await`, el código asíncrono se escribía registrando callbacks con `then`. Las dos formas hacen lo mismo por debajo: `await` es azúcar sobre ese mecanismo.
+
+```dart
+Future<String> buscarUsuario(int id) async => 'usuario $id';
+Future<List<String>> buscarPedidos(String usuario) async => ['p1', 'p2'];
+
+// Con then: cada paso anida al siguiente
+void perfilConThen() {
+  buscarUsuario(7).then((nombre) {
+    return buscarPedidos(nombre).then((pedidos) {
+      print('$nombre tiene ${pedidos.length} pedidos');
+    });
+  });
+}
+
+// Con await: se lee de arriba abajo
+Future<void> perfilConAwait() async {
+  final nombre = await buscarUsuario(7);
+  final pedidos = await buscarPedidos(nombre);
+  print('$nombre tiene ${pedidos.length} pedidos');
+}
+```
+
+`await` gana casi siempre:
+
+- El código se lee en el orden en que ocurre.
+- Las variables de un paso siguen en alcance en los siguientes, sin anidar.
+- Los errores se manejan con `try`/`catch` normal (lo verás en la próxima lección).
+- Puedes usar `await` dentro de `for`, `if` y `while`.
+
+`then` sigue siendo útil para encadenar una transformación corta sin convertir toda la función en `async`.
+
+```dart ejercicio id="m3l1-tipo" titulo="Una función que devuelve Future" esperado="Total: 174.00"
+// 1. Convierte precioConIva en una función async que espere 10 ms
+//    (simula una consulta) y devuelva Future<double>.
+// 2. En main, espera los dos precios e imprime su suma así:
+//    Total: 174.00  (usa toStringAsFixed(2))
+double precioConIva(double base) => base * 1.16;
+
+void main() {
+  print('pendiente');
+}
+```
+
+```dart solucion para="m3l1-tipo"
+Future<double> precioConIva(double base) async {
+  await Future.delayed(const Duration(milliseconds: 10));
+  return base * 1.16;
+}
+
+Future<void> main() async {
+  final a = await precioConIva(100);
+  final b = await precioConIva(50);
+  print('Total: ${(a + b).toStringAsFixed(2)}');
+}
+```
+
+## `Future<void>`
+
+Una función `async` que no devuelve nada se declara `Future<void>`, no `void`. Con `void`, quien la llama no puede esperarla: `await` sobre una expresión `void` es un error de compilación, y si la función falla, nadie se entera.
+
+```dart
+void guardarMal() async {}
+Future<void> guardarBien() async {}
+
+Future<void> main() async {
+  await guardarBien(); // bien
+  await guardarMal();  // error de compilación: la expresión es de tipo 'void'
+}
+```
+
+La única excepción razonable es un callback cuya firma exige `void`, como `onPressed: () async { ... }` de un botón en Flutter.
+
+## Bloquear el hilo congela la interfaz
+
+Flutter tiene unos 16 ms para pintar cada frame a 60 Hz. Si tu código ocupa el hilo más tiempo, ese frame se pierde y la app se traba. Mira qué pasa con un temporizador de 1 ms mientras un bucle síncrono ocupa el hilo 100 ms:
+
+```dart
+void main() {
+  Future.delayed(const Duration(milliseconds: 1), () => print('temporizador'));
+  final inicio = DateTime.now();
+  while (DateTime.now().difference(inicio).inMilliseconds < 100) {}
+  print('bucle terminado');
+}
+// Imprime: bucle terminado, temporizador
+```
+
+El temporizador vence al primer milisegundo, pero su evento queda en la cola hasta que el bucle suelta el hilo. En una app, en lugar del temporizador estarían los toques del usuario y los frames.
+
+<Nota tipo="cuidado">
+Marcar una función como `async` no la manda a otro hilo. Un cálculo pesado dentro de una función `async` bloquea igual, porque `await` solo cede el hilo en los puntos donde hay algo que esperar. Para trabajo de CPU necesitas un isolate (lección 5).
+</Nota>
+
+<Quiz preguntas={[
+  {
+    p: "¿Qué imprime `print('1'); Future(() => print('2')); scheduleMicrotask(() => print('3')); print('4');`?",
+    opciones: ["`1 2 3 4`", "`1 4 3 2`", "`1 4 2 3`"],
+    correcta: 1,
+    explicacion: "Primero todo lo síncrono (1, 4), luego la cola de microtareas (3) y por último la cola de eventos (2)."
+  },
+  {
+    p: "Una función `async` calcula y devuelve un `int`. ¿Cuál es su tipo de retorno?",
+    opciones: ["`int`", "`Future<int>`", "`Future<void>`"],
+    correcta: 1,
+    explicacion: "Toda función `async` devuelve un Future. Si el valor es `int`, el tipo es `Future<int>`."
+  },
+  {
+    p: "Llamas a `tarea()` (una función `async` que imprime algo antes de su primer `await`) sin esperarla. ¿Cuándo sale ese print?",
+    opciones: ["De inmediato, antes de la siguiente línea de quien llama", "Cuando el event loop vacíe las microtareas", "Nunca, porque no se usó await"],
+    correcta: 0,
+    explicacion: "Una función `async` corre de forma síncrona hasta su primer `await`. Solo lo que viene después queda pendiente."
+  },
+  {
+    p: "Tienes un bucle de cálculo de 300 ms dentro de una función `async`. ¿Qué pasa con la interfaz mientras corre?",
+    opciones: ["Nada, `async` lo ejecuta en segundo plano", "Se congela, porque el bucle ocupa el único hilo", "Se congela solo si no usas `await` al llamarla"],
+    correcta: 1,
+    explicacion: "`async` no crea hilos. El bucle no tiene puntos de espera, así que el event loop no puede atender frames ni toques hasta que termine."
+  }
+]} />

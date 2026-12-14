@@ -1,0 +1,328 @@
+---
+titulo: Errores y el tipo Resultado
+resumen: try, on, catch y finally, excepciones propias, la diferencia entre Exception y Error, y un Resultado sealed para que el compilador te obligue a manejar el fallo.
+minutos: 30
+tarjetas:
+  - id: m2-on-catch
+    frente: "¿Qué diferencia hay entre `on FormatException` y `catch (e)`?"
+    reverso: "`on Tipo` filtra qué excepciones capturas. `catch (e)` te da el objeto lanzado. Se combinan: `on FormatException catch (e)`."
+  - id: m2-rethrow
+    frente: "¿Para qué sirve `rethrow`?"
+    reverso: "Para volver a lanzar la excepción que capturaste, conservando su stack trace original, después de hacer algo con ella (por ejemplo, registrarla)."
+  - id: m2-exception-vs-error
+    frente: "¿Cuándo se lanza un `Exception` y cuándo un `Error`?"
+    reverso: "`Exception`: una falla esperable que el programa puede manejar (sin red, dato inválido). `Error`: un bug del programador (índice fuera de rango, null inesperado); no se captura, se corrige."
+  - id: m2-excepcion-propia
+    frente: "¿Cómo se declara una excepción propia en Dart?"
+    reverso: "Con una clase que implementa `Exception`, con los campos que describan el fallo y un `toString` legible."
+  - id: m2-resultado
+    frente: "¿Qué ventaja tiene devolver `Resultado<T>` sealed en vez de lanzar una excepción?"
+    reverso: "El fallo queda en la firma de la función, y el `switch` exhaustivo obliga a quien llama a manejar `Ok` y `Fallo`."
+---
+
+En una app real las cosas fallan: no hay red, el servidor devuelve basura, el usuario pide más unidades de las que hay. Esta lección cubre cómo se lanzan y capturan errores en Dart, qué tipos conviene capturar y cuáles no, y cómo usar una clase sealed `Resultado` para que el fallo sea parte del tipo de retorno. Así llegarán los errores de los repositorios a tus Cubits.
+
+## try, on, catch y finally
+
+```dart
+void main() {
+  try {
+    final cantidad = int.parse('doce');
+    print(cantidad);
+  } on FormatException catch (e) {
+    print('No es un número: ${e.source}');
+  } catch (e) {
+    print('Otro problema: $e');
+  } finally {
+    print('Esto corre siempre');
+  }
+}
+```
+
+- `on Tipo` captura solo ese tipo (y sus subtipos). Puedes encadenar varios, de más específico a más general.
+- `catch (e)` te da el objeto lanzado. Con `catch (e, st)` también recibes el `StackTrace`.
+- `finally` corre siempre, haya o no excepción, incluso si el `try` hace `return`. Sirve para cerrar recursos o apagar un indicador de carga.
+
+```dart ejercicio id="m2l6-on-catch" titulo="Capturar solo lo esperado" esperado="Inválido: doce\nInválido: 3,5\nTotal: 19"
+void main() {
+  final entradas = ['12', 'doce', '7', '3,5'];
+  var total = 0;
+  for (final texto in entradas) {
+    // Usa int.parse dentro de un try.
+    // Si lanza FormatException, imprime "Inválido: <texto>" y sigue.
+    total += texto.length;
+  }
+  print('Total: $total');
+}
+```
+
+```dart solucion para="m2l6-on-catch"
+void main() {
+  final entradas = ['12', 'doce', '7', '3,5'];
+  var total = 0;
+  for (final texto in entradas) {
+    try {
+      total += int.parse(texto);
+    } on FormatException {
+      print('Inválido: $texto');
+    }
+  }
+  print('Total: $total');
+}
+```
+
+Para este caso concreto existe `int.tryParse`, que devuelve `null` en vez de lanzar. Cuando la API te ofrece una versión `try...`, suele ser más clara que un `try/catch`.
+
+## Lanzar y relanzar
+
+Con `throw` lanzas cualquier objeto, pero por convención solo se lanzan subtipos de `Exception` o de `Error`. Una excepción propia es una clase que implementa `Exception`:
+
+```dart
+class StockInsuficiente implements Exception {
+  final int disponible;
+  final int pedido;
+
+  const StockInsuficiente({required this.disponible, required this.pedido});
+
+  @override
+  String toString() => 'Stock insuficiente: pediste $pedido, hay $disponible';
+}
+```
+
+Si capturas algo solo para registrarlo y dejar que otro nivel lo maneje, usa `rethrow`. A diferencia de `throw e`, conserva el stack trace original, que apunta a donde ocurrió el fallo de verdad.
+
+```dart
+void cargarConfiguracion() {
+  try {
+    int.parse('x');
+  } catch (e) {
+    print('registro: $e');
+    rethrow;
+  }
+}
+```
+
+```dart ejercicio id="m2l6-propia" titulo="Una excepción propia" esperado="Retirado: 3\nStock insuficiente: pediste 10, hay 2\nInventario revisado"
+// Crea la clase StockInsuficiente que implemente Exception,
+// con disponible y pedido, y un toString como el del esperado.
+
+class Inventario {
+  int stock;
+  Inventario(this.stock);
+
+  int retirar(int cantidad) {
+    // Si cantidad > stock, lanza StockInsuficiente.
+    stock -= cantidad;
+    return cantidad;
+  }
+}
+
+void main() {
+  final inventario = Inventario(5);
+  // 1. Retira 3 e imprime "Retirado: 3".
+  // 2. Intenta retirar 10: captura StockInsuficiente con on ... catch
+  //    e imprímela.
+  // 3. En un finally, imprime "Inventario revisado".
+  print(inventario.stock);
+}
+```
+
+```dart solucion para="m2l6-propia"
+class StockInsuficiente implements Exception {
+  final int disponible;
+  final int pedido;
+
+  const StockInsuficiente({required this.disponible, required this.pedido});
+
+  @override
+  String toString() => 'Stock insuficiente: pediste $pedido, hay $disponible';
+}
+
+class Inventario {
+  int stock;
+  Inventario(this.stock);
+
+  int retirar(int cantidad) {
+    if (cantidad > stock) {
+      throw StockInsuficiente(disponible: stock, pedido: cantidad);
+    }
+    stock -= cantidad;
+    return cantidad;
+  }
+}
+
+void main() {
+  final inventario = Inventario(5);
+  try {
+    print('Retirado: ${inventario.retirar(3)}');
+    inventario.retirar(10);
+  } on StockInsuficiente catch (e) {
+    print(e);
+  } finally {
+    print('Inventario revisado');
+  }
+}
+```
+
+## Exception y Error no son lo mismo
+
+| | `Exception` | `Error` |
+|---|---|---|
+| Significa | Una falla esperable del entorno o de los datos | Un bug en el código |
+| Ejemplos | `FormatException`, `TimeoutException`, las tuyas | `RangeError`, `TypeError`, `StateError` |
+| Qué haces | Capturarla y reaccionar | Dejar que falle y corregir el código |
+
+<Nota tipo="cuidado">
+No captures `Error` (ni uses un `catch (e)` genérico que lo trague sin relanzar). Si un `RangeError` desaparece en un `catch`, el bug sigue ahí pero ya no lo ves. En Flutter, un error durante el `build` en modo debug pinta la pantalla roja con el mensaje y el stack trace: es justo lo que quieres mientras desarrollas.
+</Nota>
+
+### Stack traces
+
+El stack trace es la lista de llamadas que llevaron al fallo, de la más reciente a la más antigua. Cuando registres un error (en consola, en Crashlytics, en Sentry), guarda siempre los dos: el objeto y el stack trace.
+
+```dart
+void main() {
+  try {
+    [1, 2, 3][5];
+  } catch (e, st) {
+    print(e);  // RangeError (length): Invalid value: ...
+    print(st); // #0 List.[] ... #1 main (archivo.dart:3)
+  }
+}
+```
+
+Ese `catch` está aquí solo para mostrar el stack trace; en código real, un `RangeError` se corrige, no se captura.
+
+## Un Resultado tipado con sealed
+
+Las excepciones tienen un problema: no aparecen en la firma. Nada en `Producto buscar(String id)` te avisa que puede lanzar, y el compilador no te obliga a manejarlo. La alternativa es devolver un tipo que represente los dos caminos.
+
+```dart
+sealed class Resultado<T> {
+  const Resultado();
+}
+
+final class Ok<T> extends Resultado<T> {
+  final T valor;
+  const Ok(this.valor);
+}
+
+final class Fallo<T> extends Resultado<T> {
+  final String mensaje;
+  const Fallo(this.mensaje);
+}
+```
+
+Quien llama tiene que abrir el resultado, y el `switch` exhaustivo no compila si olvida el fallo:
+
+```dart
+Resultado<int> leerCantidad(String texto) {
+  final n = int.tryParse(texto);
+  if (n == null) return Fallo('"$texto" no es un número');
+  if (n <= 0) return const Fallo('La cantidad debe ser positiva');
+  return Ok(n);
+}
+
+void main() {
+  final mensaje = switch (leerCantidad('3')) {
+    Ok(:final valor) => 'Agregadas $valor unidades',
+    Fallo(:final mensaje) => mensaje,
+  };
+  print(mensaje); // Agregadas 3 unidades
+}
+```
+
+Dart infiere el tipo dentro de los patrones: en `Ok(:final valor)`, `valor` es `int` porque el resultado es `Resultado<int>`.
+
+<Nota tipo="clave">
+Una regla práctica: el repositorio captura las excepciones de bajo nivel (red, JSON) y devuelve un `Resultado`. El Cubit hace un `switch` y emite un estado de éxito o de error. Las excepciones no cruzan capas, y cada capa sabe qué puede fallar con solo leer las firmas.
+</Nota>
+
+```dart ejercicio id="m2l6-resultado" titulo="Devolver un Resultado" esperado="Ok: 2.5\nFallo: división entre cero\nOk: -4.0"
+sealed class Resultado<T> {
+  const Resultado();
+}
+
+final class Ok<T> extends Resultado<T> {
+  final T valor;
+  const Ok(this.valor);
+}
+
+final class Fallo<T> extends Resultado<T> {
+  final String mensaje;
+  const Fallo(this.mensaje);
+}
+
+// Haz que dividir devuelva Resultado<double>:
+// Fallo('división entre cero') si b es 0, si no Ok(a / b).
+double dividir(double a, double b) => a / b;
+
+// Reescribe describir con un switch exhaustivo sobre Resultado<double>
+// que devuelva "Ok: <valor>" o "Fallo: <mensaje>".
+String describir(double r) => '$r';
+
+void main() {
+  print(describir(dividir(5, 2)));
+  print(describir(dividir(1, 0)));
+  print(describir(dividir(-8, 2)));
+}
+```
+
+```dart solucion para="m2l6-resultado"
+sealed class Resultado<T> {
+  const Resultado();
+}
+
+final class Ok<T> extends Resultado<T> {
+  final T valor;
+  const Ok(this.valor);
+}
+
+final class Fallo<T> extends Resultado<T> {
+  final String mensaje;
+  const Fallo(this.mensaje);
+}
+
+Resultado<double> dividir(double a, double b) {
+  if (b == 0) return const Fallo('división entre cero');
+  return Ok(a / b);
+}
+
+String describir(Resultado<double> r) => switch (r) {
+  Ok(:final valor) => 'Ok: $valor',
+  Fallo(:final mensaje) => 'Fallo: $mensaje',
+};
+
+void main() {
+  print(describir(dividir(5, 2)));
+  print(describir(dividir(1, 0)));
+  print(describir(dividir(-8, 2)));
+}
+```
+
+<Quiz preguntas={[
+  {
+    p: "¿Qué imprime este código? `try { throw FormatException('x'); } on Exception { print('A'); } on FormatException { print('B'); }`",
+    opciones: ["`A`", "`B`", "`A` y luego `B`"],
+    correcta: 0,
+    explicacion: "Los `on` se evalúan en orden y `FormatException` es un `Exception`, así que entra en el primero. Por eso se escriben de más específico a más general."
+  },
+  {
+    p: "¿Qué diferencia hay entre `rethrow` y `throw e` dentro de un `catch`?",
+    opciones: ["Ninguna", "`rethrow` conserva el stack trace original; `throw e` lo reinicia en esa línea", "`throw e` no compila dentro de un `catch`"],
+    correcta: 1,
+    explicacion: "Con `throw e` el stack trace apunta al `catch`, y pierdes el lugar donde ocurrió el fallo."
+  },
+  {
+    p: "Tu app lanza `RangeError` al abrir una lista. ¿Qué haces?",
+    opciones: ["Envolver la llamada en `try/catch` y mostrar un mensaje", "Buscar el índice incorrecto en el código y corregirlo", "Cambiar `RangeError` por `Exception`"],
+    correcta: 1,
+    explicacion: "Un `Error` indica un bug. Capturarlo lo esconde; la solución es arreglar el acceso fuera de rango."
+  },
+  {
+    p: "Agregas `final class SinConexion<T> extends Resultado<T>` a la clase sealed. ¿Qué pasa con los `switch` que solo cubren `Ok` y `Fallo`?",
+    opciones: ["Siguen compilando y `SinConexion` cae en `Fallo`", "Dejan de compilar hasta que manejen `SinConexion`", "Lanzan una excepción en ejecución"],
+    correcta: 1,
+    explicacion: "La exhaustividad se calcula con todos los subtipos de la clase sealed, así que el compilador te señala cada `switch` incompleto."
+  }
+]} />

@@ -1,0 +1,13 @@
+{
+  "numero": 7,
+  "titulo": "Inyección de dependencias y arquitectura",
+  "resumen": "Capas de presentación, dominio y datos; get_it e injectable; código que se puede probar.",
+  "icono": "git-fork",
+  "temas": [
+    "get_it",
+    "injectable",
+    "Capas",
+    "Repositorios",
+    "Casos de uso"
+  ]
+}

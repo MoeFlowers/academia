@@ -1,0 +1,13 @@
+{
+  "numero": 0,
+  "titulo": "Entorno y herramientas",
+  "resumen": "Instala el SDK, prepara el editor y aprende a moverte con la terminal, flutter doctor y DevTools.",
+  "icono": "wrench",
+  "temas": [
+    "SDK de Flutter y Dart",
+    "VS Code y extensiones",
+    "flutter doctor",
+    "Emuladores y dispositivos",
+    "Primer proyecto"
+  ]
+}

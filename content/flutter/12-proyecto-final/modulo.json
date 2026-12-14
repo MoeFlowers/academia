@@ -1,0 +1,13 @@
+{
+  "numero": 12,
+  "titulo": "Proyecto final: la academia en Flutter",
+  "resumen": "Rehaces esta academia como app Flutter, aplicando todo: Cubit, capas, pruebas y publicación.",
+  "icono": "rocket",
+  "temas": [
+    "Diseño",
+    "Arquitectura",
+    "Estado",
+    "Pruebas",
+    "Publicación"
+  ]
+}

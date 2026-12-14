@@ -1,0 +1,14 @@
+{
+  "numero": 3,
+  "titulo": "Asincronía",
+  "resumen": "Future, async/await, Streams e isolates: cómo trabaja Dart con la red, el disco y el tiempo.",
+  "icono": "timer",
+  "temas": [
+    "Future",
+    "async/await",
+    "Errores asíncronos",
+    "Streams",
+    "StreamController",
+    "Isolates"
+  ]
+}

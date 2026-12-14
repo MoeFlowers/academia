@@ -1,0 +1,15 @@
+{
+  "numero": 2,
+  "titulo": "Dart orientado a objetos y avanzado",
+  "resumen": "Clases, constructores, herencia, mixins, sealed, enums, generics, extensions y manejo de errores.",
+  "icono": "shapes",
+  "temas": [
+    "Clases y constructores",
+    "Herencia e interfaces",
+    "Mixins",
+    "sealed y enums",
+    "Generics",
+    "Extensions",
+    "Errores y Result"
+  ]
+}

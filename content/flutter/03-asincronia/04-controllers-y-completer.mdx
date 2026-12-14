@@ -1,0 +1,373 @@
+---
+titulo: StreamController, generadores y Completer
+resumen: Crear tus propios streams con StreamController y con generadores async*, y convertir una API de callbacks en un Future con Completer.
+minutos: 30
+tarjetas:
+  - id: m3-streamcontroller-piezas
+    frente: "¿Qué tres piezas de `StreamController` usas casi siempre?"
+    reverso: "`sink.add` (o `add`) para emitir, `stream` para que otros escuchen y `close()` para avisar que ya no habrá más eventos."
+  - id: m3-controller-buffer
+    frente: "¿Qué pasa con los eventos que agregas a un `StreamController` antes de que alguien escuche?"
+    reverso: "En uno normal se guardan y se entregan al primer oyente. En uno `broadcast` se pierden."
+  - id: m3-yield-asterisco
+    frente: "En un generador `async*`, ¿qué diferencia hay entre `yield` y `yield*`?"
+    reverso: "`yield` emite un valor. `yield*` emite todos los eventos de otro stream, en orden, y luego sigue con la siguiente línea."
+  - id: m3-sync-star
+    frente: "¿Qué devuelve una función marcada con `sync*`?"
+    reverso: "Un `Iterable` perezoso: el cuerpo corre a medida que alguien pide elementos, y se pausa en cada `yield`."
+  - id: m3-completer
+    frente: "¿Para qué sirve un `Completer<T>`?"
+    reverso: "Para crear un Future que completas tú, a mano, con `complete(valor)` o `completeError(error)`. Sirve para envolver APIs de callbacks."
+---
+
+En la lección anterior consumiste streams que ya existían. Ahora vas a producirlos: con un `StreamController`, que te da un stream y un botón para empujar eventos, y con generadores `async*`, que escriben un stream como si fuera una función normal. Al final verás `Completer`, la pieza que convierte una API de callbacks en un Future. Los tres aparecen en Flutter: los controllers son la base de BLoC, los generadores de los repositorios que emiten datos y `Completer` de muchos plugins.
+
+## StreamController
+
+Un `StreamController<T>` tiene dos lados: `sink` para meter eventos y `stream` para escucharlos. El patrón habitual es dejar el controller privado y exponer solo el stream, así nadie de afuera puede emitir.
+
+```dart
+import 'dart:async';
+
+class Termometro {
+  final _controlador = StreamController<double>();
+
+  Stream<double> get lecturas => _controlador.stream;
+
+  void registrar(double grados) => _controlador.sink.add(grados);
+  void fallar(Object error) => _controlador.sink.addError(error);
+  Future<void> apagar() => _controlador.close();
+}
+
+Future<void> main() async {
+  final termometro = Termometro();
+  termometro.lecturas.listen(
+    (g) => print('$g °C'),
+    onError: (Object e) => print('error: $e'),
+    onDone: () => print('apagado'),
+  );
+  termometro.registrar(36.5);
+  termometro.fallar('sensor desconectado');
+  termometro.registrar(37.1);
+  await termometro.apagar();
+}
+// 36.5 °C
+// error: sensor desconectado
+// 37.1 °C
+// apagado
+```
+
+Reglas que conviene saber:
+
+- `close()` envía el evento de cierre: `onDone` se llama y los `await for` terminan. Devuelve un Future que se completa cuando el oyente recibió ese cierre.
+- Después de `close()`, `add` lanza `StateError: Cannot add event after closing`.
+- Los eventos que agregas antes de que alguien escuche no se pierden: el controller los guarda y los entrega al primer oyente.
+- Los parámetros `onListen` y `onCancel` del constructor te avisan cuando alguien empieza o deja de escuchar, para arrancar o detener el trabajo que produce los eventos.
+
+<Nota tipo="cuidado">
+Cierra siempre tus controllers. Un controller sin cerrar deja a sus oyentes esperando para siempre: un `await for` sobre su stream nunca termina. En Flutter, el controller que creas en un widget o en un Cubit se cierra en su `dispose` o `close`.
+</Nota>
+
+```dart ejercicio id="m3l4-controller" titulo="La caja registradora" esperado="vendido: pan\nvendido: queso\ncaja cerrada"
+import 'dart:async';
+
+class Caja {
+  // 1. Crea un StreamController<String> privado.
+  // 2. Expón su stream en un getter `ventas`.
+  // 3. vender(producto) agrega el producto; cerrar() cierra el controller.
+  void vender(String producto) {}
+  Future<void> cerrar() async {}
+}
+
+Future<void> main() async {
+  final caja = Caja();
+  // 4. Escucha caja.ventas: imprime "vendido: <producto>" por cada venta
+  //    y "caja cerrada" cuando se cierre.
+  caja.vender('pan');
+  caja.vender('queso');
+  await caja.cerrar();
+}
+```
+
+```dart solucion para="m3l4-controller"
+import 'dart:async';
+
+class Caja {
+  final _controlador = StreamController<String>();
+
+  Stream<String> get ventas => _controlador.stream;
+
+  void vender(String producto) => _controlador.add(producto);
+  Future<void> cerrar() => _controlador.close();
+}
+
+Future<void> main() async {
+  final caja = Caja();
+  caja.ventas.listen(
+    (p) => print('vendido: $p'),
+    onDone: () => print('caja cerrada'),
+  );
+  caja.vender('pan');
+  caja.vender('queso');
+  await caja.cerrar();
+}
+```
+
+## Controllers broadcast
+
+`StreamController<T>.broadcast()` crea un stream que acepta varios oyentes. A cambio, no guarda nada: un evento que se emite cuando nadie escucha se pierde.
+
+```dart
+import 'dart:async';
+
+Future<void> main() async {
+  final avisos = StreamController<String>.broadcast();
+  avisos.add('perdido'); // nadie escucha todavía
+
+  avisos.stream.listen((a) => print('pantalla: $a'));
+  avisos.stream.listen((a) => print('registro: $a'));
+  avisos.add('sesión iniciada');
+
+  await avisos.close();
+}
+// pantalla: sesión iniciada
+// registro: sesión iniciada
+```
+
+Usa broadcast cuando varias partes de la app reaccionan al mismo evento y no importa lo que pasó antes de que se suscribieran.
+
+## Generadores: async* y sync*
+
+Una función marcada con `async*` devuelve un `Stream`. Dentro, `yield` emite un valor y puedes usar `await` con normalidad. El cuerpo no corre hasta que alguien escucha, y se cierra el stream cuando la función termina.
+
+```dart
+Stream<int> cuentaRegresiva(int desde) async* {
+  for (var i = desde; i > 0; i--) {
+    await Future.delayed(const Duration(milliseconds: 10));
+    yield i;
+  }
+}
+
+Future<void> main() async {
+  await for (final n in cuentaRegresiva(3)) {
+    print(n);
+  }
+  print('despegue');
+}
+// 3, 2, 1, despegue
+```
+
+`yield*` delega en otro stream: emite todos sus eventos y, cuando ese stream se cierra, continúa con la siguiente línea. Si el oyente cancela, el generador se detiene en su siguiente `yield`.
+
+Su pariente síncrono es `sync*`, que devuelve un `Iterable` perezoso. Útil para generar secuencias sin construir una lista completa:
+
+```dart
+Iterable<int> pares(int hasta) sync* {
+  for (var i = 0; i <= hasta; i += 2) {
+    yield i;
+  }
+}
+
+void main() {
+  print(pares(8).toList()); // [0, 2, 4, 6, 8]
+  print(pares(1000000).take(3).toList()); // [0, 2, 4], sin recorrer el millón
+}
+```
+
+```dart ejercicio id="m3l4-generador" titulo="Pasos de una sincronización" esperado="conectando\nparte 1 de 3\nparte 2 de 3\nparte 3 de 3\nlisto"
+Stream<String> descargarPartes(int total) async* {
+  for (var i = 1; i <= total; i++) {
+    await Future.delayed(const Duration(milliseconds: 10));
+    yield 'parte $i de $total';
+  }
+}
+
+// Convierte sincronizar en un generador async* que emita:
+// "conectando", luego todas las partes de descargarPartes(3) con yield*,
+// y al final "listo".
+Stream<String> sincronizar() => Stream<String>.empty();
+
+Future<void> main() async {
+  await for (final paso in sincronizar()) {
+    print(paso);
+  }
+}
+```
+
+```dart solucion para="m3l4-generador"
+Stream<String> descargarPartes(int total) async* {
+  for (var i = 1; i <= total; i++) {
+    await Future.delayed(const Duration(milliseconds: 10));
+    yield 'parte $i de $total';
+  }
+}
+
+Stream<String> sincronizar() async* {
+  yield 'conectando';
+  yield* descargarPartes(3);
+  yield 'listo';
+}
+
+Future<void> main() async {
+  await for (final paso in sincronizar()) {
+    print(paso);
+  }
+}
+```
+
+## Completer: de callbacks a Future
+
+Muchas APIs antiguas, y muchos puentes con código nativo, avisan con callbacks: te piden una función para el éxito y otra para el error. Un `Completer<T>` te da un Future que tú completas cuando llega el callback.
+
+```dart
+import 'dart:async';
+
+// API de callbacks que no puedes cambiar
+void leerSensor(void Function(double) alTerminar, void Function(Object) alFallar) {
+  Timer(const Duration(milliseconds: 20), () => alTerminar(36.6));
+}
+
+Future<double> leerSensorAsync() {
+  final completer = Completer<double>();
+  leerSensor(completer.complete, completer.completeError);
+  return completer.future;
+}
+
+Future<void> main() async {
+  print(await leerSensorAsync()); // 36.6
+}
+```
+
+Un Completer se completa una sola vez. Llamar a `complete` o `completeError` de nuevo lanza `StateError: Future already completed`. Si la API puede llamar a los dos callbacks, protege la segunda llamada con `completer.isCompleted`.
+
+```dart ejercicio id="m3l4-completer" titulo="Envolver una API de callbacks" esperado="10.48,-66.90\nerror: Exception: ciudad desconocida: Atlantis"
+import 'dart:async';
+
+void geolocalizar(
+  String ciudad,
+  void Function(String) alEncontrar,
+  void Function(Object) alFallar,
+) {
+  Timer(const Duration(milliseconds: 10), () {
+    if (ciudad == 'Caracas') {
+      alEncontrar('10.48,-66.90');
+    } else {
+      alFallar(Exception('ciudad desconocida: $ciudad'));
+    }
+  });
+}
+
+// Implementa coordenadas con un Completer que envuelva geolocalizar.
+Future<String> coordenadas(String ciudad) async => 'pendiente';
+
+Future<void> main() async {
+  print(await coordenadas('Caracas'));
+  try {
+    print(await coordenadas('Atlantis'));
+  } catch (e) {
+    print('error: $e');
+  }
+}
+```
+
+```dart solucion para="m3l4-completer"
+import 'dart:async';
+
+void geolocalizar(
+  String ciudad,
+  void Function(String) alEncontrar,
+  void Function(Object) alFallar,
+) {
+  Timer(const Duration(milliseconds: 10), () {
+    if (ciudad == 'Caracas') {
+      alEncontrar('10.48,-66.90');
+    } else {
+      alFallar(Exception('ciudad desconocida: $ciudad'));
+    }
+  });
+}
+
+Future<String> coordenadas(String ciudad) {
+  final completer = Completer<String>();
+  geolocalizar(ciudad, completer.complete, completer.completeError);
+  return completer.future;
+}
+
+Future<void> main() async {
+  print(await coordenadas('Caracas'));
+  try {
+    print(await coordenadas('Atlantis'));
+  } catch (e) {
+    print('error: $e');
+  }
+}
+```
+
+## Un bus de eventos mínimo
+
+Con un controller broadcast y un filtro por tipo tienes un bus de eventos: partes de la app que no se conocen pueden avisarse cosas.
+
+```dart
+import 'dart:async';
+
+class BusDeEventos {
+  final _controlador = StreamController<Object>.broadcast();
+
+  void emitir(Object evento) => _controlador.add(evento);
+
+  Stream<T> on<T>() => _controlador.stream.where((e) => e is T).cast<T>();
+
+  Future<void> cerrar() => _controlador.close();
+}
+
+class SesionIniciada {
+  final String usuario;
+  SesionIniciada(this.usuario);
+}
+
+class CarritoCambiado {
+  final int articulos;
+  CarritoCambiado(this.articulos);
+}
+
+Future<void> main() async {
+  final bus = BusDeEventos();
+  bus.on<SesionIniciada>().listen((e) => print('Hola, ${e.usuario}'));
+  bus.on<CarritoCambiado>().listen((e) => print('Carrito: ${e.articulos} artículos'));
+
+  bus.emitir(SesionIniciada('Ana'));
+  bus.emitir(CarritoCambiado(3));
+  await bus.cerrar();
+}
+// Hola, Ana
+// Carrito: 3 artículos
+```
+
+Sirve para eventos transversales como "la sesión expiró" o métricas. Para el estado de una pantalla es mejor una solución explícita como Cubit (módulo 6): con un bus es difícil saber quién emite qué.
+
+<Quiz preguntas={[
+  {
+    p: "Agregas dos eventos a un `StreamController()` normal y después alguien llama a `listen`. ¿Qué recibe?",
+    opciones: ["Nada, los eventos se perdieron", "Los dos eventos, en orden", "Solo el último"],
+    correcta: 1,
+    explicacion: "Un controller de una sola suscripción guarda los eventos hasta que llega el primer oyente. El que los pierde es el broadcast."
+  },
+  {
+    p: "¿Qué emite este generador: `yield 'a'; yield* Stream.fromIterable(['b', 'c']); yield 'd';`?",
+    opciones: ["`a, d`", "`a, [b, c], d`", "`a, b, c, d`"],
+    correcta: 2,
+    explicacion: "`yield*` emite cada evento del otro stream por separado y luego el generador continúa."
+  },
+  {
+    p: "Una API llama a tu callback de éxito y, por un bug, también al de error. Si los conectaste directo a un `Completer`, ¿qué pasa?",
+    opciones: ["El Future cambia a error", "La segunda llamada lanza `StateError`", "El Completer ignora la segunda llamada en silencio"],
+    correcta: 1,
+    explicacion: "Un Completer se completa una sola vez. La segunda llamada lanza `StateError: Future already completed`; protégela con `isCompleted`."
+  },
+  {
+    p: "Tienes un `await for` sobre el stream de un controller y nunca llamas a `close()`. ¿Qué pasa?",
+    opciones: ["El bucle termina cuando se vacía el buffer", "El bucle espera para siempre", "Dart cierra el controller al salir de la función"],
+    correcta: 1,
+    explicacion: "`await for` termina con el evento de cierre, y ese evento solo lo envía `close()`."
+  }
+]} />

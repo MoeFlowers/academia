@@ -1,0 +1,404 @@
+---
+titulo: Errores y combinación de Futures
+resumen: Capturar errores asíncronos sin perder ninguno, lanzar varias tareas en paralelo con Future.wait y poner límite de tiempo a una espera.
+minutos: 30
+tarjetas:
+  - id: m3-return-sin-await
+    frente: "¿Por qué `return pedir();` dentro de un `try` en una función `async` no captura el error de `pedir`?"
+    reverso: "Porque devuelve el Future sin esperarlo: el error llega cuando ya saliste del `try`. Escribe `return await pedir();`."
+  - id: m3-unawaited
+    frente: "¿Qué hace `unawaited(f)` de `dart:async`?"
+    reverso: "Solo documenta que no esperar `f` es intencional. No captura nada: si `f` falla, el error sigue sin manejar."
+  - id: m3-future-wait-error
+    frente: "Con `Future.wait` y los valores por defecto, ¿qué pasa si una tarea falla?"
+    reverso: "Espera a que terminen todas y luego falla con el primer error. Con `eagerError: true` falla en cuanto llega ese error."
+  - id: m3-paralelo
+    frente: "Tres `await` seguidos de 100 ms cada uno tardan unos 300 ms. ¿Cómo bajarlos a unos 100 ms?"
+    reverso: "Crear los tres Futures primero y esperarlos juntos con `Future.wait([...])` o `(a, b, c).wait`."
+  - id: m3-timeout
+    frente: "¿Qué lanza `.timeout(d)` si el Future no termina a tiempo? ¿Cancela la operación?"
+    reverso: "Lanza `TimeoutException`. No cancela nada: la operación sigue corriendo, solo dejas de esperarla."
+  - id: m3-future-any
+    frente: "¿Con qué se completa `Future.any(lista)`?"
+    reverso: "Con el resultado del primer Future que termine, sea un valor o un error."
+---
+
+En una app real, las operaciones asíncronas fallan: no hay red, el servidor tarda, el token venció. Esta lección cubre cómo capturar esos errores sin que se escape ninguno y cómo combinar varios Futures: esperarlos en paralelo, quedarte con el primero o ponerles un límite de tiempo. Es lo que harás en Flutter al cargar una pantalla que necesita datos de dos o tres endpoints.
+
+## try/catch con await
+
+Cuando esperas un Future con `await`, su error se lanza en esa línea. Lo capturas con `try`/`catch`/`finally` igual que un error síncrono, incluido `on Tipo catch (e)`.
+
+```dart
+class CuentaInvalida implements Exception {
+  final String detalle;
+  CuentaInvalida(this.detalle);
+
+  @override
+  String toString() => 'CuentaInvalida: $detalle';
+}
+
+Future<int> leerSaldo(String cuenta) async {
+  await Future.delayed(const Duration(milliseconds: 10));
+  if (cuenta.isEmpty) throw CuentaInvalida('cuenta vacía');
+  return 1500;
+}
+
+Future<void> main() async {
+  try {
+    final saldo = await leerSaldo('');
+    print('Saldo: $saldo');
+  } on CuentaInvalida catch (e) {
+    print('No se pudo leer: $e');
+  } finally {
+    print('Ocultar indicador de carga');
+  }
+}
+// No se pudo leer: CuentaInvalida: cuenta vacía
+// Ocultar indicador de carga
+```
+
+En Flutter, ese `finally` es donde apagas el indicador de carga pase lo que pase.
+
+### La trampa de return sin await
+
+Dentro de un `try`, `return futuro;` y `return await futuro;` no son lo mismo. Sin `await`, la función devuelve el Future tal cual y sale del `try` antes de que llegue el error.
+
+```dart ejercicio id="m3l2-return-await" titulo="El error que se escapa" esperado="Perfil por defecto"
+Future<String> pedirPerfil() async {
+  await Future.delayed(const Duration(milliseconds: 10));
+  throw Exception('sin red');
+}
+
+Future<String> cargarPerfil() async {
+  try {
+    return pedirPerfil();
+  } catch (e) {
+    return 'Perfil por defecto';
+  }
+}
+
+Future<void> main() async {
+  // Ahora el error escapa del try de cargarPerfil y lo atrapa main.
+  // Arregla cargarPerfil para que su propio catch lo maneje.
+  try {
+    print(await cargarPerfil());
+  } catch (e) {
+    print('El error escapó: $e');
+  }
+}
+```
+
+```dart solucion para="m3l2-return-await"
+Future<String> pedirPerfil() async {
+  await Future.delayed(const Duration(milliseconds: 10));
+  throw Exception('sin red');
+}
+
+Future<String> cargarPerfil() async {
+  try {
+    return await pedirPerfil();
+  } catch (e) {
+    return 'Perfil por defecto';
+  }
+}
+
+Future<void> main() async {
+  try {
+    print(await cargarPerfil());
+  } catch (e) {
+    print('El error escapó: $e');
+  }
+}
+```
+
+## catchError
+
+Con el estilo de `then`, los errores se manejan con `catchError`. El valor que devuelve el manejador reemplaza al resultado, así que debe ser del mismo tipo que el Future.
+
+```dart
+Future<int> leerSaldo(String cuenta) async {
+  await Future.delayed(const Duration(milliseconds: 10));
+  if (cuenta.isEmpty) throw FormatException('cuenta vacía');
+  return 1500;
+}
+
+Future<void> main() async {
+  final saldo = await leerSaldo('').catchError(
+    (Object e) => 0,
+    test: (e) => e is FormatException, // opcional: solo este tipo
+  );
+  print(saldo); // 0
+}
+```
+
+Funciona, pero en código nuevo `try`/`catch` con `await` es más claro y el compilador te ayuda más con los tipos. Verás `catchError` sobre todo en código antiguo y en cadenas cortas.
+
+## Futures que nadie espera
+
+Un `try` solo protege lo que ocurre dentro de él, y eso incluye lo que esperas con `await` ahí. Si lanzas un Future sin esperarlo, su error llega más tarde, cuando el `try` ya terminó:
+
+```dart
+Future<void> guardar() async {
+  await Future.delayed(const Duration(milliseconds: 10));
+  throw Exception('disco lleno');
+}
+
+Future<void> main() async {
+  try {
+    guardar(); // sin await
+    print('¿guardado?');
+  } catch (e) {
+    print('nunca llega aquí');
+  }
+  await Future.delayed(const Duration(milliseconds: 50));
+  print('fin');
+}
+// ¿guardado?
+// Unhandled exception:
+// Exception: disco lleno
+// (el programa termina con error y "fin" no se imprime)
+```
+
+Un error que nadie escucha se reporta como **no manejado**. En consola, el programa muere. En Flutter, el framework lo registra en la consola y la app sigue, pero tu código nunca se enteró: no mostraste el mensaje ni reintentaste.
+
+A veces sí quieres lanzar algo y no esperarlo, por ejemplo enviar una métrica. Para dejarlo claro existe `unawaited` de `dart:async`, que no hace nada más que marcar la intención (y callar al lint `unawaited_futures` si lo activas). El error lo tienes que manejar tú:
+
+```dart
+import 'dart:async';
+
+Future<void> enviarMetrica() async {
+  await Future.delayed(const Duration(milliseconds: 10));
+  throw Exception('servidor de métricas caído');
+}
+
+Future<void> main() async {
+  unawaited(enviarMetrica().catchError((Object e) => print('registrado: $e')));
+  print('la pantalla sigue');
+  await Future.delayed(const Duration(milliseconds: 50));
+}
+// la pantalla sigue
+// registrado: Exception: servidor de métricas caído
+```
+
+<Nota tipo="cuidado">
+`unawaited` no captura errores. Si el Future falla y no le pusiste `catchError`, el error sigue siendo no manejado. Úsalo solo cuando de verdad no te importa cuándo termina, y siempre con su propio manejo de errores.
+</Nota>
+
+## Varias tareas a la vez: Future.wait
+
+Un Future empieza a trabajar en cuanto lo creas, no cuando lo esperas. Si esperas una tarea antes de crear la siguiente, van en fila:
+
+```dart
+Future<String> pedir(String recurso) async {
+  await Future.delayed(const Duration(milliseconds: 100));
+  return recurso;
+}
+
+Future<void> main() async {
+  final reloj = Stopwatch()..start();
+  await pedir('usuario');
+  await pedir('pedidos');
+  await pedir('avisos');
+  print('en fila: ${reloj.elapsedMilliseconds} ms'); // unos 300 ms
+
+  reloj.reset();
+  final todos = await Future.wait([pedir('usuario'), pedir('pedidos'), pedir('avisos')]);
+  print('en paralelo: ${reloj.elapsedMilliseconds} ms'); // unos 100 ms
+  print(todos); // [usuario, pedidos, avisos]
+}
+```
+
+`Future.wait` devuelve los resultados **en el orden de la lista**, no en el orden en que terminaron. Si los Futures son de tipos distintos, Dart 3 ofrece `.wait` sobre un record, que conserva cada tipo:
+
+```dart
+Future<void> main() async {
+  final (nombre, edad) = await (
+    Future.value('Ana'),
+    Future.value(30),
+  ).wait;
+  print('$nombre, $edad'); // Ana, 30
+}
+```
+
+Si alguna falla, `.wait` sobre un record lanza un `ParallelWaitError` con los valores y errores de cada posición.
+
+### Cuando una falla
+
+Por defecto, `Future.wait` espera a que terminen **todas** y después falla con el primer error. Con `eagerError: true` falla apenas llega el error, aunque las demás sigan corriendo:
+
+```dart
+Future<int> tarea(String nombre, int ms, {bool falla = false}) async {
+  await Future.delayed(Duration(milliseconds: ms));
+  print('termina $nombre');
+  if (falla) throw StateError('falló $nombre');
+  return ms;
+}
+
+Future<void> main() async {
+  try {
+    await Future.wait([tarea('a', 10, falla: true), tarea('b', 50)]);
+  } catch (e) {
+    print('capturado: $e');
+  }
+  // termina a, termina b, capturado: Bad state: falló a
+
+  try {
+    await Future.wait([tarea('c', 10, falla: true), tarea('d', 50)], eagerError: true);
+  } catch (e) {
+    print('capturado: $e');
+  }
+  // termina c, capturado: Bad state: falló c, termina d
+  await Future.delayed(const Duration(milliseconds: 60));
+}
+```
+
+<Nota tipo="cuidado">
+Crear dos Futures y esperarlos uno tras otro (`final a = pedir(); final b = pedir(); await a; await b;`) también corre en paralelo, pero tiene una trampa: si `b` falla mientras esperas `a`, nadie está escuchando a `b` y su error queda no manejado. `Future.wait` escucha a todas desde el principio.
+</Nota>
+
+```dart ejercicio id="m3l2-paralelo" titulo="Tres descargas a la vez" esperado="[A.TXT, B.TXT, C.TXT]\nMáximo en paralelo: 3"
+var activas = 0;
+var maximo = 0;
+
+Future<String> descargar(String archivo) async {
+  activas++;
+  if (activas > maximo) maximo = activas;
+  await Future.delayed(const Duration(milliseconds: 30));
+  activas--;
+  return archivo.toUpperCase();
+}
+
+Future<void> main() async {
+  // Descarga los tres archivos en paralelo con Future.wait.
+  // El resultado debe conservar el orden a, b, c.
+  final a = await descargar('a.txt');
+  final b = await descargar('b.txt');
+  final c = await descargar('c.txt');
+  print([a, b, c]);
+  print('Máximo en paralelo: $maximo');
+}
+```
+
+```dart solucion para="m3l2-paralelo"
+var activas = 0;
+var maximo = 0;
+
+Future<String> descargar(String archivo) async {
+  activas++;
+  if (activas > maximo) maximo = activas;
+  await Future.delayed(const Duration(milliseconds: 30));
+  activas--;
+  return archivo.toUpperCase();
+}
+
+Future<void> main() async {
+  final resultado = await Future.wait([
+    descargar('a.txt'),
+    descargar('b.txt'),
+    descargar('c.txt'),
+  ]);
+  print(resultado);
+  print('Máximo en paralelo: $maximo');
+}
+```
+
+## Límite de tiempo: timeout
+
+`.timeout(duracion)` devuelve un Future nuevo que falla con `TimeoutException` (de `dart:async`) si el original no termina a tiempo. Con `onTimeout` devuelves un valor de respaldo en lugar de fallar.
+
+```dart
+import 'dart:async';
+
+Future<String> lento() =>
+    Future.delayed(const Duration(milliseconds: 200), () => 'datos');
+
+Future<void> main() async {
+  try {
+    await lento().timeout(const Duration(milliseconds: 20));
+  } on TimeoutException catch (e) {
+    print('se acabó el tiempo: ${e.duration}'); // 0:00:00.020000
+  }
+
+  final valor = await lento().timeout(
+    const Duration(milliseconds: 20),
+    onTimeout: () => 'respaldo',
+  );
+  print(valor); // respaldo
+}
+```
+
+Los Futures de Dart no se pueden cancelar. Después del timeout, la operación original sigue hasta terminar; simplemente nadie usa su resultado. Por eso este programa tarda unos 200 ms en salir aunque el timeout sea de 20 ms.
+
+```dart ejercicio id="m3l2-timeout" titulo="Caché si el servidor tarda" esperado="usando caché"
+import 'dart:async';
+
+Future<String> consultarServidor() =>
+    Future.delayed(const Duration(milliseconds: 300), () => 'datos frescos');
+
+Future<void> main() async {
+  // Espera como máximo 50 ms. Si no llega a tiempo, imprime "usando caché".
+  // Hazlo capturando TimeoutException (sin onTimeout).
+  final datos = await consultarServidor();
+  print(datos);
+}
+```
+
+```dart solucion para="m3l2-timeout"
+import 'dart:async';
+
+Future<String> consultarServidor() =>
+    Future.delayed(const Duration(milliseconds: 300), () => 'datos frescos');
+
+Future<void> main() async {
+  try {
+    final datos = await consultarServidor().timeout(const Duration(milliseconds: 50));
+    print(datos);
+  } on TimeoutException {
+    print('usando caché');
+  }
+}
+```
+
+## El primero que llegue: Future.any
+
+`Future.any` se completa con el resultado del primer Future que termine. Sirve, por ejemplo, para consultar dos réplicas y quedarte con la más rápida.
+
+```dart
+Future<String> replica(String nombre, int ms) =>
+    Future.delayed(Duration(milliseconds: ms), () => nombre);
+
+Future<void> main() async {
+  final ganador = await Future.any([replica('norte', 40), replica('sur', 10)]);
+  print(ganador); // sur
+}
+```
+
+Ojo: "el primero que termine" incluye errores. Si el más rápido falla, `Future.any` falla con ese error aunque los demás habrían respondido bien.
+
+<Quiz preguntas={[
+  {
+    p: "Dentro de `try { return pedir(); } catch (e) { ... }` en una función `async`, `pedir()` falla después de un `await` interno. ¿Qué pasa?",
+    opciones: ["El `catch` lo captura", "El error escapa al que llamó la función", "El error se ignora"],
+    correcta: 1,
+    explicacion: "Sin `await`, la función devuelve el Future y sale del `try` antes del error. Con `return await pedir();` el `catch` sí lo captura."
+  },
+  {
+    p: "¿Qué hace `unawaited(guardar())` si `guardar` lanza una excepción?",
+    opciones: ["La captura y la descarta", "La convierte en un `TimeoutException`", "Nada: el error queda no manejado"],
+    correcta: 2,
+    explicacion: "`unawaited` solo marca la intención de no esperar. Para manejar el error necesitas su propio `catchError` o un `try` dentro de `guardar`."
+  },
+  {
+    p: "`Future.wait([a, b])` con valores por defecto: `a` falla a los 10 ms y `b` termina a los 50 ms. ¿Cuándo falla el Future combinado?",
+    opciones: ["A los 10 ms", "A los 50 ms, cuando terminan todas", "Nunca falla, devuelve null para `a`"],
+    correcta: 1,
+    explicacion: "Sin `eagerError: true`, `Future.wait` espera a que todas terminen y luego reporta el primer error."
+  },
+  {
+    p: "Pones `.timeout(Duration(seconds: 5))` a una petición y se cumple el plazo. ¿Qué pasa con la petición?",
+    opciones: ["Se cancela", "Sigue corriendo, pero ya nadie usa su resultado", "Se reintenta automáticamente"],
+    correcta: 1,
+    explicacion: "Los Futures de Dart no se cancelan. El timeout solo hace que dejes de esperar y recibas un `TimeoutException`."
+  }
+]} />

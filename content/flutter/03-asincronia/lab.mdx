@@ -1,0 +1,110 @@
+---
+titulo: Descargador simulado
+resumen: Un descargador de consola que baja archivos ficticios con concurrencia limitada, informa el progreso con un Stream, reintenta fallos tipados y corta las descargas lentas con timeout. Lo pruebas con package:test usando retrasos falsos.
+comando: dart create -t console labs/descargador
+criterios:
+  - "`dart run` descarga 8 archivos simulados con retrasos aleatorios de 20 a 100 ms y termina imprimiendo cuántos se completaron y cuántos fallaron."
+  - "El límite de concurrencia es un parámetro (3 por defecto) y nunca hay más descargas activas que ese límite. Una prueba lo comprueba con un contador de activas."
+  - "El progreso se publica en un `Stream<Progreso>` y la consola muestra una línea por evento: iniciado, completado, reintento y fallido."
+  - "Los fallos se modelan con una excepción propia, `DescargaFallida`, que guarda el nombre del archivo y el número de intento."
+  - "Cada archivo se reintenta hasta 2 veces antes de darse por fallido. Una prueba verifica que un archivo que falla solo en el primer intento termina como completado."
+  - "Una descarga que supera el tiempo límite cuenta como fallo con `TimeoutException` y también se reintenta. Una prueba lo cubre."
+  - "El retraso y los fallos se inyectan en el constructor, así que las pruebas no usan `Random` y `dart test` termina en menos de 2 segundos."
+  - "El `StreamController` del progreso se cierra al terminar y el programa sale solo, sin quedarse colgado."
+---
+
+Vas a construir el núcleo de algo que existe en muchas apps: una cola de descargas que baja varios archivos a la vez sin saturar la red, muestra el avance y se recupera de fallos. Aquí no hay red real: cada descarga es un `Future.delayed` con un retraso aleatorio. Practicas todo el módulo: Futures, `Future.wait`, errores tipados, `timeout`, `StreamController` y pruebas asíncronas.
+
+## Punto de partida
+
+```bash
+dart create -t console labs/descargador
+cd labs/descargador
+dart run
+dart test
+```
+
+La plantilla ya trae `package:test` como dependencia de desarrollo y una carpeta `test/`. Pon la lógica en `lib/descargador.dart`, el programa en `bin/descargador.dart` y las pruebas en `test/descargador_test.dart`.
+
+## Pasos sugeridos
+
+### 1. El modelo
+
+Define la excepción y los eventos de progreso. Una clase `sealed` te deja usar un `switch` exhaustivo al imprimir.
+
+```dart
+class DescargaFallida implements Exception {
+  final String archivo;
+  final int intento;
+  final String motivo;
+  DescargaFallida(this.archivo, this.intento, this.motivo);
+
+  @override
+  String toString() => 'DescargaFallida($archivo, intento $intento): $motivo';
+}
+
+sealed class Progreso {
+  const Progreso(this.archivo);
+  final String archivo;
+}
+
+// Crea Iniciado, Completado, Reintento y Fallido como subclases.
+```
+
+### 2. Inyecta la simulación
+
+La clave para poder probar es que el descargador no decida cuánto tarda ni cuándo falla. Recibe esa decisión desde afuera:
+
+```dart
+typedef Simulador = Future<void> Function(String archivo, int intento);
+```
+
+En `bin/` pasas un simulador con `Random` y retrasos de 20 a 100 ms. En las pruebas pasas uno determinista con retrasos de 1 a 5 ms y fallos programados (por ejemplo, "`b.txt` falla solo en el intento 1").
+
+### 3. Concurrencia limitada
+
+`Future.wait` sobre los 8 archivos los lanzaría todos a la vez. Para limitar a N, lanza N **trabajadores**: cada uno saca el siguiente archivo de una cola compartida (`Queue` de `dart:collection`) y lo descarga, hasta que la cola se vacía. Espera a los N trabajadores con `Future.wait`. Como todo corre en un solo hilo, sacar de la cola no tiene condiciones de carrera.
+
+### 4. Reintentos y timeout
+
+Para cada archivo, un bucle de intentos:
+
+- Emite `Iniciado`.
+- Espera `simular(archivo, intento).timeout(limite)`.
+- Si termina, emite `Completado` y sal del bucle.
+- Si lanza `DescargaFallida` o `TimeoutException`, emite `Reintento` y vuelve a intentar, o `Fallido` si ya no quedan reintentos.
+
+Captura los dos tipos con `on`, no con un `catch` genérico, para que un bug de tu código no se disfrace de descarga fallida.
+
+### 5. El stream de progreso
+
+Un `StreamController<Progreso>` privado y un getter `progreso` público. Ciérralo cuando terminen todos los trabajadores. En `bin/`, escucha el stream **antes** de empezar a descargar e imprime cada evento con un `switch` sobre el tipo.
+
+### 6. Pruebas
+
+Con `package:test`, cada prueba crea su propio descargador con un simulador falso. Algunas ideas:
+
+```dart
+import 'package:test/test.dart';
+
+void main() {
+  test('nunca supera el límite de concurrencia', () async {
+    var activas = 0;
+    var maximo = 0;
+    // Crea el descargador con un simulador que incremente `activas`,
+    // espere 2 ms y la decremente en un finally.
+    // Descarga 10 archivos con límite 3.
+    expect(maximo, lessThanOrEqualTo(3));
+  });
+}
+```
+
+Para verificar los eventos, junta el stream en una lista (`progreso.toList()`) en paralelo con la descarga, o usa los matchers de streams de `package:test`, como `emitsInOrder` y `emitsThrough`, con `expectLater`.
+
+## Pistas
+
+- Si el programa no termina, revisa que cerraste el controller. Si termina antes de imprimir todo, revisa que esperas a los trabajadores antes de cerrarlo.
+- Para la prueba del timeout, usa un simulador que tarde 50 ms con un límite de 10 ms. El timeout no cancela el `Future.delayed`, que sigue corriendo un rato después: mantén cortos los retrasos falsos.
+- Si nadie escucha un `StreamController` normal, el Future que devuelve `close()` nunca se completa, y un `await` sobre él deja tu programa a medias. Por eso hay que suscribirse antes de esperar la descarga.
+- Para la cuenta final, no hace falta otra estructura: escucha el mismo stream y cuenta los `Completado` y `Fallido`.
+- Si en algún momento llamas a `simular` sin esperar su Future, su error quedará no manejado. Cada Future que creas debe estar esperado o dentro de un `Future.wait`.

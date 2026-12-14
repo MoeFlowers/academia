@@ -1,0 +1,268 @@
+---
+titulo: Editor y terminal
+resumen: VS Code con las extensiones de Dart y Flutter, los comandos de dart y flutter que usarás a diario, hot reload contra hot restart y cómo funcionan los lints.
+minutos: 25
+tarjetas:
+  - id: m0-hot-reload-vs-restart
+    frente: "¿Qué diferencia hay entre hot reload (`r`) y hot restart (`R`)?"
+    reverso: "Hot reload inyecta el código nuevo y vuelve a ejecutar `build`, conservando el estado. Hot restart reinicia la app desde `main()` y pierde el estado."
+  - id: m0-dart-fix
+    frente: "¿Qué hace `dart fix --apply` y cómo lo previsualizas?"
+    reverso: "Aplica las correcciones automáticas que sugiere el analizador. `dart fix --dry-run` muestra qué cambiaría sin tocar nada."
+  - id: m0-pub-add-dev
+    frente: "¿Cómo agregas un paquete a `dev_dependencies` desde la terminal?"
+    reverso: "Con el prefijo `dev:`, por ejemplo `flutter pub add dev:mocktail` (o `dart pub add dev:mocktail`)."
+  - id: m0-analysis-options
+    frente: "¿Para qué sirve `analysis_options.yaml`?"
+    reverso: "Configura el analizador: qué conjunto de lints incluye (`include:`), qué reglas activas o apagas (`linter: rules:`) y opciones del formateador."
+  - id: m0-run-device
+    frente: "¿Cómo eliges en qué dispositivo corre `flutter run`?"
+    reverso: "Con `-d` y el id que muestra `flutter devices`, por ejemplo `flutter run -d chrome`."
+---
+
+Vas a pasar el curso entre el editor y la terminal. Esta lección deja listo VS Code, repasa los comandos de `dart` y `flutter` que más usarás, explica la diferencia entre hot reload y hot restart y muestra cómo el analizador revisa tu código antes de que lo ejecutes.
+
+## VS Code y sus extensiones
+
+Instala dos extensiones del marketplace, las dos publicadas por *Dart Code*:
+
+- **Dart**: resaltado, autocompletado, análisis en vivo, formato al guardar y depurador para cualquier programa Dart.
+- **Flutter**: crear proyectos, elegir dispositivo, correr la app con hot reload y abrir DevTools. Al instalarla se instala también la de Dart.
+
+Lo que usarás desde el primer día:
+
+| Acción | Cómo |
+|---|---|
+| Crear un proyecto | Paleta de comandos (`Ctrl+Shift+P`) y "Flutter: New Project" |
+| Elegir dispositivo | Clic en el dispositivo de la barra de estado, abajo a la derecha |
+| Correr con depurador | `F5` |
+| Hot reload | Guardar con `Ctrl+S` mientras la app corre |
+| Ver problemas | Panel **Problems** (`Ctrl+Shift+M`), alimentado por el analizador |
+| Formatear | `Shift+Alt+F`, o activar "Format On Save" |
+
+La extensión encuentra el SDK por el PATH. Si no lo encuentra, te pide la ruta: apúntala a `C:\src\flutter`.
+
+## Comandos de Dart
+
+`dart` es la herramienta del lenguaje. Funciona igual dentro y fuera de un proyecto Flutter.
+
+| Comando | Qué hace |
+|---|---|
+| `dart create -t console nombre` | Crea un proyecto de consola (otras plantillas: `cli`, `package`, `server-shelf`, `web`) |
+| `dart run` | Ejecuta `bin/<nombre>.dart` del proyecto; `dart run archivo.dart` ejecuta un archivo suelto |
+| `dart analyze` | Revisa todo el proyecto y lista errores, warnings e infos |
+| `dart format .` | Reescribe los archivos con el estilo oficial |
+| `dart fix --dry-run` | Muestra las correcciones automáticas disponibles |
+| `dart fix --apply` | Las aplica |
+| `dart pub get` | Descarga las dependencias de `pubspec.yaml` |
+| `dart pub add paquete` | Agrega una dependencia y la descarga; `dev:paquete` la pone en `dev_dependencies` |
+| `dart test` | Corre las pruebas de un proyecto Dart puro |
+
+La salida de `dart analyze` tiene siempre la misma forma: severidad, archivo con línea y columna, mensaje y nombre de la regla.
+
+```text
+Analyzing ana...
+
+warning - lib\main.dart:2:7 - The value of the local variable 'x' isn't used. Try removing the variable or using it. - unused_local_variable
+   info - lib\main.dart:3:3 - Don't invoke 'print' in production code. Try using a logging framework. - avoid_print
+
+2 issues found.
+```
+
+El código de salida importa en CI: con errores o warnings, `dart analyze` termina con un código distinto de 0; con solo infos termina en 0, salvo que pases `--fatal-infos`.
+
+```dart ejercicio id="m0l2-analyzer" titulo="Leer una línea del analizador" esperado="Severidad: info\nLínea: 3\nRegla: avoid_print"
+void main() {
+  // r"..." es un string crudo: la \ no escapa nada.
+  const linea =
+      r"   info - lib\main.dart:3:3 - Don't invoke 'print' in production code. Try using a logging framework. - avoid_print";
+  // Imprime la severidad, el número de línea y el nombre de la regla.
+  // Pista: separa por ' - ' y piensa por qué la regla es el último trozo
+  // y no el cuarto.
+  print(linea);
+}
+```
+
+```dart solucion para="m0l2-analyzer"
+void main() {
+  const linea =
+      r"   info - lib\main.dart:3:3 - Don't invoke 'print' in production code. Try using a logging framework. - avoid_print";
+  final partes = linea.trim().split(' - ');
+  final severidad = partes.first;
+  final numeroLinea = partes[1].split(':')[1];
+  final regla = partes.last;
+  print('Severidad: $severidad');
+  print('Línea: $numeroLinea');
+  print('Regla: $regla');
+}
+```
+
+## Comandos de Flutter
+
+`flutter` envuelve a `dart` y agrega lo que tiene que ver con plataformas, dispositivos y compilación.
+
+| Comando | Qué hace |
+|---|---|
+| `flutter create nombre` | Crea una app con carpetas para cada plataforma; `--empty` deja un `main.dart` mínimo |
+| `flutter devices` | Lista los dispositivos disponibles y su id |
+| `flutter run -d chrome` | Compila en modo debug y abre la app en Chrome con hot reload |
+| `flutter pub get` / `flutter pub add` | Igual que `dart pub`, pero resolviendo contra el SDK de Flutter |
+| `flutter analyze` | El analizador, con la configuración del proyecto |
+| `flutter test` | Corre las pruebas de `test/`, incluidas las de widgets |
+| `flutter emulators` | Lista los emuladores de Android instalados |
+
+`flutter devices` en esta máquina, con Visual Studio instalado, muestra algo así:
+
+```text
+Found 3 connected devices:
+  Windows (desktop) • windows • windows-x64    • Microsoft Windows
+  Chrome (web)      • chrome  • web-javascript • Google Chrome
+  Edge (web)        • edge    • web-javascript • Microsoft Edge
+```
+
+La segunda columna es el id que va después de `-d`. Si no pasas `-d` y hay varios dispositivos, `flutter run` te pregunta cuál usar.
+
+<Nota tipo="clave">
+En un proyecto Flutter usa `flutter pub` en vez de `dart pub`. Los paquetes como `flutter_test` dependen del SDK de Flutter, y `flutter pub` sabe dónde está.
+</Nota>
+
+```dart ejercicio id="m0l2-dispositivo" titulo="¿A qué dispositivo va?" esperado="chrome\nsin -d\nwindows"
+String dispositivo(String comando) {
+  // Devuelve la palabra que sigue a -d, o 'sin -d' si no aparece.
+  return comando;
+}
+
+void main() {
+  print(dispositivo('flutter run -d chrome'));
+  print(dispositivo('flutter run'));
+  print(dispositivo('flutter run --release -d windows'));
+}
+```
+
+```dart solucion para="m0l2-dispositivo"
+String dispositivo(String comando) {
+  final partes = comando.split(' ');
+  final i = partes.indexOf('-d');
+  if (i == -1 || i == partes.length - 1) return 'sin -d';
+  return partes[i + 1];
+}
+
+void main() {
+  print(dispositivo('flutter run -d chrome'));
+  print(dispositivo('flutter run'));
+  print(dispositivo('flutter run --release -d windows'));
+}
+```
+
+## Hot reload y hot restart
+
+Mientras `flutter run` está activo, la terminal acepta teclas:
+
+| Tecla | Acción |
+|---|---|
+| `r` | **Hot reload**: inyecta el código cambiado y vuelve a ejecutar los métodos `build`. El estado se conserva: si el contador iba en 7, sigue en 7. |
+| `R` | **Hot restart**: recarga todo el código y arranca otra vez desde `main()`. El estado se pierde. |
+| `h` | Lista todos los comandos disponibles |
+| `q` | Cierra la app y termina `flutter run` |
+
+Hot reload tarda menos de un segundo y es lo que usarás casi siempre. Necesitas hot restart cuando el cambio está en código que no vuelve a ejecutarse en un reload: el cuerpo de `main()`, el valor inicial de un campo de estado o una variable global. Y necesitas parar y volver a correr la app cuando cambias código nativo o agregas un paquete con código de plataforma.
+
+<Nota tipo="cuidado">
+Si cambias el valor inicial de un contador (`int _contador = 0;` a `10`) y haces hot reload, no verás el 10: el estado ya existía y se conserva. No es un error, es justamente lo que hace hot reload. Usa `R`.
+</Nota>
+
+```dart ejercicio id="m0l2-teclas" titulo="Teclas de flutter run" esperado="r -> hot reload\nR -> hot restart\nq -> salir\nx -> desconocida"
+String accion(String tecla) {
+  // r: hot reload, R: hot restart, q: salir, cualquier otra: desconocida.
+  // Ojo: 'r' y 'R' son distintas.
+  return '?';
+}
+
+void main() {
+  for (final tecla in ['r', 'R', 'q', 'x']) {
+    print('$tecla -> ${accion(tecla)}');
+  }
+}
+```
+
+```dart solucion para="m0l2-teclas"
+String accion(String tecla) {
+  return switch (tecla) {
+    'r' => 'hot reload',
+    'R' => 'hot restart',
+    'q' => 'salir',
+    _ => 'desconocida',
+  };
+}
+
+void main() {
+  for (final tecla in ['r', 'R', 'q', 'x']) {
+    print('$tecla -> ${accion(tecla)}');
+  }
+}
+```
+
+## analysis_options.yaml y los lints
+
+El analizador comprueba tipos y errores de compilación siempre. Además aplica **lints**: reglas de estilo y de buenas prácticas que tú eliges. Se configuran en `analysis_options.yaml`, en la raíz del proyecto.
+
+`flutter create` genera este archivo (sin los comentarios):
+
+```yaml
+include: package:flutter_lints/flutter.yaml
+
+linter:
+  rules:
+```
+
+`include` trae un conjunto de reglas ya armado: `flutter_lints` en apps Flutter, `lints/recommended.yaml` en proyectos `dart create`. Ese paquete es una `dev_dependency` de tu proyecto. Debajo de `rules` activas o apagas reglas puntuales, y puedes ajustar el formateador:
+
+```yaml
+include: package:flutter_lints/flutter.yaml
+
+linter:
+  rules:
+    avoid_print: false              # apaga una regla del conjunto
+    prefer_single_quotes: true      # activa una que no viene incluida
+
+formatter:
+  page_width: 100                   # ancho de línea para dart format
+```
+
+Para silenciar una regla en una sola línea o en un archivo, usa comentarios:
+
+```dart
+// ignore: avoid_print
+print('solo para depurar');
+
+// ignore_for_file: avoid_print
+```
+
+Úsalos poco. Si te encuentras ignorando la misma regla en muchos archivos, apágala en `analysis_options.yaml` y deja claro por qué.
+
+<Quiz preguntas={[
+  {
+    p: "Cambiaste el texto de un `Text` en `build` y quieres verlo sin perder el estado. ¿Qué tecla usas en `flutter run`?",
+    opciones: ["`r`", "`R`", "`q` y volver a correr"],
+    correcta: 0,
+    explicacion: "Hot reload vuelve a ejecutar `build` con el código nuevo y conserva el estado."
+  },
+  {
+    p: "¿Qué hace `flutter pub add dev:mocktail`?",
+    opciones: ["Instala una versión de desarrollo (prerelease) de `mocktail`", "Agrega `mocktail` a `dev_dependencies` y lo descarga", "Descarga `mocktail` sin tocar `pubspec.yaml`"],
+    correcta: 1,
+    explicacion: "El prefijo `dev:` indica la sección del pubspec, no el tipo de versión. `pub add` siempre escribe en `pubspec.yaml` y luego descarga."
+  },
+  {
+    p: "`dart analyze` reporta solo un `info` de `avoid_print`. ¿Con qué código termina?",
+    opciones: ["0, salvo que uses `--fatal-infos`", "1 siempre", "2, igual que con un warning"],
+    correcta: 0,
+    explicacion: "Por defecto solo los errores y warnings hacen fallar el comando. `--fatal-infos` vuelve fatales también las infos."
+  },
+  {
+    p: "¿Dónde apagas una regla de lint para todo el proyecto?",
+    opciones: ["En `pubspec.yaml`, bajo `dev_dependencies`", "En `analysis_options.yaml`, bajo `linter: rules:`", "Con `// ignore:` en `main.dart`"],
+    correcta: 1,
+    explicacion: "`analysis_options.yaml` configura el analizador para todo el proyecto. `// ignore:` afecta solo una línea."
+  }
+]} />

@@ -1,0 +1,303 @@
+---
+titulo: Anatomía de un proyecto Flutter
+resumen: Qué genera flutter create, qué dice cada campo de pubspec.yaml, cómo funcionan las versiones con ^ y qué hacen main() y runApp.
+minutos: 25
+tarjetas:
+  - id: m0-dependencies-vs-dev
+    frente: "¿Qué diferencia hay entre `dependencies` y `dev_dependencies`?"
+    reverso: "`dependencies` se compila dentro de la app. `dev_dependencies` solo se usa al desarrollar: pruebas, lints, generadores de código."
+  - id: m0-caret
+    frente: "¿Qué rango significa `^3.4.0`? ¿Y `^0.13.2`?"
+    reverso: "`>=3.4.0 <4.0.0`. Con mayor 0 cambia la regla: `^0.13.2` es `>=0.13.2 <0.14.0`."
+  - id: m0-pubspec-lock
+    frente: "¿Qué guarda `pubspec.lock` y se sube a git en una app?"
+    reverso: "Las versiones exactas que resolvió pub para cada paquete, directo o transitivo. En una app sí se sube, para que todos compilen con las mismas."
+  - id: m0-version-build
+    frente: "En `version: 1.2.0+5`, ¿qué es cada parte?"
+    reverso: "`1.2.0` es el nombre de versión que ve el usuario; `5` es el número de build, que las tiendas exigen que suba en cada entrega."
+  - id: m0-runapp
+    frente: "¿Qué hace `runApp(const MyApp())`?"
+    reverso: "Toma el widget que le pasas, lo vuelve la raíz de la app y lo dibuja en la pantalla."
+---
+
+Un proyecto de `flutter create` trae más de cien archivos. La mayoría no los vas a tocar nunca, pero conviene saber qué es cada cosa para no borrar algo importante ni editar algo generado. Esta lección recorre las carpetas, el `pubspec.yaml` campo por campo, las restricciones de versión y lo mínimo de `main()` y `runApp` para entender el punto de entrada.
+
+## Las carpetas
+
+```text
+hola_flutter/
+  lib/
+    main.dart             tu código empieza aquí
+  test/
+    widget_test.dart      una prueba de ejemplo
+  android/  ios/          proyectos nativos de cada plataforma
+  web/                    index.html, manifest e íconos
+  windows/  linux/  macos/
+  pubspec.yaml            nombre, versión y dependencias
+  pubspec.lock            versiones exactas resueltas (generado)
+  analysis_options.yaml   configuración del analizador
+  .dart_tool/             caché de herramientas (generado)
+  build/                  salida de compilación (generado)
+```
+
+- `lib/` es donde vive todo tu código Dart. En módulos posteriores lo dividirás en carpetas por capa o por funcionalidad.
+- `test/` tiene las pruebas. `flutter test` corre todo lo que termina en `_test.dart`.
+- Las carpetas de plataforma (`android/`, `ios/`, `web/`, `windows/`...) son proyectos nativos que envuelven tu app. Las tocas para cosas puntuales: permisos de Android, el título de la pestaña en `web/index.html`, el ícono de la ventana en Windows. Si no vas a publicar en una plataforma, puedes omitirla con `flutter create --platforms=web,windows`.
+- `.dart_tool/` y `build/` los genera la herramienta. Están en el `.gitignore` que trae el proyecto y puedes borrarlos cuando quieras; se regeneran.
+
+## pubspec.yaml
+
+Es el archivo de configuración del paquete. Este es el que genera `flutter create`, sin comentarios:
+
+```yaml
+name: hola_flutter
+description: "A new Flutter project."
+publish_to: 'none'
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.12.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+```
+
+| Campo | Para qué |
+|---|---|
+| `name` | Nombre del paquete en minúsculas y con guion bajo. Es el que usas en los imports: `package:hola_flutter/main.dart` |
+| `publish_to: 'none'` | Evita publicar la app en pub.dev por accidente |
+| `version` | Versión de la app: nombre de versión y, después del `+`, número de build |
+| `environment: sdk` | Qué versiones de Dart acepta el proyecto. También fija qué funciones del lenguaje puedes usar |
+| `dependencies` | Paquetes que se compilan dentro de la app. `flutter` viene del SDK, no de pub.dev |
+| `dev_dependencies` | Paquetes que solo usas al desarrollar: `flutter_test`, `flutter_lints`, generadores de código |
+| `flutter:` | Configuración propia de Flutter: Material Icons, assets y fuentes |
+
+Para incluir imágenes u otros archivos, los declaras bajo `flutter:`. Una carpeta terminada en `/` incluye todos sus archivos:
+
+```yaml
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/images/
+    - assets/config.json
+```
+
+<Nota tipo="cuidado">
+YAML depende de la indentación. Un espacio de más o de menos bajo `flutter:` hace que `assets` quede fuera de la sección y Flutter no encuentre las imágenes, a veces sin error claro. Usa dos espacios por nivel y nunca tabuladores.
+</Nota>
+
+```dart ejercicio id="m0l3-build" titulo="Leer y subir la versión" esperado="Nombre: 1.0.0\nBuild: 1\nSiguiente: 1.0.0+2"
+const pubspec = '''
+name: hola_flutter
+description: "A new Flutter project."
+version: 1.0.0+1
+environment:
+  sdk: ^3.12.2
+''';
+
+void main() {
+  // 1. Encuentra la línea que empieza con 'version:'.
+  // 2. Separa el nombre de versión y el número de build por el '+'.
+  // 3. Imprime "Nombre: ...", "Build: ..." y "Siguiente: ..." con el
+  //    build sumado en 1.
+  print(pubspec.split('\n').length);
+}
+```
+
+```dart solucion para="m0l3-build"
+const pubspec = '''
+name: hola_flutter
+description: "A new Flutter project."
+version: 1.0.0+1
+environment:
+  sdk: ^3.12.2
+''';
+
+void main() {
+  final linea = pubspec
+      .split('\n')
+      .firstWhere((l) => l.startsWith('version:'));
+  final valor = linea.substring('version:'.length).trim();
+  final partes = valor.split('+');
+  final nombre = partes[0];
+  final build = int.parse(partes[1]);
+  print('Nombre: $nombre');
+  print('Build: $build');
+  print('Siguiente: $nombre+${build + 1}');
+}
+```
+
+## Versiones semánticas y el ^
+
+Los paquetes de pub usan **versionado semántico**: `mayor.menor.parche`.
+
+- Sube el **parche** (`1.0.8` a `1.0.9`): arreglos que no cambian la API.
+- Sube el **menor** (`1.0.9` a `1.1.0`): funciones nuevas compatibles con lo anterior.
+- Sube el **mayor** (`1.1.0` a `2.0.0`): cambios que pueden romper tu código.
+
+El `^` (caret) acepta cualquier versión compatible con la que escribes, es decir, todo hasta el siguiente cambio que rompe:
+
+| Restricción | Equivale a |
+|---|---|
+| `^3.4.0` | `>=3.4.0 <4.0.0` |
+| `^1.0.8` | `>=1.0.8 <2.0.0` |
+| `^0.13.2` | `>=0.13.2 <0.14.0` |
+
+Mientras el mayor es 0, se considera que cualquier cambio de menor puede romper, por eso `^0.13.2` no acepta `0.14.0`.
+
+La misma notación aplica a `environment: sdk`. `sdk: ^3.12.2` dice que el proyecto funciona con Dart 3.12.2 o superior, sin llegar a Dart 4.
+
+```dart ejercicio id="m0l3-caret" titulo="Del ^ al rango" esperado=">=3.4.0 <4.0.0\n>=1.0.8 <2.0.0\n>=0.13.2 <0.14.0"
+String rango(String restriccion) {
+  // Recibe algo como '^3.4.0' y devuelve '>=3.4.0 <4.0.0'.
+  // Si el mayor es 0, el tope sube el menor: '^0.13.2' da '>=0.13.2 <0.14.0'.
+  return restriccion;
+}
+
+void main() {
+  for (final r in ['^3.4.0', '^1.0.8', '^0.13.2']) {
+    print(rango(r));
+  }
+}
+```
+
+```dart solucion para="m0l3-caret"
+String rango(String restriccion) {
+  final version = restriccion.substring(1);
+  final partes = version.split('.').map(int.parse).toList();
+  final mayor = partes[0];
+  final menor = partes[1];
+  final tope = mayor == 0 ? '0.${menor + 1}.0' : '${mayor + 1}.0.0';
+  return '>=$version <$tope';
+}
+
+void main() {
+  for (final r in ['^3.4.0', '^1.0.8', '^0.13.2']) {
+    print(rango(r));
+  }
+}
+```
+
+```dart ejercicio id="m0l3-cumple" titulo="¿La versión cumple la restricción?" esperado="true\nfalse\nfalse\ntrue\nfalse"
+bool cumple(String version, String restriccion) {
+  // Devuelve true si version está dentro del rango que define restriccion.
+  // Compara mayor, menor y parche como números, no como texto:
+  // '3.12.2' es mayor que '3.4.0'.
+  return false;
+}
+
+void main() {
+  print(cumple('3.12.2', '^3.4.0'));
+  print(cumple('3.12.2', '^3.13.0'));
+  print(cumple('4.0.0', '^3.4.0'));
+  print(cumple('0.13.5', '^0.13.2'));
+  print(cumple('0.14.0', '^0.13.2'));
+}
+```
+
+```dart solucion para="m0l3-cumple"
+List<int> partes(String version) =>
+    version.split('.').map(int.parse).toList();
+
+int comparar(List<int> a, List<int> b) {
+  for (var i = 0; i < 3; i++) {
+    if (a[i] != b[i]) return a[i] - b[i];
+  }
+  return 0;
+}
+
+bool cumple(String version, String restriccion) {
+  final v = partes(version);
+  final minimo = partes(restriccion.substring(1));
+  final tope = minimo[0] == 0
+      ? [0, minimo[1] + 1, 0]
+      : [minimo[0] + 1, 0, 0];
+  return comparar(v, minimo) >= 0 && comparar(v, tope) < 0;
+}
+
+void main() {
+  print(cumple('3.12.2', '^3.4.0'));
+  print(cumple('3.12.2', '^3.13.0'));
+  print(cumple('4.0.0', '^3.4.0'));
+  print(cumple('0.13.5', '^0.13.2'));
+  print(cumple('0.14.0', '^0.13.2'));
+}
+```
+
+## pubspec.lock y .dart_tool
+
+`pubspec.yaml` dice qué rangos aceptas; `pubspec.lock` dice qué versión exacta eligió pub para cada paquete, incluidos los que llegan como dependencia de tus dependencias. Lo escribe `flutter pub get` y no se edita a mano.
+
+En una app, `pubspec.lock` se sube a git: así tú, tu equipo y el servidor de CI compilan con las mismas versiones. Para moverlo a versiones nuevas dentro de tus rangos usas `flutter pub upgrade`, y `flutter pub outdated` te dice qué hay disponible.
+
+`.dart_tool/` guarda `package_config.json` (dónde está cada paquete descargado en tu disco) y cachés de compilación. Si el editor marca imports en rojo que sí existen, cerrar el editor, borrar `.dart_tool/` y correr `flutter pub get` suele arreglarlo.
+
+<Nota tipo="dato">
+Los paquetes no se descargan dentro del proyecto. Van a una caché global (en Windows, `%LOCALAPPDATA%\Pub\Cache`) y todos tus proyectos la comparten. Por eso el segundo proyecto con las mismas dependencias resuelve en segundos.
+</Nota>
+
+## main() y runApp
+
+El punto de entrada de una app Flutter es el mismo que el de cualquier programa Dart: `main()` en `lib/main.dart`.
+
+```dart
+import 'package:flutter/material.dart';
+
+void main() {
+  runApp(const MyApp());
+}
+```
+
+`runApp` recibe un widget, lo pone como raíz de la app y arranca el ciclo de dibujo. Todo lo que ves en pantalla sale de ese widget y de los que construye adentro. En la plantilla, `MyApp` devuelve un `MaterialApp` con un tema y una página con el contador.
+
+Por ahora basta con esto: `main()` corre una vez, `runApp` entrega el árbol de widgets a Flutter y desde ahí Flutter se encarga de redibujar. Qué es un widget, la diferencia entre `StatelessWidget` y `StatefulWidget` y cómo funciona `build` lo ves en el módulo 4.
+
+## DevTools
+
+DevTools es la suite de depuración de Flutter. Corre en el navegador y se conecta a tu app mientras está en modo debug. Cuando haces `flutter run`, la terminal imprime un enlace a DevTools; en VS Code la abres con "Dart: Open DevTools" desde la paleta de comandos.
+
+Trae, entre otras, estas vistas:
+
+- **Flutter Inspector**: el árbol de widgets en vivo; seleccionas un elemento en la app y ves qué widget lo dibuja.
+- **Performance** y **CPU Profiler**: qué cuadros tardan de más y en qué se va el tiempo.
+- **Memory** y **Network**: uso de memoria y peticiones HTTP.
+- **Logging**: la salida de `print` y de los logs de la app.
+
+No hace falta dominarla ahora. Basta con saber que existe; la usarás a fondo en el módulo de rendimiento.
+
+<Quiz preguntas={[
+  {
+    p: "Agregas `mocktail` solo para tus pruebas. ¿En qué sección del pubspec va?",
+    opciones: ["`dependencies`", "`dev_dependencies`", "`flutter:`"],
+    correcta: 1,
+    explicacion: "Lo que solo se usa al desarrollar (pruebas, lints, generadores) va en `dev_dependencies` y no se compila dentro de la app."
+  },
+  {
+    p: "Tu pubspec dice `http: ^1.2.0`. ¿Cuál de estas versiones puede elegir pub?",
+    opciones: ["`1.1.9`", "`1.6.0`", "`2.0.0`"],
+    correcta: 1,
+    explicacion: "`^1.2.0` equivale a `>=1.2.0 <2.0.0`. `1.6.0` entra; `1.1.9` es menor que el mínimo y `2.0.0` es el siguiente mayor."
+  },
+  {
+    p: "¿Y si dice `intl: ^0.19.0`? ¿Puede elegir `0.20.0`?",
+    opciones: ["Sí, el `^` acepta hasta `1.0.0`", "No, con mayor 0 el tope es `0.20.0` sin incluirlo", "Solo si corres `flutter pub upgrade`"],
+    correcta: 1,
+    explicacion: "Con mayor 0, cada cambio de menor se trata como incompatible, así que `^0.19.0` es `>=0.19.0 <0.20.0`."
+  },
+  {
+    p: "¿Cuál de estos archivos o carpetas no debería ir a git en una app?",
+    opciones: ["`pubspec.lock`", "`.dart_tool/`", "`analysis_options.yaml`"],
+    correcta: 1,
+    explicacion: "`.dart_tool/` lo genera la herramienta en cada máquina. `pubspec.lock` sí se sube en una app para fijar versiones."
+  }
+]} />

@@ -1,0 +1,13 @@
+{
+  "numero": 1,
+  "titulo": "Dart esencial",
+  "resumen": "Variables, tipos, null safety, control de flujo, funciones y colecciones: la base que usarás en cada widget.",
+  "icono": "braces",
+  "temas": [
+    "var, final y const",
+    "Null safety",
+    "Funciones y closures",
+    "Colecciones",
+    "map, where, fold"
+  ]
+}

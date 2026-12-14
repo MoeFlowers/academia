@@ -1,0 +1,14 @@
+{
+  "numero": 9,
+  "titulo": "Multiplataforma y animaciones",
+  "resumen": "Diseño adaptable a móvil, escritorio y web; animaciones implícitas, explícitas, Hero y CustomPainter.",
+  "icono": "devices",
+  "temas": [
+    "Responsive y adaptive",
+    "APIs nativas",
+    "Accesibilidad",
+    "Animaciones implícitas",
+    "AnimationController",
+    "Hero y CustomPainter"
+  ]
+}

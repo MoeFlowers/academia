@@ -1,0 +1,40 @@
+---
+titulo: Tu primer proyecto Flutter
+resumen: Creas la app de ejemplo, la corres en Chrome, cambias textos y colores con hot reload y dejas el proyecto limpio para el analizador y las pruebas.
+comando: flutter create labs/hola_flutter
+criterios:
+  - "La app corre en Chrome con `flutter run -d chrome`"
+  - "Cambiaste el título de la barra superior y lo viste con hot reload, sin reiniciar la app"
+  - "El texto que está encima del contador está en español"
+  - "El tema ya no es morado: cambiaste `seedColor` y el número del contador tiene un color propio"
+  - "Comprobaste que el contador conserva su valor con `r` y vuelve a 0 con `R`"
+  - "`dart format .` no cambia ningún archivo"
+  - "`flutter analyze` (o `dart analyze`) no muestra problemas"
+  - "`flutter test` pasa"
+---
+
+Vas a crear la app de ejemplo que trae Flutter, correrla en el navegador y modificarla mientras corre. El objetivo no es el código de la app (los widgets llegan en el módulo 4) sino el ciclo de trabajo que repetirás en todo el curso: editar, ver el cambio al instante, analizar y probar.
+
+## Pasos sugeridos
+
+1. **Crear.** Desde la raíz de la academia corre `flutter create labs/hola_flutter`. El nombre del paquete sale del nombre de la carpeta, por eso usa guion bajo. La primera vez descarga paquetes a la caché de pub, así que necesita red.
+2. **Abrir.** Abre la carpeta `labs/hola_flutter` en VS Code (no la raíz de la academia), para que la extensión de Flutter reconozca el proyecto.
+3. **Correr.** En la terminal, dentro de `labs/hola_flutter`, corre `flutter run -d chrome`. La primera compilación tarda; las siguientes no. Pulsa el botón `+` unas cuantas veces.
+4. **Cambiar el título.** En `lib/main.dart`, cambia el texto `'Flutter Demo Home Page'` por uno tuyo. Guarda y pulsa `r` en la terminal (o guarda con `Ctrl+S` si corres desde VS Code). El título cambia y el contador conserva su número.
+5. **Traducir el texto.** Cambia `'You have pushed the button this many times:'` por su versión en español y recarga.
+6. **Cambiar el color.** Cambia el color del tema y dale al número del contador un color distinto del texto. Recarga.
+7. **Hot restart.** Pulsa `R`. El contador vuelve a 0: la app arrancó otra vez desde `main()`.
+8. **Revisar.** Detén la app con `q`. Corre `dart format .`, luego `flutter analyze` y por último `flutter test`.
+
+## Pistas
+
+- El color del tema sale de `ColorScheme` generado a partir de `seedColor`. La plantilla escribe `.fromSeed(seedColor: Colors.deepPurple)`: ese `.fromSeed` es una forma corta de `ColorScheme.fromSeed` que Dart permite cuando el tipo esperado ya se conoce.
+- El número del contador usa `Theme.of(context).textTheme.headlineMedium`. Para cambiarle solo el color sin perder el tamaño, busca qué hace `copyWith` sobre un `TextStyle` (y fíjate en que `headlineMedium` puede ser null).
+- Si cambias el valor inicial de `_counter` y haces `r`, no verás el cambio. Ya sabes por qué y qué tecla usar.
+- `flutter test` corre `test/widget_test.dart`, que busca los textos `'0'` y `'1'` y pulsa el ícono `+`. Si borras el botón o cambias el ícono, la prueba falla: léela antes de tocar esa parte.
+- Si `flutter analyze` marca algo, lee el nombre de la regla al final de la línea y búscala. Si el problema tiene arreglo automático, `dart fix --dry-run` te lo muestra.
+- Si quieres probar con otro navegador, `flutter devices` te da los ids disponibles (por ejemplo `edge`).
+
+<Nota tipo="dato">
+Este ciclo (guardar, `r`, mirar) es la razón por la que Flutter se siente rápido para construir interfaces. Acostúmbrate desde ahora a tener la app corriendo mientras editas, en vez de detenerla y volver a lanzarla en cada cambio.
+</Nota>

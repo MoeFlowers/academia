@@ -3,22 +3,27 @@
 ## Fase 1: base (rama `feat/campus-base`)
 
 - [x] Repo, spec, `.gitignore` de lo personal
-- [ ] Repo público en GitHub
-- [ ] Runner: `/api/run`, `/api/analyze`, `/api/progress`, `/api/health`, con pruebas
-- [ ] Campus: Vite, React, Tailwind, Motion, router, MDX
-- [ ] `DESIGN.md` y tokens claro/oscuro
-- [ ] Shell: barra lateral plegable, drawer móvil
-- [ ] Pantallas: Inicio, Ruta, Lección, Repaso, Laboratorios, Ajustes
-- [ ] Componentes MDX: `Ejercicio`, `Quiz`, `Nota`
-- [ ] Repaso SM-2 y racha, con pruebas
-- [ ] Verificación 1440/390, claro/oscuro
+- [x] Repo público en GitHub
+- [x] Runner: `/api/run`, `/api/analyze`, `/api/progress`, `/api/health`, con pruebas
+- [x] Campus: Vite, React, Tailwind, Motion, router, MDX
+- [x] `DESIGN.md` y tokens claro/oscuro
+- [x] Shell: barra lateral plegable, drawer móvil
+- [x] Pantallas: Inicio, Ruta, Lección, Repaso, Laboratorios, Ajustes
+- [x] Componentes MDX: `Ejercicio`, `Quiz`, `Nota`
+- [x] Repaso SM-2 y racha, con pruebas
+- [x] Verificación 1440/390, claro/oscuro
 
 ## Fase 2: contenido base
 
-- [ ] Módulo 0: entorno y herramientas
-- [ ] Módulo 1: Dart esencial
-- [ ] Módulo 2: Dart orientado a objetos y avanzado
-- [ ] Módulo 3: asincronía
+- [x] Módulo 0: entorno y herramientas
+- [x] Módulo 1: Dart esencial
+- [x] Módulo 2: Dart orientado a objetos y avanzado
+- [x] Módulo 3: asincronía
+
+## Calidad
+
+- [x] Verificador de ejercicios (`pnpm check:ejercicios`): 56 ejercicios pasan
+- [x] Validación de contenido en Vitest
 
 ## Fase 3 en adelante: un módulo por rama
 
