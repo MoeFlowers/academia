@@ -122,7 +122,36 @@ describe('FlutterRunner', () => {
     expect(r.tests[0].error).toMatch(/Hola/);
   }, 120_000);
 
-  it('reports compile errors without tests', async () => {
+  it('lets exercises import the course packages', async () => {
+    const code = `
+import 'package:flutter_bloc/flutter_bloc.dart';
+class Contador extends Cubit<int> {
+  Contador() : super(0);
+  void sumar() => emit(state + 1);
+}`;
+    const prueba = `
+import 'package:bloc_test/bloc_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
+import 'package:get_it/get_it.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+void main() {
+  blocTest<Contador, int>('suma uno', build: Contador.new, act: (c) => c.sumar(), expect: () => [1]);
+  test('paquetes', () {
+    expect(GoRoute(path: '/m/:id', redirect: (_, _) => '/').path, '/m/:id');
+    expect(NumberFormat.decimalPattern('es').format(1234.5), '1.234,5');
+    GetIt.I.registerSingleton<int>(7);
+    expect(GetIt.I<int>(), 7);
+  });
+}`;
+    const r = await runner.test(code, prueba);
+    expect(r.compileError).toBeUndefined();
+    expect(r.tests.filter((t) => t.result !== 'success')).toEqual([]);
+    expect(r.status).toBe('ok');
+  }, 240_000);
+
+    it('reports compile errors without tests', async () => {
     const r = await runner.test('class Saludo { int x = "no"; }', test);
     expect(r.status).toBe('error');
     expect(r.compileError).toMatch(/String/);

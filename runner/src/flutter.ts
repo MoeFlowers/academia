@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { capture } from './dart.ts';
 
@@ -16,6 +17,37 @@ export interface FlutterTestResult {
   prints: string[];
   compileError?: string;
   durationMs: number;
+}
+
+/**
+ * Packages the exercises may import. They must already be in the pub cache:
+ * the project is set up with `flutter pub add --offline`, never from the network.
+ * Bump DEPS_VERSION when this list changes so existing projects are updated.
+ */
+export const EXERCISE_PACKAGES = [
+  'go_router',
+  'intl',
+  'flutter_bloc',
+  'bloc',
+  'equatable',
+  'get_it',
+  'dio',
+  'shared_preferences',
+  'flutter_localizations:{"sdk":"flutter"}',
+  'dev:bloc_test',
+  'dev:mocktail',
+];
+const DEPS_VERSION = 2;
+
+/**
+ * The user's own pub cache. A global PUB_CACHE may point at another project's
+ * cache; the academy should not depend on it. Override with ACADEMIA_PUB_CACHE.
+ */
+export function academyPubCache(): string {
+  if (process.env.ACADEMIA_PUB_CACHE) return process.env.ACADEMIA_PUB_CACHE;
+  return process.platform === 'win32'
+    ? join(process.env.LOCALAPPDATA ?? join(homedir(), 'AppData', 'Local'), 'Pub', 'Cache')
+    : join(homedir(), '.pub-cache');
 }
 
 export function resolveFlutterBin(): string {
@@ -130,19 +162,34 @@ export class FlutterRunner {
     this.projectDir = projectDir;
   }
 
+  private readonly env = { ...process.env, PUB_CACHE: academyPubCache() };
+
   private async ensureProject(): Promise<string | null> {
-    if (existsSync(join(this.projectDir, 'pubspec.yaml')) && existsSync(join(this.projectDir, '.dart_tool'))) return null;
-    mkdirSync(dirname(this.projectDir), { recursive: true });
-    const c = await capture(
-      this.bin,
-      ['create', '--offline', '-e', '--platforms=web', '--project-name', 'ejercicio', this.projectDir],
-      dirname(this.projectDir),
-      180_000,
-      64 * 1024,
-      true,
-    );
-    if (c.exitCode !== 0) return `No se pudo crear el proyecto de ejercicios con flutter create:\n${c.stderr || c.stdout}`;
+    const marker = join(this.projectDir, `.academia-deps-${DEPS_VERSION}`);
+    if (existsSync(marker)) return null;
+
+    if (!existsSync(join(this.projectDir, 'pubspec.yaml'))) {
+      mkdirSync(dirname(this.projectDir), { recursive: true });
+      const c = await capture(
+        this.bin,
+        ['create', '--offline', '-e', '--platforms=web', '--project-name', 'ejercicio', this.projectDir],
+        dirname(this.projectDir),
+        180_000,
+        64 * 1024,
+        true,
+        this.env,
+      );
+      if (c.exitCode !== 0) return `No se pudo crear el proyecto de ejercicios con flutter create:\n${c.stderr || c.stdout}`;
+    }
     mkdirSync(join(this.projectDir, 'test'), { recursive: true });
+
+    // Quoted for cmd: the flutter_localizations entry contains JSON.
+    const pkgs = EXERCISE_PACKAGES.map((p) => (p.includes('"') ? `"${p.replaceAll('"', '\\"')}"` : p));
+    const add = await capture(this.bin, ['pub', 'add', '--offline', ...pkgs], this.projectDir, 180_000, 64 * 1024, true, this.env);
+    if (add.exitCode !== 0) {
+      return `No se pudieron instalar los paquetes de los ejercicios desde la caché de pub (${academyPubCache()}):\n${add.stderr || add.stdout}`;
+    }
+    writeFileSync(marker, new Date().toISOString(), 'utf8');
     return null;
   }
 
@@ -167,6 +214,7 @@ export class FlutterRunner {
       timeoutMs,
       512 * 1024,
       true,
+      this.env,
     );
     const durationMs = Date.now() - started;
     if (c.timedOut) return { status: 'timeout', tests: [], prints: [], durationMs };
