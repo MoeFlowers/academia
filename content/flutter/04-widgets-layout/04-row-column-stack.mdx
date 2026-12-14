@@ -1,0 +1,543 @@
+---
+titulo: Row, Column y Stack
+resumen: Cómo alinear y repartir el espacio con Row y Column, superponer capas con Stack y elegir el contenedor justo en lugar de un Container para todo.
+minutos: 30
+tarjetas:
+  - id: m4-eje-principal-flex
+    frente: "En una `Column`, ¿qué controla `mainAxisAlignment` y qué controla `crossAxisAlignment`?"
+    reverso: "`mainAxisAlignment` reparte en vertical (el eje principal de la columna). `crossAxisAlignment` alinea en horizontal (el eje transversal). En un `Row` es al revés."
+  - id: m4-expanded-vs-flexible
+    frente: "¿Qué diferencia hay entre `Expanded` y `Flexible`?"
+    reverso: "`Expanded` obliga al hijo a ocupar toda su parte del espacio (`FlexFit.tight`). `Flexible` le permite ser más pequeño (`FlexFit.loose`), y lo que no usa no se reparte entre los demás."
+  - id: m4-mainaxissize-min
+    frente: "¿Por qué una `Column` dentro de un `Scaffold` mide todo el alto aunque sus hijos sean pequeños?"
+    reverso: "Porque `mainAxisSize` vale `MainAxisSize.max` por defecto. Con `MainAxisSize.min` mide solo lo que suman sus hijos."
+  - id: m4-stack-tamano
+    frente: "¿De qué depende el tamaño de un `Stack`?"
+    reverso: "De sus hijos sin `Positioned`: mide lo que el más grande de ellos. Los hijos con `Positioned` no cuentan para el tamaño."
+  - id: m4-container-alternativas
+    frente: "Necesitas solo un espacio de 16 px entre dos widgets. ¿Qué usas en lugar de `Container`?"
+    reverso: "`SizedBox(height: 16)`. Es `const`, hace una sola cosa y es lo que pide la regla `sized_box_for_whitespace` de `flutter_lints`."
+---
+
+Casi toda pantalla de Flutter es una combinación de filas, columnas y capas. Una tarjeta de producto es una `Column` con una imagen, un título y un `Row` de precio y botón; un avatar con un aviso de mensajes es un `Stack`. En esta lección aprendes a alinear y repartir el espacio en esos tres widgets, y a escoger el contenedor que hace falta (`SizedBox`, `Padding`, `DecoratedBox`) en lugar de usar `Container` para todo. La próxima lección explica por qué los tamaños se comportan así; aquí te quedas con las herramientas.
+
+## Row y Column: dos ejes
+
+`Row` coloca sus hijos en horizontal y `Column` en vertical. Los dos son el mismo widget por dentro (`Flex`) y comparten parámetros. Lo que cambia es la dirección del **eje principal**:
+
+| | Eje principal | Eje transversal |
+|---|---|---|
+| `Row` | Horizontal | Vertical |
+| `Column` | Vertical | Horizontal |
+
+`mainAxisAlignment` reparte los hijos a lo largo del eje principal y `crossAxisAlignment` los alinea en el otro.
+
+```dart
+Widget resumenPedido() {
+  return const Column(
+    mainAxisAlignment: MainAxisAlignment.center, // en vertical: al centro
+    crossAxisAlignment: CrossAxisAlignment.start, // en horizontal: a la izquierda
+    children: [
+      Text('Pedido 1042'),
+      Text('3 productos'),
+      Text('Total: 18,50'),
+    ],
+  );
+}
+```
+
+Valores de `MainAxisAlignment`:
+
+| Valor | Qué hace con el espacio libre |
+|---|---|
+| `start` (por defecto) | Todo al principio, el espacio sobrante al final |
+| `end` | Todo al final |
+| `center` | Los hijos juntos en el centro |
+| `spaceBetween` | Primer hijo al inicio, último al final, el resto repartido entre ellos |
+| `spaceAround` | Mismo espacio a cada lado de cada hijo (en los bordes queda la mitad) |
+| `spaceEvenly` | Mismo espacio en todos los huecos, bordes incluidos |
+
+Valores de `CrossAxisAlignment`: `center` (por defecto), `start`, `end`, `stretch` (estira cada hijo hasta llenar el eje transversal) y `baseline` (alinea los textos por su línea base; exige también `textBaseline: TextBaseline.alphabetic`, o no compila con `const`).
+
+### mainAxisSize
+
+Por defecto, un `Row` o una `Column` ocupan **todo** el espacio disponible en su eje principal (`MainAxisSize.max`), aunque sus hijos sean pequeños. Por eso una `Column` con dos textos dentro de un `Scaffold` mide todo el alto de la pantalla, y `MainAxisAlignment.center` puede centrarlos. Con `mainAxisSize: MainAxisSize.min` la columna mide solo lo que suman sus hijos: es lo que quieres dentro de un diálogo o de una tarjeta.
+
+### spacing
+
+En el Flutter que usas (3.44), `Row` y `Column` tienen el parámetro `spacing`: los píxeles que se dejan entre cada par de hijos. En código más antiguo verás `SizedBox(height: 8)` intercalados a mano, que hacen lo mismo.
+
+```dart
+Widget datosCliente() {
+  return const Column(
+    spacing: 8,
+    children: [Text('Ana Pérez'), Text('Calle 5, Maracay'), Text('0412 000 0000')],
+  );
+}
+```
+
+`spacing` va solo entre hijos, no antes del primero ni después del último, y se suma al espacio que reparte `mainAxisAlignment`.
+
+```flutter ejercicio id="m4l4-botonera" titulo="Una columna de botones"
+import 'package:flutter/material.dart';
+
+// La columna (Key('columna')) debe medir solo lo que ocupan los botones,
+// cada botón debe ocupar todo el ancho disponible
+// y entre botón y botón debe haber 8 px.
+// Puedes cambiar los parámetros de la Column y de los SizedBox,
+// pero conserva las Key.
+class Botonera extends StatelessWidget {
+  const Botonera({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      key: const Key('columna'),
+      children: [
+        for (var i = 0; i < 3; i++)
+          SizedBox(
+            key: Key('boton-$i'),
+            width: 120,
+            height: 48,
+            child: const ColoredBox(color: Colors.indigo),
+          ),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m4l4-botonera"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('la columna mide solo lo que ocupan los botones', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Botonera())));
+    // 3 botones de 48 px y 2 huecos de 8 px.
+    expect(tester.getSize(find.byKey(const Key('columna'))).height, 160);
+  });
+
+  testWidgets('cada botón ocupa todo el ancho', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Botonera())));
+    for (var i = 0; i < 3; i++) {
+      expect(tester.getSize(find.byKey(Key('boton-$i'))).width, 800);
+    }
+  });
+
+  testWidgets('hay 8 px entre botones', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Botonera())));
+    final primero = tester.getBottomLeft(find.byKey(const Key('boton-0')));
+    final segundo = tester.getTopLeft(find.byKey(const Key('boton-1')));
+    expect(segundo.dy - primero.dy, 8);
+  });
+}
+```
+
+```flutter solucion para="m4l4-botonera"
+import 'package:flutter/material.dart';
+
+class Botonera extends StatelessWidget {
+  const Botonera({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      key: const Key('columna'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 8,
+      children: [
+        for (var i = 0; i < 3; i++)
+          SizedBox(
+            key: Key('boton-$i'),
+            height: 48,
+            child: const ColoredBox(color: Colors.indigo),
+          ),
+      ],
+    );
+  }
+}
+```
+
+## Repartir el espacio: Expanded, Flexible y Spacer
+
+Un hijo normal de un `Row` mide lo que él quiere. Si quieres que un hijo **ocupe el espacio que sobra**, lo envuelves en `Expanded`.
+
+```dart
+Widget filaProducto() {
+  return const Row(
+    children: [
+      Icon(Icons.inventory_2),
+      Expanded(child: Text('Harina de maíz 1 kg')), // todo lo que sobra
+      Text('1,20'),
+    ],
+  );
+}
+```
+
+El `Row` hace dos pasadas: primero mide los hijos sin `Expanded` (el ícono y el precio), y luego reparte lo que queda entre los hijos con `Expanded`, según su `flex`:
+
+```dart
+Widget tresColumnas() {
+  return const Row(
+    children: [
+      Expanded(child: Text('Producto')),         // flex 1: 1/4 del espacio
+      Expanded(flex: 2, child: Text('Detalle')), // flex 2: 2/4
+      Expanded(child: Text('Precio')),           // flex 1: 1/4
+    ],
+  );
+}
+```
+
+`Flexible` es la versión que **permite** al hijo ser más pequeño que su parte. Se controla con `fit`:
+
+| Widget | `fit` | El hijo |
+|---|---|---|
+| `Expanded` | `FlexFit.tight` | Mide exactamente su parte |
+| `Flexible` | `FlexFit.loose` (por defecto) | Mide lo que quiera, hasta su parte como máximo |
+
+`Expanded(child: x)` es lo mismo que `Flexible(fit: FlexFit.tight, child: x)`. Un detalle que sorprende: si un `Flexible` usa menos de su parte, el espacio que deja **no** se reparte entre los demás. En un `Row` de 800 px con tres hijos de `flex: 1`, si el primero es un `Flexible` con un hijo de 100 px, los otros dos `Expanded` miden 266,7 px cada uno (un tercio de 800), no 350.
+
+`Spacer` es un `Expanded` vacío: empuja a los hermanos hacia los extremos. Acepta `flex` como los demás.
+
+```dart
+Widget encabezado() {
+  return const Row(
+    children: [
+      Text('Pedidos'),
+      Spacer(),
+      Icon(Icons.search),
+      Icon(Icons.filter_list),
+    ],
+  );
+}
+```
+
+<Nota tipo="clave">
+`Expanded`, `Flexible` y `Spacer` solo funcionan como hijos directos de un `Row`, una `Column` o un `Flex`. Si los pones dentro de otro widget (un `Padding`, un `Center`), Flutter falla con "Incorrect use of ParentDataWidget". Si necesitas padding, va **dentro** del `Expanded`: `Expanded(child: Padding(...))`.
+</Nota>
+
+```flutter ejercicio id="m4l4-reparto" titulo="Repartir el ancho"
+import 'package:flutter/material.dart';
+
+// Las tres cajas deben llenar todo el ancho del Row,
+// y la del medio (Key('b')) debe medir el doble que las otras dos.
+// Conserva las Key.
+class Reparto extends StatelessWidget {
+  const Reparto({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Row(
+      children: [
+        SizedBox(key: Key('a'), width: 100, height: 50),
+        SizedBox(key: Key('b'), width: 100, height: 50),
+        SizedBox(key: Key('c'), width: 100, height: 50),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m4l4-reparto"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('la caja del medio mide el doble y entre las tres llenan 800 px', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Reparto())));
+    expect(tester.getSize(find.byKey(const Key('a'))).width, 200);
+    expect(tester.getSize(find.byKey(const Key('b'))).width, 400);
+    expect(tester.getSize(find.byKey(const Key('c'))).width, 200);
+  });
+}
+```
+
+```flutter solucion para="m4l4-reparto"
+import 'package:flutter/material.dart';
+
+class Reparto extends StatelessWidget {
+  const Reparto({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Row(
+      children: [
+        Expanded(child: SizedBox(key: Key('a'), height: 50)),
+        Expanded(flex: 2, child: SizedBox(key: Key('b'), height: 50)),
+        Expanded(child: SizedBox(key: Key('c'), height: 50)),
+      ],
+    );
+  }
+}
+```
+
+```flutter ejercicio id="m4l4-barra" titulo="Una barra de encabezado"
+import 'package:flutter/material.dart';
+
+// El título debe quedar pegado a la izquierda y los dos íconos
+// pegados a la derecha, con 8 px entre ellos.
+// Conserva las Key.
+class BarraPedidos extends StatelessWidget {
+  const BarraPedidos({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Row(
+      children: [
+        Text('Pedidos', key: Key('titulo')),
+        Icon(Icons.search, key: Key('buscar')),
+        Icon(Icons.filter_list, key: Key('filtrar')),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m4l4-barra"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('el título queda a la izquierda', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: BarraPedidos())));
+    expect(tester.getTopLeft(find.byKey(const Key('titulo'))).dx, 0);
+  });
+
+  testWidgets('el ícono de filtrar queda pegado al borde derecho', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: BarraPedidos())));
+    expect(tester.getTopRight(find.byKey(const Key('filtrar'))).dx, 800);
+  });
+
+  testWidgets('hay 8 px entre los dos íconos', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: BarraPedidos())));
+    final buscar = tester.getTopRight(find.byKey(const Key('buscar')));
+    final filtrar = tester.getTopLeft(find.byKey(const Key('filtrar')));
+    expect(filtrar.dx - buscar.dx, 8);
+  });
+}
+```
+
+```flutter solucion para="m4l4-barra"
+import 'package:flutter/material.dart';
+
+class BarraPedidos extends StatelessWidget {
+  const BarraPedidos({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Row(
+      spacing: 8,
+      children: [
+        Text('Pedidos', key: Key('titulo')),
+        Spacer(),
+        Icon(Icons.search, key: Key('buscar')),
+        Icon(Icons.filter_list, key: Key('filtrar')),
+      ],
+    );
+  }
+}
+```
+
+## Stack: capas una encima de otra
+
+`Stack` pinta sus hijos uno sobre otro, en orden: el primero queda al fondo y el último encima. Hay dos clases de hijos:
+
+- **Sin posición**: se alinean según `alignment` del `Stack` (por defecto, arriba a la izquierda, `AlignmentDirectional.topStart`). El `Stack` mide lo que el más grande de ellos.
+- **Con `Positioned`**: se colocan por distancia a los bordes del `Stack` (`top`, `right`, `bottom`, `left`, y opcionalmente `width` y `height`). No cuentan para el tamaño del `Stack`.
+
+```dart
+Widget fotoConPrecio() {
+  return const Stack(
+    children: [
+      SizedBox(width: 160, height: 120, child: ColoredBox(color: Colors.grey)),
+      Positioned(
+        left: 8,
+        bottom: 8,
+        child: Text('2,50'),
+      ),
+    ],
+  );
+}
+```
+
+Este `Stack` mide 160 × 120, el tamaño de la caja gris. `Positioned.fill(child: ...)` estira un hijo para cubrir todo el `Stack`, útil para una capa semitransparente encima de una foto.
+
+Por defecto el `Stack` recorta lo que se sale de sus bordes (`clipBehavior: Clip.hardEdge`). Si quieres que un distintivo sobresalga de la esquina con `top: -6`, pon `clipBehavior: Clip.none`.
+
+### Align dentro de un Stack
+
+`Align` también sirve para colocar un hijo en una esquina, pero tiene una trampa: `Align` se hace tan grande como le permitan. Si el `Stack` no tiene un tamaño fijo, un `Align` sin posición lo agranda hasta todo el espacio disponible (un `Stack` con una caja de 64 × 64 y un `Align` dentro de un `Center` termina midiendo 800 × 600). Usa `Positioned` para las esquinas, o pon el `Stack` dentro de un `SizedBox` con medidas fijas si prefieres `Align`.
+
+```flutter ejercicio id="m4l4-distintivo" titulo="Un avatar con aviso"
+import 'package:flutter/material.dart';
+
+// El distintivo (Key('distintivo')) debe quedar en la esquina
+// superior derecha del avatar (Key('avatar')), sin salirse.
+// Conserva las Key y los tamaños.
+class AvatarConAviso extends StatelessWidget {
+  const AvatarConAviso({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Stack(
+      children: [
+        SizedBox(
+          key: Key('avatar'),
+          width: 64,
+          height: 64,
+          child: ColoredBox(color: Colors.blueGrey),
+        ),
+        SizedBox(
+          key: Key('distintivo'),
+          width: 20,
+          height: 20,
+          child: ColoredBox(color: Colors.red),
+        ),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m4l4-distintivo"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('el distintivo queda en la esquina superior derecha del avatar', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: Center(child: AvatarConAviso()))),
+    );
+    final avatar = tester.getTopRight(find.byKey(const Key('avatar')));
+    final distintivo = tester.getTopRight(find.byKey(const Key('distintivo')));
+    expect(distintivo, avatar);
+  });
+
+  testWidgets('el Stack mide lo mismo que el avatar', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(home: Scaffold(body: Center(child: AvatarConAviso()))),
+    );
+    expect(tester.getSize(find.byType(AvatarConAviso)), const Size(64, 64));
+  });
+}
+```
+
+```flutter solucion para="m4l4-distintivo"
+import 'package:flutter/material.dart';
+
+class AvatarConAviso extends StatelessWidget {
+  const AvatarConAviso({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Stack(
+      children: [
+        SizedBox(
+          key: Key('avatar'),
+          width: 64,
+          height: 64,
+          child: ColoredBox(color: Colors.blueGrey),
+        ),
+        Positioned(
+          top: 0,
+          right: 0,
+          child: SizedBox(
+            key: Key('distintivo'),
+            width: 20,
+            height: 20,
+            child: ColoredBox(color: Colors.red),
+          ),
+        ),
+      ],
+    );
+  }
+}
+```
+
+## Contenedores: el widget justo
+
+`Container` es cómodo porque junta muchas cosas: `padding`, `margin`, `color`, `decoration`, `width`, `height`, `constraints`, `alignment` y `transform`. Por dentro no hace nada propio: según los parámetros que le pases, construye un `Padding`, un `Align`, un `ConstrainedBox`, un `DecoratedBox` o un `ColoredBox`, y los anida.
+
+Cuando solo necesitas una de esas cosas, usa directamente el widget que la hace:
+
+| Necesitas | Usa | En lugar de |
+|---|---|---|
+| Un espacio fijo o un tamaño | `SizedBox(height: 16)` | `Container(height: 16)` |
+| Margen interior | `Padding(padding: EdgeInsets.all(16), child: ...)` | `Container(padding: ...)` |
+| Centrar | `Center(child: ...)` | `Container(alignment: Alignment.center, ...)` |
+| Solo un color de fondo | `ColoredBox(color: ..., child: ...)` | `Container(color: ...)` |
+| Bordes, esquinas redondeadas, sombra | `DecoratedBox(decoration: BoxDecoration(...))` | `Container(decoration: ...)` |
+
+Las ventajas son concretas: todos esos widgets tienen constructor `const` y `Container` no (`const Container()` no compila), así que Flutter puede reutilizarlos entre reconstrucciones; y el código dice exactamente qué hace. `flutter_lints` trae las reglas `sized_box_for_whitespace` y `avoid_unnecessary_containers`, que te avisan en los casos más comunes.
+
+```dart
+Widget tarjetaProducto() {
+  return DecoratedBox(
+    decoration: BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(12),
+      border: Border.all(color: Colors.black12),
+    ),
+    child: const Padding(
+      padding: EdgeInsets.all(16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        spacing: 4,
+        children: [Text('Café molido 500 g'), Text('4,80')],
+      ),
+    ),
+  );
+}
+```
+
+`Container` sigue siendo razonable cuando combinas tres o cuatro de sus parámetros a la vez (tamaño, padding, decoración y margen) y el anidado explícito se vuelve difícil de leer.
+
+<Nota tipo="cuidado">
+El tamaño de un `Container` cambia según lo que le pases, y eso confunde. Sin hijo y sin medidas, se hace tan grande como pueda (dentro de un `Center` mide toda la pantalla). Con un hijo, mide lo que el hijo. Con `alignment`, vuelve a crecer hasta el máximo para poder alinear. Y si le pasas `color` y `decoration` a la vez, falla con "Cannot provide both a color and a decoration.": el color va dentro del `BoxDecoration`.
+</Nota>
+
+Otros dos detalles de los widgets simples:
+
+- `SizedBox.expand()` ocupa todo el espacio disponible y `SizedBox.shrink()` mide cero, útil para "no mostrar nada" en una rama de un `if`.
+- `Center` se estira hasta el máximo en los ejes donde tiene límite. Dentro de una `Column`, un `Center` mide todo el ancho, pero solo el alto de su hijo, porque la columna no le pone límite vertical. Ese "no le pone límite" es el tema de la próxima lección.
+
+<Quiz preguntas={[
+  {
+    p: "Tienes `Row(children: [Icon(...), Text(nombreLargo), Text(precio)])` y quieres que el nombre ocupe todo el espacio libre entre el ícono y el precio. ¿Qué haces?",
+    opciones: ["Pones `mainAxisAlignment: MainAxisAlignment.spaceBetween`", "Envuelves el nombre en `Expanded`", "Envuelves el `Row` en `Expanded`"],
+    correcta: 1,
+    explicacion: "`Expanded` le da al hijo el espacio que sobra después de medir a los demás. `spaceBetween` solo reparte huecos; el texto seguiría midiendo lo que mide."
+  },
+  {
+    p: "En un `Row` de 800 px, ¿cuánto mide la caja de `Flexible(child: SizedBox(width: 100))` si su hermano es `Expanded(child: ...)` y ambos tienen `flex: 1`?",
+    opciones: ["400 px", "100 px", "800 px"],
+    correcta: 1,
+    explicacion: "`Flexible` usa `FlexFit.loose`: el hijo puede medir menos que su parte (400 px). La caja pide 100 y mide 100."
+  },
+  {
+    p: "Pones `Padding(padding: EdgeInsets.all(8), child: Expanded(child: Text('Hola')))` dentro de un `Row`. ¿Qué pasa?",
+    opciones: ["Funciona igual que `Expanded(child: Padding(...))`", "Falla con \"Incorrect use of ParentDataWidget\"", "El padding se ignora"],
+    correcta: 1,
+    explicacion: "`Expanded` tiene que ser hijo directo del `Row`. El orden correcto es `Expanded(child: Padding(...))`."
+  },
+  {
+    p: "Un `Stack` tiene una foto de 200 × 150 sin posición y un `Positioned(top: 0, right: 0)` con un ícono. ¿Cuánto mide el `Stack`?",
+    opciones: ["200 × 150", "Todo el espacio disponible", "200 × 150 más el tamaño del ícono"],
+    correcta: 0,
+    explicacion: "El tamaño del `Stack` lo deciden los hijos sin posición. Los `Positioned` se colocan después y no lo cambian."
+  },
+  {
+    p: "¿Cuál es la mejor opción para dejar 24 px de separación vertical entre dos widgets de una `Column` que ya tiene otros espacios distintos?",
+    opciones: ["`Container(height: 24)`", "`const SizedBox(height: 24)`", "`Padding(padding: EdgeInsets.only(top: 24))` alrededor de un `Container()` vacío"],
+    correcta: 1,
+    explicacion: "`SizedBox` hace solo eso y es `const`. Si todos los espacios fueran iguales, usarías `spacing` en la `Column`."
+  }
+]} />

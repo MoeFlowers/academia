@@ -1,0 +1,538 @@
+---
+titulo: Stateless y Stateful
+resumen: Dónde vive lo que cambia en una pantalla, qué reconstruye setState y cómo compartir estado entre widgets hermanos subiéndolo al padre.
+minutos: 30
+tarjetas:
+  - id: m4-stateless-o-stateful
+    frente: "¿Cuándo necesitas un `StatefulWidget` en vez de un `StatelessWidget`?"
+    reverso: "Cuando el widget tiene datos propios que cambian mientras está en pantalla (un contador, un interruptor, una carga). Si todo llega por el constructor, basta con Stateless."
+  - id: m4-setstate-reconstruye
+    frente: "¿Qué hace exactamente `setState`?"
+    reverso: "Ejecuta la función que le pasas y marca el elemento como sucio. En el siguiente fotograma Flutter vuelve a llamar al `build` de ese State, y desde ahí se actualiza lo que haya cambiado debajo."
+  - id: m4-state-sobrevive
+    frente: "Si el padre se reconstruye y crea un widget Stateful nuevo del mismo tipo en el mismo lugar, ¿qué pasa con su `State`?"
+    reverso: "Se conserva. El widget nuevo reemplaza al anterior y el State lo ve en `widget`, pero sus campos siguen con los valores que tenían."
+  - id: m4-widget-punto-x
+    frente: "¿Por qué no copiar en un campo del State un valor que llega por el constructor del widget?"
+    reverso: "Porque el State sobrevive a la reconstrucción: si el padre pasa un valor nuevo, tu copia se queda con el viejo. Lee siempre `widget.x`."
+  - id: m4-levantar-estado
+    frente: "Dos widgets hermanos necesitan el mismo dato y uno lo modifica. ¿Dónde va el estado?"
+    reverso: "En el ancestro común más cercano. Ese padre pasa el valor a uno y un callback (`ValueChanged<T>` o `VoidCallback`) al otro."
+---
+
+En la lección anterior todos los widgets eran fijos: mostraban lo que recibían y nada más. Una pantalla real cambia: un contador sube, un interruptor se enciende, un formulario se llena. Esta lección explica los dos tipos de widget de Flutter, dónde guardar los datos que cambian, qué hace `setState` y cómo compartir un dato entre dos widgets que no se conocen. Es la base sobre la que el módulo 6 construye Cubit.
+
+## Stateless: todo llega de afuera
+
+Un `StatelessWidget` es una función de sus parámetros: con los mismos valores en el constructor, `build` devuelve lo mismo. No tiene memoria propia. La mayoría de los widgets de una app son así: tarjetas, filas de una lista, encabezados.
+
+```dart
+import 'package:flutter/material.dart';
+
+class Saldo extends StatelessWidget {
+  const Saldo({super.key, required this.monto});
+
+  final double monto;
+
+  @override
+  Widget build(BuildContext context) => Text('Saldo: ${monto.toStringAsFixed(2)}');
+}
+```
+
+Si el saldo cambia, `Saldo` no lo sabe: el padre tiene que reconstruirse y crear un `Saldo` nuevo con el monto nuevo.
+
+## Stateful: el widget y su State
+
+Un `StatefulWidget` se divide en dos clases:
+
+```dart
+import 'package:flutter/material.dart';
+
+class Interruptor extends StatefulWidget {
+  const Interruptor({super.key, required this.etiqueta});
+
+  final String etiqueta; // configuración: inmutable, llega del padre
+
+  @override
+  State<Interruptor> createState() => _InterruptorState();
+}
+
+class _InterruptorState extends State<Interruptor> {
+  bool _encendido = false; // estado: mutable, vive aquí
+
+  @override
+  Widget build(BuildContext context) {
+    return SwitchListTile(
+      title: Text(widget.etiqueta), // la configuración se lee con widget.
+      value: _encendido,
+      onChanged: (valor) => setState(() => _encendido = valor),
+    );
+  }
+}
+```
+
+- El **widget** (`Interruptor`) sigue siendo inmutable. Solo guarda la configuración que le pasa el padre.
+- El **State** (`_InterruptorState`) es un objeto aparte, mutable, que Flutter crea una vez con `createState` y guarda en el elemento. Desde él accedes al widget actual con `widget`.
+
+¿Por qué separarlos? Porque el widget se descarta y se vuelve a crear cada vez que el padre se reconstruye, y eso borraría cualquier dato que guardara. El State, en cambio, vive en el elemento, y el elemento sobrevive mientras el tipo y la posición se mantengan. Cuando llega un `Interruptor` nuevo, el State sigue ahí: `widget` apunta al nuevo, `_encendido` conserva su valor.
+
+<Nota tipo="clave">
+El widget es la configuración que viene de afuera; el State es la memoria propia. Si un dato lo decide el padre, va en el widget. Si lo decide el propio widget mientras está en pantalla, va en el State.
+</Nota>
+
+## setState y qué reconstruye
+
+Cambiar un campo del State no actualiza la pantalla por sí solo. `setState` hace dos cosas: ejecuta la función que le pasas y marca el elemento como "sucio". En el siguiente fotograma, Flutter vuelve a llamar al `build` de ese State.
+
+Lo que se reconstruye es ese `build` y, desde ahí, los hijos cuyo widget cambió. Los padres y los hermanos no se enteran. Por eso conviene que el State viva lo más abajo posible: si pones un contador en la raíz de la pantalla, cada pulsación reconstruye la pantalla entera. Los hijos `const` se saltan, como viste en la lección anterior.
+
+Dos detalles:
+
+- Haz el cambio dentro de la función: `setState(() => _total++)`. Funciona igual si cambias el campo antes y llamas `setState(() {})`, pero dentro deja claro qué provocó la reconstrucción.
+- La función de `setState` no puede ser `async`. Si esperas algo, haz el `await` antes y llama a `setState` con el resultado (en la próxima lección verás qué comprobar antes de hacerlo).
+
+```flutter ejercicio id="m4l2-contador" titulo="Un contador con estado"
+import 'package:flutter/material.dart';
+
+// El botón no hace nada porque Contador no tiene dónde guardar el número.
+// Conviértelo en StatefulWidget: cada pulsación del botón suma uno y el texto
+// muestra "Pulsaciones: N".
+class Contador extends StatelessWidget {
+  const Contador({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        const Text('Pulsaciones: 0'),
+        IconButton(icon: const Icon(Icons.add), onPressed: () {}),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m4l2-contador"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('empieza en cero', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Contador())));
+    expect(find.text('Pulsaciones: 0'), findsOneWidget);
+  });
+
+  testWidgets('cada pulsación suma uno', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Contador())));
+    await tester.tap(find.byIcon(Icons.add));
+    await tester.pump();
+    expect(find.text('Pulsaciones: 1'), findsOneWidget);
+
+    await tester.tap(find.byIcon(Icons.add));
+    await tester.pump();
+    expect(find.text('Pulsaciones: 2'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m4l2-contador"
+import 'package:flutter/material.dart';
+
+class Contador extends StatefulWidget {
+  const Contador({super.key});
+
+  @override
+  State<Contador> createState() => _ContadorState();
+}
+
+class _ContadorState extends State<Contador> {
+  int _pulsaciones = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        Text('Pulsaciones: $_pulsaciones'),
+        IconButton(
+          icon: const Icon(Icons.add),
+          onPressed: () => setState(() => _pulsaciones++),
+        ),
+      ],
+    );
+  }
+}
+```
+
+En la prueba, `tester.tap` simula la pulsación y `tester.pump()` dibuja el siguiente fotograma. Sin el `pump`, el `build` pendiente todavía no se ha ejecutado y el texto sigue igual.
+
+## Levantar el estado
+
+Imagina una pantalla de pedido: arriba un selector de cantidad con botones más y menos, abajo un resumen con el total. Son dos widgets hermanos, y los dos necesitan la cantidad. Si el selector guarda la cantidad en su propio State, el resumen no tiene cómo leerla.
+
+La solución es **levantar el estado** al ancestro común más cercano. El padre guarda la cantidad y la reparte:
+
+- Al resumen le pasa el valor.
+- Al selector le pasa el valor y una función para avisar cuando el usuario quiere cambiarlo.
+
+Los hijos quedan como `StatelessWidget`: muestran lo que reciben y avisan hacia arriba. El padre decide y llama a `setState`.
+
+Para los callbacks, Flutter define dos tipos que verás por todas partes:
+
+| Tipo | Equivale a | Uso típico |
+|---|---|---|
+| `VoidCallback` | `void Function()` | Un evento sin datos: "pulsaron vaciar" |
+| `ValueChanged<T>` | `void Function(T valor)` | Un evento con el valor nuevo: "la cantidad pasó a 3" |
+
+```dart
+import 'package:flutter/material.dart';
+
+class Estrellas extends StatelessWidget {
+  const Estrellas({super.key, required this.valor, required this.alCambiar});
+
+  final int valor;
+  final ValueChanged<int> alCambiar;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        for (var i = 1; i <= 5; i++)
+          IconButton(
+            icon: Icon(i <= valor ? Icons.star : Icons.star_border),
+            onPressed: () => alCambiar(i),
+          ),
+      ],
+    );
+  }
+}
+```
+
+`Estrellas` no decide nada: dice "el usuario tocó la 4" y el padre resuelve qué hacer. Así el mismo widget sirve para una reseña, un filtro o un formulario. Es el mismo patrón que usan `Switch` (`onChanged`) y `TextField` (`onChanged`): el valor entra por un parámetro y el cambio sale por un callback.
+
+```flutter ejercicio id="m4l2-levantar" titulo="Subir el estado al padre"
+import 'package:flutter/material.dart';
+
+// Selector y Resumen ya están listos y no tienen estado.
+// Pedido les pasa valores fijos, así que nada cambia.
+// Convierte Pedido en StatefulWidget: guarda la cantidad, pásala a los dos hijos
+// y actualízala cuando Selector avise (alCambiar) o cuando Resumen pida vaciar (alVaciar).
+class Pedido extends StatelessWidget {
+  const Pedido({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Selector(valor: 0, alCambiar: (_) {}),
+        Resumen(cantidad: 0, alVaciar: () {}),
+      ],
+    );
+  }
+}
+
+class Selector extends StatelessWidget {
+  const Selector({super.key, required this.valor, required this.alCambiar});
+
+  final int valor;
+  final ValueChanged<int> alCambiar;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        IconButton(
+          icon: const Icon(Icons.remove),
+          onPressed: valor > 0 ? () => alCambiar(valor - 1) : null,
+        ),
+        Text('$valor'),
+        IconButton(
+          icon: const Icon(Icons.add),
+          onPressed: () => alCambiar(valor + 1),
+        ),
+      ],
+    );
+  }
+}
+
+class Resumen extends StatelessWidget {
+  const Resumen({super.key, required this.cantidad, required this.alVaciar});
+
+  final int cantidad;
+  final VoidCallback alVaciar;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Text('Total: $cantidad unidades'),
+        TextButton(onPressed: alVaciar, child: const Text('Vaciar')),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m4l2-levantar"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('el resumen ve lo que cambia el selector', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Pedido())));
+    for (var i = 0; i < 3; i++) {
+      await tester.tap(find.byIcon(Icons.add));
+      await tester.pump();
+    }
+    await tester.tap(find.byIcon(Icons.remove));
+    await tester.pump();
+
+    expect(find.text('2'), findsOneWidget);
+    expect(find.text('Total: 2 unidades'), findsOneWidget);
+  });
+
+  testWidgets('vaciar vuelve a cero en los dos hijos', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Pedido())));
+    await tester.tap(find.byIcon(Icons.add));
+    await tester.pump();
+    await tester.tap(find.text('Vaciar'));
+    await tester.pump();
+
+    expect(find.text('0'), findsOneWidget);
+    expect(find.text('Total: 0 unidades'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m4l2-levantar"
+import 'package:flutter/material.dart';
+
+class Pedido extends StatefulWidget {
+  const Pedido({super.key});
+
+  @override
+  State<Pedido> createState() => _PedidoState();
+}
+
+class _PedidoState extends State<Pedido> {
+  int _cantidad = 0;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Selector(
+          valor: _cantidad,
+          alCambiar: (nueva) => setState(() => _cantidad = nueva),
+        ),
+        Resumen(
+          cantidad: _cantidad,
+          alVaciar: () => setState(() => _cantidad = 0),
+        ),
+      ],
+    );
+  }
+}
+
+class Selector extends StatelessWidget {
+  const Selector({super.key, required this.valor, required this.alCambiar});
+
+  final int valor;
+  final ValueChanged<int> alCambiar;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.center,
+      children: [
+        IconButton(
+          icon: const Icon(Icons.remove),
+          onPressed: valor > 0 ? () => alCambiar(valor - 1) : null,
+        ),
+        Text('$valor'),
+        IconButton(
+          icon: const Icon(Icons.add),
+          onPressed: () => alCambiar(valor + 1),
+        ),
+      ],
+    );
+  }
+}
+
+class Resumen extends StatelessWidget {
+  const Resumen({super.key, required this.cantidad, required this.alVaciar});
+
+  final int cantidad;
+  final VoidCallback alVaciar;
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        Text('Total: $cantidad unidades'),
+        TextButton(onPressed: alVaciar, child: const Text('Vaciar')),
+      ],
+    );
+  }
+}
+```
+
+Cuando el estado sube demasiado (muchas pantallas comparten el mismo dato), pasar valores y callbacks por cinco niveles se vuelve incómodo. Ese es el problema que resuelve la gestión de estado del módulo 6. Para dos o tres widgets cercanos, levantar el estado es lo correcto.
+
+## No copies el constructor en el State
+
+Un error frecuente al empezar: copiar en el State un valor que llega por el constructor.
+
+```dart
+class _TarjetaState extends State<Tarjeta> {
+  late String _nombre;
+
+  @override
+  void initState() {
+    super.initState();
+    _nombre = widget.nombre; // se copia una sola vez
+  }
+
+  @override
+  Widget build(BuildContext context) => Text(_nombre);
+}
+```
+
+Funciona la primera vez. Pero `initState` corre una sola vez en la vida del State, y el State sobrevive cuando el padre se reconstruye. Si el padre pasa un `nombre` distinto, Flutter reutiliza el mismo State, `widget` apunta al widget nuevo y `_nombre` se queda con el valor viejo. La pantalla muestra datos desactualizados y no hay ningún error.
+
+La regla: lo que llega por el constructor se lee siempre desde `widget.x`, directamente en `build`. En el State guardas solo lo que el propio widget cambia.
+
+<Nota tipo="cuidado">
+Hay un caso en que sí copias: cuando el valor del constructor es solo el punto de partida y el State lo modifica después (un contador que empieza en `widget.inicial`). Ahí tienes que decidir qué pasa si el padre cambia `inicial`, y eso se resuelve con `didUpdateWidget`, en la próxima lección.
+</Nota>
+
+```flutter ejercicio id="m4l2-widget-x" titulo="Leer del widget, no de una copia"
+import 'package:flutter/material.dart';
+
+// Si el padre cambia el nombre, la tarjeta sigue mostrando el viejo.
+// Arréglalo sin perder el favorito: el nombre se lee de widget.nombre
+// y el State solo guarda _favorito.
+class TarjetaProducto extends StatefulWidget {
+  const TarjetaProducto({super.key, required this.nombre});
+
+  final String nombre;
+
+  @override
+  State<TarjetaProducto> createState() => _TarjetaProductoState();
+}
+
+class _TarjetaProductoState extends State<TarjetaProducto> {
+  late String _nombre;
+  bool _favorito = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _nombre = widget.nombre;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Text(_nombre),
+        IconButton(
+          icon: Icon(_favorito ? Icons.favorite : Icons.favorite_border),
+          onPressed: () => setState(() => _favorito = !_favorito),
+        ),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m4l2-widget-x"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('el botón marca y desmarca el favorito', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: TarjetaProducto(nombre: 'Café'))));
+    await tester.tap(find.byIcon(Icons.favorite_border));
+    await tester.pump();
+    expect(find.byIcon(Icons.favorite), findsOneWidget);
+  });
+
+  testWidgets('muestra el nombre nuevo y conserva el favorito', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: TarjetaProducto(nombre: 'Café'))));
+    await tester.tap(find.byIcon(Icons.favorite_border));
+    await tester.pump();
+
+    // El padre se reconstruye con otro nombre en el mismo lugar.
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: TarjetaProducto(nombre: 'Té'))));
+
+    expect(find.text('Té'), findsOneWidget);
+    expect(find.text('Café'), findsNothing);
+    expect(find.byIcon(Icons.favorite), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m4l2-widget-x"
+import 'package:flutter/material.dart';
+
+class TarjetaProducto extends StatefulWidget {
+  const TarjetaProducto({super.key, required this.nombre});
+
+  final String nombre;
+
+  @override
+  State<TarjetaProducto> createState() => _TarjetaProductoState();
+}
+
+class _TarjetaProductoState extends State<TarjetaProducto> {
+  bool _favorito = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Text(widget.nombre),
+        IconButton(
+          icon: Icon(_favorito ? Icons.favorite : Icons.favorite_border),
+          onPressed: () => setState(() => _favorito = !_favorito),
+        ),
+      ],
+    );
+  }
+}
+```
+
+La segunda prueba muestra las dos caras de la misma regla: el nombre cambió porque se lee del widget nuevo, y el favorito se conservó porque el State es el mismo objeto de antes.
+
+<Quiz preguntas={[
+  {
+    p: "Un widget muestra el nombre de un usuario que recibe por el constructor y no cambia nada por su cuenta. ¿Qué tipo de widget conviene?",
+    opciones: ["`StatefulWidget`, por si el nombre cambia", "`StatelessWidget`; si el nombre cambia, el padre crea uno nuevo", "`StatefulWidget` con el nombre copiado en el State"],
+    correcta: 1,
+    explicacion: "Si todo llega de afuera, no hay estado propio. Cuando el padre cambie el nombre, se reconstruirá y pasará el valor nuevo."
+  },
+  {
+    p: "Llamas a `setState` en el State de un widget que está a mitad del árbol. ¿Qué se vuelve a ejecutar?",
+    opciones: ["El `build` de toda la app", "El `build` de ese State y, desde ahí, el de los hijos que cambiaron", "Solo el `build` del padre"],
+    correcta: 1,
+    explicacion: "`setState` marca sucio ese elemento. Los ancestros y los hermanos no se reconstruyen."
+  },
+  {
+    p: "Un hijo debe avisar al padre que el usuario eligió una talla (un `String`). ¿Qué tipo le das al parámetro?",
+    opciones: ["`VoidCallback`", "`ValueChanged<String>`", "`String`"],
+    correcta: 1,
+    explicacion: "`ValueChanged<String>` es `void Function(String)`: el hijo llama `alCambiar('M')` y el padre recibe el valor. `VoidCallback` no lleva datos."
+  },
+  {
+    p: "En `initState` haces `_precio = widget.precio` y luego muestras `_precio`. El padre pasa un precio nuevo. ¿Qué ves?",
+    opciones: ["El precio nuevo, porque el widget se reconstruye", "El precio viejo, porque el State sobrevive e `initState` no vuelve a correr", "Un error de Flutter por estado inconsistente"],
+    correcta: 1,
+    explicacion: "El State se reutiliza e `initState` corre una sola vez. `widget.precio` sí tiene el valor nuevo; tu copia no."
+  }
+]} />

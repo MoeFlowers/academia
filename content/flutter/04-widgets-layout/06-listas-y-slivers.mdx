@@ -1,0 +1,663 @@
+---
+titulo: Listas y slivers
+resumen: Cómo mostrar muchos elementos sin construirlos todos, cuándo una rejilla, por qué las filas con estado necesitan Key y cómo combinar cabeceras y listas en un mismo desplazamiento.
+minutos: 35
+tarjetas:
+  - id: m4-listview-builder-perezoso
+    frente: "Con 1000 elementos, ¿qué diferencia hay entre `ListView(children: [...])` y `ListView.builder`?"
+    reverso: "Con `children` creas los 1000 widgets cada vez que se construye el padre. `ListView.builder` llama a `itemBuilder` solo para las filas visibles y un margen de 250 px antes y después."
+  - id: m4-valuekey-filas-estado
+    frente: "¿Por qué una fila Stateful de una lista necesita `ValueKey(item.id)` si borras o reordenas?"
+    reverso: "Sin Key, Flutter empareja widgets y State por tipo y posición: el State se queda en la posición y pasa a describir otro elemento. Con una Key estable, el State sigue a su dato."
+  - id: m4-max-cross-axis-columnas
+    frente: "¿Cuántas columnas da `SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: 200)` en 500 px de ancho?"
+    reverso: "3. Calcula `(ancho / (max + espaciado)).ceil()` columnas y reparte el ancho entre ellas: 3 columnas de 166,67 px."
+  - id: m4-sliver-to-box-adapter
+    frente: "¿Cómo pones un widget normal, como un `Text`, dentro de un `CustomScrollView`?"
+    reverso: "Envuelto en `SliverToBoxAdapter`. Un `CustomScrollView` solo acepta slivers en `slivers`."
+  - id: m4-scrollcontroller-dispose
+    frente: "¿Dónde creas y dónde liberas un `ScrollController`?"
+    reverso: "Lo creas en el State (un campo `final` o en `initState`) y llamas a `dispose()` en el `dispose` del State. Crearlo dentro de `build` fabrica uno nuevo en cada reconstrucción."
+---
+
+Casi toda app tiene una pantalla que es, en el fondo, una lista: pedidos, mensajes, productos, los módulos de esta academia. En esta lección ves cuándo basta con hacer desplazable una columna, cómo construir listas y rejillas largas sin crear miles de widgets, por qué las filas con estado necesitan una `Key`, y cómo los slivers te dejan mezclar una cabecera que se encoge con listas y rejillas en un solo desplazamiento.
+
+## SingleChildScrollView: cuando el contenido es corto
+
+`SingleChildScrollView` hace desplazable un solo hijo, normalmente una `Column`. Construye y mide todo el contenido, aunque solo se vea una parte. Para un formulario o una pantalla de detalle que en un teléfono pequeño no cabe, es lo correcto:
+
+```dart
+import 'package:flutter/material.dart';
+
+class Perfil extends StatelessWidget {
+  const Perfil({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const SingleChildScrollView(
+      padding: EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(decoration: InputDecoration(labelText: 'Nombre')),
+          SizedBox(height: 12),
+          TextField(decoration: InputDecoration(labelText: 'Correo')),
+          SizedBox(height: 12),
+          TextField(decoration: InputDecoration(labelText: 'Teléfono')),
+        ],
+      ),
+    );
+  }
+}
+```
+
+La regla práctica: si el número de elementos depende de los datos (una lista que viene de una consulta), no uses `SingleChildScrollView` con una `Column`. Usa una lista.
+
+Recuerda lo que viste de restricciones: dentro de un `SingleChildScrollView` vertical, la altura disponible es infinita. Un `Expanded` en esa `Column` falla, y un `ListView` metido en una `Column` sin `Expanded` también, porque recibe altura infinita y no sabe cuánto medir.
+
+## ListView y ListView.builder
+
+`ListView` con `children` recibe la lista de widgets ya creada. `ListView.builder` recibe una función y la llama cuando necesita una fila:
+
+```dart
+ListView.builder(
+  itemCount: productos.length,
+  itemBuilder: (context, i) => ListTile(title: Text(productos[i].nombre)),
+)
+```
+
+Las dos versiones solo montan en el árbol (elementos y render objects) las filas visibles más un margen de 250 px antes y después (se cambia con el parámetro `scrollCacheExtent`; el antiguo `cacheExtent` está obsoleto en Flutter 3.44). La diferencia está en los widgets: con `children` creas los 1000 objetos `ListTile`, y haces todo el trabajo de cada uno (formatear un precio, calcular un texto), cada vez que el padre se reconstruye. Con `builder`, en una pantalla de 600 px se crean unas 16 filas. Al desplazarte se crean las nuevas y se descartan las que salen.
+
+Con 20 filas fijas, `children` está bien. Con datos que pueden crecer, usa `builder` desde el principio.
+
+```flutter ejercicio id="m4l6-builder" titulo="Mil filas sin crear mil widgets"
+import 'package:flutter/material.dart';
+
+// Cuenta cuántas filas se han creado. La prueba la pone en 0 antes de empezar.
+int filasCreadas = 0;
+
+Widget crearFila(int i) {
+  filasCreadas++;
+  return ListTile(title: Text('Elemento $i'));
+}
+
+// Esta lista crea las 1000 filas de golpe.
+// Cámbiala a ListView.builder con itemCount: 1000, llamando a crearFila(i)
+// dentro de itemBuilder.
+class ListaLarga extends StatelessWidget {
+  const ListaLarga({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      children: [for (var i = 0; i < 1000; i++) crearFila(i)],
+    );
+  }
+}
+```
+
+```dart prueba para="m4l6-builder"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('al inicio solo se crean las filas cercanas a la pantalla', (tester) async {
+    filasCreadas = 0;
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: ListaLarga())));
+
+    expect(find.text('Elemento 0'), findsOneWidget);
+    expect(find.text('Elemento 999'), findsNothing);
+    expect(filasCreadas, lessThan(50), reason: 'se crearon $filasCreadas filas');
+  });
+
+  testWidgets('el elemento 999 aparece al desplazarse hasta el final', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: ListaLarga())));
+
+    await tester.scrollUntilVisible(find.text('Elemento 999'), 1000, maxScrolls: 100);
+    expect(find.text('Elemento 999'), findsOneWidget);
+  });
+}
+```
+
+```flutter solucion para="m4l6-builder"
+import 'package:flutter/material.dart';
+
+int filasCreadas = 0;
+
+Widget crearFila(int i) {
+  filasCreadas++;
+  return ListTile(title: Text('Elemento $i'));
+}
+
+class ListaLarga extends StatelessWidget {
+  const ListaLarga({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView.builder(
+      itemCount: 1000,
+      itemBuilder: (context, i) => crearFila(i),
+    );
+  }
+}
+```
+
+<Nota tipo="cuidado">
+Fíjate en que `find.text('Elemento 999')` tampoco encuentra nada con la versión de `children`: esa fila existe como widget, pero no está montada en el árbol. Por eso la prueba cuenta las llamadas a `crearFila`. "No lo veo en pantalla" no demuestra que no se haya construido.
+</Nota>
+
+### ListView.separated
+
+Para poner un separador entre filas (y no después de la última), `ListView.separated` recibe dos funciones:
+
+```dart
+ListView.separated(
+  itemCount: mensajes.length,
+  itemBuilder: (context, i) => ListTile(title: Text(mensajes[i])),
+  separatorBuilder: (context, i) => const Divider(height: 1),
+)
+```
+
+### itemExtent y prototypeItem
+
+Para saber dónde está la fila 500, la lista tiene que medir las anteriores, o estimarlo. Si todas las filas miden lo mismo, díselo y se ahorra ese trabajo: los saltos con `jumpTo` y la barra de desplazamiento se vuelven exactos.
+
+```dart
+ListView.builder(
+  itemExtent: 56, // cada fila mide 56 px en el eje de desplazamiento
+  itemCount: 10000,
+  itemBuilder: (context, i) => ListTile(title: Text('Fila $i')),
+)
+
+ListView.builder(
+  prototypeItem: const ListTile(title: Text('Fila')), // mide este widget una vez
+  itemCount: 10000,
+  itemBuilder: (context, i) => ListTile(title: Text('Fila $i')),
+)
+```
+
+Usa `itemExtent` si conoces la medida, y `prototypeItem` si depende del tema o del tamaño de letra. Solo puedes pasar uno de los dos. `ListView.separated` no acepta ninguno.
+
+## GridView.builder
+
+`GridView.builder` funciona igual que `ListView.builder`, pero necesita un `gridDelegate` que decide las columnas. Hay dos:
+
+- `SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 3)`: siempre 3 columnas. En la pantalla de prueba de 800 px, cada una mide 800 / 3 = 266,67 px. Con `crossAxisSpacing: 8`, el espacio se resta antes de repartir: (800 - 2 × 8) / 3 = 261,33 px.
+- `SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: 200)`: columnas de 200 px como máximo. Calcula `(ancho / (200 + crossAxisSpacing)).ceil()` columnas y reparte el ancho. En 800 px da 4 columnas de 200; en 500 px, 3 de 166,67.
+
+El segundo se adapta solo al ancho de la ventana, así que suele ser el que quieres en una app que corre en teléfono y en escritorio. En los dos, `childAspectRatio` (ancho / alto, 1 por defecto) o `mainAxisExtent` (alto fijo) deciden la altura de la celda.
+
+```flutter ejercicio id="m4l6-rejilla" titulo="Una rejilla que se adapta al ancho"
+import 'package:flutter/material.dart';
+
+// Con 3 columnas fijas, en una ventana ancha las celdas se estiran.
+// Cambia el gridDelegate para que las celdas midan como máximo 200 px de ancho
+// y la rejilla ponga las columnas que quepan. Deja las celdas cuadradas.
+class Catalogo extends StatelessWidget {
+  const Catalogo({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return GridView.builder(
+      itemCount: 30,
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 3),
+      itemBuilder: (context, i) => Container(
+        key: ValueKey('producto-$i'),
+        color: i.isEven ? Colors.teal.shade100 : Colors.teal.shade200,
+        alignment: Alignment.center,
+        child: Text('Producto $i'),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m4l6-rejilla"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  Finder celda(int i) => find.byKey(ValueKey('producto-$i'));
+
+  testWidgets('en 800 px de ancho hay 4 columnas de 200 px', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Catalogo())));
+
+    expect(tester.getSize(celda(0)), const Size(200, 200));
+    expect(tester.getTopLeft(celda(3)).dx, 600, reason: 'el producto 3 cierra la primera fila');
+    expect(tester.getTopLeft(celda(4)).dx, 0, reason: 'el producto 4 abre la segunda fila');
+  });
+
+  testWidgets('en 500 px de ancho hay 3 columnas', (tester) async {
+    tester.view.physicalSize = const Size(500, 600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: Catalogo())));
+
+    expect(tester.getSize(celda(0)).width, closeTo(166.67, 0.01));
+    expect(tester.getTopLeft(celda(3)).dx, 0, reason: 'el producto 3 abre la segunda fila');
+  });
+}
+```
+
+```flutter solucion para="m4l6-rejilla"
+import 'package:flutter/material.dart';
+
+class Catalogo extends StatelessWidget {
+  const Catalogo({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return GridView.builder(
+      itemCount: 30,
+      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: 200),
+      itemBuilder: (context, i) => Container(
+        key: ValueKey('producto-$i'),
+        color: i.isEven ? Colors.teal.shade100 : Colors.teal.shade200,
+        alignment: Alignment.center,
+        child: Text('Producto $i'),
+      ),
+    );
+  }
+}
+```
+
+## Key en listas: el estado que salta de fila
+
+Cuando un padre se reconstruye, Flutter compara la lista nueva de hijos con la anterior para reutilizar elementos y su `State`. Sin `Key`, empareja por tipo y posición: el primer `FilaTarea` nuevo recibe el State del primer `FilaTarea` viejo, aunque ahora describa otra tarea.
+
+Mientras la fila sea Stateless no notas nada, porque todo sale del widget. Si la fila guarda estado propio (una casilla marcada, un campo de texto a medio escribir, una animación), al borrar o reordenar ese estado se queda en la posición y aparece en el dato equivocado.
+
+La solución es darle a cada fila una `Key` que identifique al dato, no a la posición:
+
+```dart
+for (final tarea in tareas) FilaTarea(key: ValueKey(tarea.id), tarea: tarea)
+```
+
+```flutter ejercicio id="m4l6-keys" titulo="La marca que salta de fila"
+import 'package:flutter/material.dart';
+
+class Tarea {
+  const Tarea(this.id, this.titulo);
+  final int id;
+  final String titulo;
+}
+
+class ListaTareas extends StatefulWidget {
+  const ListaTareas({super.key});
+
+  @override
+  State<ListaTareas> createState() => _ListaTareasState();
+}
+
+class _ListaTareasState extends State<ListaTareas> {
+  final tareas = [
+    const Tarea(1, 'Comprar pan'),
+    const Tarea(2, 'Llamar a Ana'),
+    const Tarea(3, 'Pagar la luz'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        TextButton(
+          onPressed: () => setState(() => tareas.removeAt(0)),
+          child: const Text('Borrar la primera'),
+        ),
+        Expanded(
+          child: ListView(
+            // Marca una tarea, borra la primera y mira dónde queda la marca.
+            // Arréglalo dándole a cada FilaTarea una ValueKey con el id de su tarea.
+            children: [for (final tarea in tareas) FilaTarea(tarea: tarea)],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class FilaTarea extends StatefulWidget {
+  const FilaTarea({super.key, required this.tarea});
+  final Tarea tarea;
+
+  @override
+  State<FilaTarea> createState() => _FilaTareaState();
+}
+
+class _FilaTareaState extends State<FilaTarea> {
+  bool hecha = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return CheckboxListTile(
+      title: Text(widget.tarea.titulo),
+      value: hecha,
+      onChanged: (valor) => setState(() => hecha = valor ?? false),
+    );
+  }
+}
+```
+
+```dart prueba para="m4l6-keys"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+bool marcada(WidgetTester tester, String titulo) =>
+    tester.widget<CheckboxListTile>(find.widgetWithText(CheckboxListTile, titulo)).value == true;
+
+void main() {
+  testWidgets('la marca sigue a su tarea al borrar la primera', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: ListaTareas())));
+
+    await tester.tap(find.text('Llamar a Ana'));
+    await tester.pump();
+    expect(marcada(tester, 'Llamar a Ana'), isTrue);
+
+    await tester.tap(find.text('Borrar la primera'));
+    await tester.pump();
+
+    expect(find.text('Comprar pan'), findsNothing);
+    expect(marcada(tester, 'Llamar a Ana'), isTrue, reason: 'Llamar a Ana estaba marcada');
+    expect(marcada(tester, 'Pagar la luz'), isFalse, reason: 'Pagar la luz nunca se marcó');
+  });
+
+  testWidgets('borrar una tarea marcada no deja la marca en la siguiente', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: ListaTareas())));
+
+    await tester.tap(find.text('Comprar pan'));
+    await tester.pump();
+    await tester.tap(find.text('Borrar la primera'));
+    await tester.pump();
+
+    expect(marcada(tester, 'Llamar a Ana'), isFalse);
+  });
+}
+```
+
+```flutter solucion para="m4l6-keys"
+import 'package:flutter/material.dart';
+
+class Tarea {
+  const Tarea(this.id, this.titulo);
+  final int id;
+  final String titulo;
+}
+
+class ListaTareas extends StatefulWidget {
+  const ListaTareas({super.key});
+
+  @override
+  State<ListaTareas> createState() => _ListaTareasState();
+}
+
+class _ListaTareasState extends State<ListaTareas> {
+  final tareas = [
+    const Tarea(1, 'Comprar pan'),
+    const Tarea(2, 'Llamar a Ana'),
+    const Tarea(3, 'Pagar la luz'),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        TextButton(
+          onPressed: () => setState(() => tareas.removeAt(0)),
+          child: const Text('Borrar la primera'),
+        ),
+        Expanded(
+          child: ListView(
+            children: [
+              for (final tarea in tareas) FilaTarea(key: ValueKey(tarea.id), tarea: tarea),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class FilaTarea extends StatefulWidget {
+  const FilaTarea({super.key, required this.tarea});
+  final Tarea tarea;
+
+  @override
+  State<FilaTarea> createState() => _FilaTareaState();
+}
+
+class _FilaTareaState extends State<FilaTarea> {
+  bool hecha = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return CheckboxListTile(
+      title: Text(widget.tarea.titulo),
+      value: hecha,
+      onChanged: (valor) => setState(() => hecha = valor ?? false),
+    );
+  }
+}
+```
+
+<Nota tipo="cuidado">
+`ValueKey(index)` no arregla nada: la clave sigue siendo la posición. `UniqueKey()` creada en `build` es peor, porque cada reconstrucción trae una clave nueva y Flutter descarta todos los State. La clave tiene que salir del dato y ser estable: un id de base de datos, un código, un nombre único.
+</Nota>
+
+## CustomScrollView y slivers
+
+Un *sliver* es un trozo de un área desplazable. `ListView` y `GridView` son atajos: por dentro son un área desplazable con un solo sliver (un `SliverList` o un `SliverGrid`). Cuando necesitas varias piezas en el mismo desplazamiento (una cabecera que se encoge, un resumen, una rejilla y luego una lista), usas `CustomScrollView` directamente y le das la lista de slivers:
+
+| Sliver | Para qué |
+|---|---|
+| `SliverAppBar` | Barra superior que se encoge al bajar. Con `pinned: true` queda fija en su tamaño mínimo. |
+| `SliverList.builder` | La versión sliver de `ListView.builder`. También hay `SliverList.separated` y `SliverList.list`. |
+| `SliverGrid.builder` | La versión sliver de `GridView.builder`, con el mismo `gridDelegate`. |
+| `SliverToBoxAdapter` | Mete un widget normal (un `Text`, una `Card`) entre slivers. |
+| `SliverPadding` | Margen alrededor de otro sliver. `Padding` normal no sirve aquí. |
+
+```dart
+CustomScrollView(
+  slivers: [
+    const SliverAppBar(
+      pinned: true,
+      expandedHeight: 180,
+      flexibleSpace: FlexibleSpaceBar(title: Text('Tienda')),
+    ),
+    const SliverToBoxAdapter(
+      child: Padding(padding: EdgeInsets.all(16), child: Text('Destacados')),
+    ),
+    SliverPadding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      sliver: SliverGrid.builder(
+        itemCount: destacados.length,
+        gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(maxCrossAxisExtent: 200),
+        itemBuilder: (context, i) => Card(child: Center(child: Text(destacados[i]))),
+      ),
+    ),
+    SliverList.builder(
+      itemCount: productos.length,
+      itemBuilder: (context, i) => ListTile(title: Text(productos[i])),
+    ),
+  ],
+)
+```
+
+Todo es perezoso: la lista del final no construye sus filas hasta que el desplazamiento llega a ella. Lo que no puedes hacer es meter un `ListView` dentro de `slivers`, ni un `SliverList` dentro de una `Column`: cada uno vive en su mundo (cajas o slivers) y los adaptadores son `SliverToBoxAdapter` en un sentido y `CustomScrollView` en el otro.
+
+```flutter ejercicio id="m4l6-slivers" titulo="Cabecera que se queda fija"
+import 'package:flutter/material.dart';
+
+// Rehaz la pantalla con un CustomScrollView dentro del Scaffold (sin appBar):
+// 1. Un SliverAppBar con pinned: true, expandedHeight: 160 y
+//    flexibleSpace: FlexibleSpaceBar(title: Text('Pedidos')).
+// 2. Un SliverToBoxAdapter con el texto '50 pedidos hoy'.
+// 3. Un SliverList.builder con las 50 filas 'Pedido 0' ... 'Pedido 49'.
+class Pedidos extends StatelessWidget {
+  const Pedidos({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('Pedidos')),
+      body: ListView.builder(
+        itemCount: 50,
+        itemBuilder: (context, i) => ListTile(title: Text('Pedido $i')),
+      ),
+    );
+  }
+}
+```
+
+```dart prueba para="m4l6-slivers"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('la pantalla está hecha con slivers', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Pedidos()));
+
+    expect(find.byType(CustomScrollView), findsOneWidget);
+    expect(find.byType(SliverAppBar), findsOneWidget);
+    expect(find.byType(SliverToBoxAdapter), findsOneWidget);
+    expect(find.byType(SliverList), findsOneWidget);
+    expect(find.text('50 pedidos hoy'), findsOneWidget);
+    expect(tester.widget<SliverAppBar>(find.byType(SliverAppBar)).expandedHeight, 160);
+  });
+
+  testWidgets('la cabecera sigue visible después de bajar', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Pedidos()));
+
+    await tester.drag(find.byType(CustomScrollView), const Offset(0, -3000));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Pedido 0').hitTestable(), findsNothing, reason: 'la lista bajó');
+    expect(find.text('Pedidos').hitTestable(), findsOneWidget, reason: 'la cabecera es pinned');
+  });
+}
+```
+
+```flutter solucion para="m4l6-slivers"
+import 'package:flutter/material.dart';
+
+class Pedidos extends StatelessWidget {
+  const Pedidos({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: CustomScrollView(
+        slivers: [
+          const SliverAppBar(
+            pinned: true,
+            expandedHeight: 160,
+            flexibleSpace: FlexibleSpaceBar(title: Text('Pedidos')),
+          ),
+          const SliverToBoxAdapter(
+            child: Padding(
+              padding: EdgeInsets.all(16),
+              child: Text('50 pedidos hoy'),
+            ),
+          ),
+          SliverList.builder(
+            itemCount: 50,
+            itemBuilder: (context, i) => ListTile(title: Text('Pedido $i')),
+          ),
+        ],
+      ),
+    );
+  }
+}
+```
+
+## ScrollController
+
+Para leer la posición del desplazamiento o moverla desde código (un botón "volver arriba", recordar dónde se quedó el usuario), pasa un `ScrollController` a la lista con `controller:`. Es un objeto con oyentes y recursos propios: lo creas en el State y lo liberas en `dispose`, igual que una suscripción a un stream.
+
+```dart
+import 'package:flutter/material.dart';
+
+class ListaConVolver extends StatefulWidget {
+  const ListaConVolver({super.key});
+
+  @override
+  State<ListaConVolver> createState() => _ListaConVolverState();
+}
+
+class _ListaConVolverState extends State<ListaConVolver> {
+  final _controlador = ScrollController();
+  bool _mostrarBoton = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controlador.addListener(() {
+      final mostrar = _controlador.offset > 600;
+      if (mostrar != _mostrarBoton) setState(() => _mostrarBoton = mostrar);
+    });
+  }
+
+  @override
+  void dispose() {
+    _controlador.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      body: ListView.builder(
+        controller: _controlador,
+        itemCount: 200,
+        itemBuilder: (context, i) => ListTile(title: Text('Fila $i')),
+      ),
+      floatingActionButton: _mostrarBoton
+          ? FloatingActionButton(
+              onPressed: () => _controlador.animateTo(
+                0,
+                duration: const Duration(milliseconds: 300),
+                curve: Curves.easeOut,
+              ),
+              child: const Icon(Icons.arrow_upward),
+            )
+          : null,
+    );
+  }
+}
+```
+
+El oyente llama a `setState` solo cuando el botón cambia de visible a oculto, no en cada píxel de desplazamiento. `jumpTo(0)` mueve sin animación.
+
+<Nota tipo="clave">
+Nunca crees el controlador dentro de `build`: cada reconstrucción fabricaría uno nuevo, la lista volvería a la posición inicial y el anterior quedaría sin liberar. Si solo necesitas saber cuándo se desplaza la lista, sin moverla, un `NotificationListener<ScrollNotification>` alrededor de ella evita el controlador.
+</Nota>
+
+<Quiz preguntas={[
+  {
+    p: "Tienes una pantalla con una lista de productos que viene de una consulta y puede traer 3000 resultados. ¿Qué usas?",
+    opciones: ["`SingleChildScrollView` con una `Column`", "`ListView` con `children` generados con un `for`", "`ListView.builder` con `itemCount`", "Una `Column` dentro de un `Expanded`"],
+    correcta: 2,
+    explicacion: "`ListView.builder` solo crea las filas cercanas a la pantalla. Con `children` o con una `Column` creas los 3000 widgets cada vez que el padre se reconstruye."
+  },
+  {
+    p: "Una lista de filas Stateful con una casilla cada una. Al borrar la primera fila, la marca aparece en otra. ¿Qué la arregla?",
+    opciones: ["`key: ValueKey(index)` en cada fila", "`key: UniqueKey()` en cada fila", "`key: ValueKey(tarea.id)` en cada fila", "Cambiar `ListView` por `Column`"],
+    correcta: 2,
+    explicacion: "La Key tiene que identificar al dato. Con el índice la clave sigue la posición, y `UniqueKey` en `build` cambia en cada reconstrucción y descarta todos los State."
+  },
+  {
+    p: "En 800 px de ancho, ¿cuánto mide cada celda con `SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: 4, crossAxisSpacing: 8)`?",
+    opciones: ["200 px", "194 px", "192 px", "198 px"],
+    correcta: 1,
+    explicacion: "Hay 3 espacios entre 4 columnas: (800 - 3 × 8) / 4 = 194 px."
+  },
+  {
+    p: "Quieres un texto de resumen entre el `SliverAppBar` y un `SliverList` de un `CustomScrollView`. ¿Qué pones en `slivers`?",
+    opciones: ["`Text('Resumen')`", "`SliverToBoxAdapter(child: Text('Resumen'))`", "`Padding(child: Text('Resumen'))`", "`ListView(children: [Text('Resumen')])`"],
+    correcta: 1,
+    explicacion: "`slivers` solo acepta slivers. `SliverToBoxAdapter` convierte un widget de caja en un sliver."
+  }
+]} />

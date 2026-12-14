@@ -115,7 +115,7 @@ Reglas:
 - La prueba importa el código con `import 'package:ejercicio/ejercicio.dart';`. El alumno puede verla con "Ver la prueba que se aplica", así que escríbela legible y con nombres de prueba en español que digan qué se espera ("el botón suma uno").
 - La solución debe pasar todas las pruebas. El código inicial debe compilar y **no** pasarlas (si ya pasa, no hay ejercicio). Si el ejercicio es arreglar un error de compilación, agrega `arranque="falla"`.
 - Solo `package:flutter` y `package:flutter_test`. Sin paquetes de pub, sin red, sin imágenes de red.
-- En las pruebas, el texto usa la fuente Ahem: cada letra es un cuadrado del tamaño de la fuente (14 px por defecto). La pantalla de prueba mide 800 × 600. Úsalo para comprobar tamaños con `tester.getSize`.
+- En las pruebas, el texto usa la fuente Ahem: cada letra es un cuadrado del tamaño de la fuente. Sin tema, son 14 px por letra; dentro de `MaterialApp` (Material 3) el estilo agrega `letterSpacing` y una altura de línea de 20 px, así que "Hola" mide 57 × 20 y no 56 × 14. Mejor no depender del tamaño exacto de un texto: mide cajas con tamaño fijo. La pantalla de prueba mide 800 × 600; compruébalo con `tester.getSize`.
 - Busca por `Key` (`find.byKey(const Key('total'))`) cuando el texto no basta, y dile al alumno qué `Key` debe poner.
 - Una animación que nunca termina hace fallar `pumpAndSettle`: usa `pump(duración)`.
 - `print` dentro de la prueba aparece en el panel de salida; úsalo poco.

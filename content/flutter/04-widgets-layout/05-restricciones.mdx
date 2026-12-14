@@ -1,0 +1,728 @@
+---
+titulo: Restricciones de layout
+resumen: La regla con la que Flutter reparte las medidas, cómo leer las restricciones de cada widget y cómo arreglar los errores de layout que más aparecen en una app real.
+minutos: 35
+tarjetas:
+  - id: m4-regla-restricciones
+    frente: "¿Cuál es la regla del layout en Flutter?"
+    reverso: "Las restricciones bajan, los tamaños suben y el padre decide la posición. Cada widget recibe un mínimo y un máximo de su padre, elige su tamaño dentro de ese rango y el padre lo coloca."
+  - id: m4-tight-loose-unbounded
+    frente: "¿Qué significan restricciones tight, loose y unbounded?"
+    reverso: "Tight: mínimo igual al máximo, el tamaño ya está decidido. Loose: mínimo 0, el hijo puede ser más pequeño. Unbounded: el máximo es infinito en un eje (lo que da una `Column` en vertical o un `ListView` en su eje)."
+  - id: m4-listview-en-column
+    frente: "¿Por qué falla un `ListView` directamente dentro de una `Column` y cómo se arregla?"
+    reverso: "La `Column` le da alto infinito y el `ListView` quiere ocupar todo el alto: \"Vertical viewport was given unbounded height\". Se arregla envolviéndolo en `Expanded`."
+  - id: m4-overflow-texto
+    frente: "Un texto largo en un `Row` da \"A RenderFlex overflowed\". ¿Cuál es el arreglo habitual?"
+    reverso: "Envolver el texto en `Expanded` (o `Flexible`) para que reciba un ancho máximo, y darle `maxLines: 1` y `overflow: TextOverflow.ellipsis` si debe quedar en una línea."
+  - id: m4-intrinsic-costo
+    frente: "¿Por qué hay que usar `IntrinsicHeight` con cuidado?"
+    reverso: "Porque añade una pasada de medida extra antes del layout real. Anidado en profundidad, el costo puede crecer de forma cuadrática. Úsalo en filas pequeñas, no en cada elemento de una lista larga."
+  - id: m4-layoutbuilder-vs-mediaquery
+    frente: "¿Cuándo usas `LayoutBuilder` y cuándo `MediaQuery.sizeOf`?"
+    reverso: "`LayoutBuilder` te da las restricciones del espacio que el padre le deja al widget (sirve para componentes). `MediaQuery.sizeOf` te da el tamaño de toda la ventana (sirve para decisiones de la pantalla completa)."
+---
+
+En la lección anterior viste que una `Column` mide todo el alto, que un `Center` dentro de una columna mide todo el ancho pero no todo el alto, y que un `Align` agranda un `Stack`. Todo eso sale de una sola regla. Cuando la entiendes, los errores de layout dejan de ser misteriosos: el mensaje te dice qué widget recibió qué restricción, y casi siempre el arreglo es una línea. Esta lección es la que más vas a consultar cuando una pantalla se vea mal.
+
+## La regla
+
+> Las restricciones bajan, los tamaños suben, el padre decide la posición.
+
+El layout de Flutter es una sola pasada por el árbol:
+
+1. El padre le pasa a cada hijo sus **restricciones**: un ancho mínimo y máximo, y un alto mínimo y máximo.
+2. El hijo elige su **tamaño** dentro de ese rango (preguntando antes a sus propios hijos, con la misma regla) y se lo devuelve al padre.
+3. El padre decide **dónde** colocar al hijo. El hijo no sabe su posición.
+
+Un ejemplo con números. La pantalla de prueba mide 800 × 600:
+
+```dart
+Widget pantalla() {
+  return const Center(
+    child: SizedBox(width: 100, height: 100, child: ColoredBox(color: Colors.teal)),
+  );
+}
+```
+
+- La pantalla le dice a `Center`: "mide exactamente 800 × 600".
+- `Center` le dice a `SizedBox`: "mide lo que quieras, entre 0 y 800 de ancho, entre 0 y 600 de alto".
+- `SizedBox` quiere 100 × 100, que cabe en el rango, así que mide 100 × 100 y se lo dice a `Center`.
+- `Center` mide 800 × 600 (lo que le pidieron) y coloca la caja en (350, 250).
+
+### Por qué un widget no puede medir lo que quiere
+
+Un widget solo elige dentro del rango que recibe. Si quitas el `Center` del ejemplo y el `SizedBox` queda como raíz de la pantalla, recibe "exactamente 800 × 600", y sus 100 × 100 se ignoran: mide 800 × 600. No hay error, simplemente no se ve como esperabas. `width` y `height` son deseos; las restricciones del padre mandan.
+
+```flutter ejercicio id="m4l5-cuadro" titulo="Un cuadro que no quiere crecer"
+import 'package:flutter/material.dart';
+
+// Cuadro se usa como pantalla completa: MaterialApp(home: Cuadro()).
+// Hoy ocupa toda la pantalla. Haz que mida 100 x 100 y quede
+// en el centro. Conserva la Key en el SizedBox.
+class Cuadro extends StatelessWidget {
+  const Cuadro({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const SizedBox(
+      key: Key('cuadro'),
+      width: 100,
+      height: 100,
+      child: ColoredBox(color: Colors.teal),
+    );
+  }
+}
+```
+
+```dart prueba para="m4l5-cuadro"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('el cuadro mide 100 x 100', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Cuadro()));
+    expect(tester.getSize(find.byKey(const Key('cuadro'))), const Size(100, 100));
+  });
+
+  testWidgets('el cuadro queda en el centro de la pantalla', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Cuadro()));
+    expect(tester.getCenter(find.byKey(const Key('cuadro'))), const Offset(400, 300));
+  });
+}
+```
+
+```flutter solucion para="m4l5-cuadro"
+import 'package:flutter/material.dart';
+
+class Cuadro extends StatelessWidget {
+  const Cuadro({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Center(
+      child: SizedBox(
+        key: Key('cuadro'),
+        width: 100,
+        height: 100,
+        child: ColoredBox(color: Colors.teal),
+      ),
+    );
+  }
+}
+```
+
+## BoxConstraints: tight, loose y unbounded
+
+Las restricciones son un objeto `BoxConstraints` con cuatro números: `minWidth`, `maxWidth`, `minHeight` y `maxHeight`. Según cómo sean, se distinguen tres casos:
+
+| Caso | Qué significa | Cómo se imprime |
+|---|---|---|
+| Tight | Mínimo igual al máximo: el tamaño ya está decidido | `BoxConstraints(w=800.0, h=600.0)` |
+| Loose | Mínimo 0: el hijo puede ser más pequeño que el máximo | `BoxConstraints(0.0<=w<=800.0, 0.0<=h<=600.0)` |
+| Unbounded | Máximo infinito en un eje | `BoxConstraints(0.0<=w<=800.0, 0.0<=h<=Infinity)` |
+
+Un eje puede ser tight y el otro no. Estas son las restricciones que reciben los hijos de los widgets más comunes, medidas en la pantalla de prueba de 800 × 600:
+
+| Padre | Restricción que recibe el hijo |
+|---|---|
+| `MaterialApp(home: ...)` | Tight: `w=800.0, h=600.0` |
+| `Scaffold(body: ...)` sin `AppBar` | Loose: `0.0<=w<=800.0, 0.0<=h<=600.0` (con `AppBar`, el alto máximo baja a 544) |
+| `Center` | Loose: hasta su propio tamaño |
+| Hijo normal de una `Column` | Ancho loose hasta 800, **alto infinito** |
+| Hijo normal de un `Row` | **Ancho infinito**, alto loose |
+| `Expanded` en un `Row` (tras un hijo de 100 px) | Ancho tight `w=700.0`, alto loose |
+| Hijo de un `ListView` vertical | Ancho tight `w=800.0`, **alto infinito** |
+
+Fíjate en las filas con infinito: una `Column` no sabe cuánto van a medir sus hijos, así que les deja el alto libre y luego suma. Ahí nacen casi todos los errores de la siguiente sección.
+
+### Cómo ver las restricciones de un widget
+
+Cuando una medida no cuadra, envuelve el widget sospechoso en un `LayoutBuilder` e imprime lo que recibe:
+
+```dart
+Widget depurar(Widget hijo) {
+  return LayoutBuilder(
+    builder: (context, constraints) {
+      debugPrint('$constraints'); // BoxConstraints(0.0<=w<=800.0, 0.0<=h<=Infinity)
+      return hijo;
+    },
+  );
+}
+```
+
+Es la forma más rápida de saber si el problema es un infinito, un tight que no esperabas o un máximo más pequeño de lo que creías. El inspector de widgets de DevTools muestra lo mismo de forma visual.
+
+## Los errores clásicos
+
+Cada mensaje de esta sección está copiado de una ejecución real con Flutter 3.44.
+
+### "A RenderFlex overflowed by ... pixels"
+
+```dart
+Widget filaTienda() {
+  // error en tiempo de ejecución: el texto no cabe en el Row
+  return const Row(
+    children: [
+      Icon(Icons.store),
+      Text('Distribuidora de víveres y artículos de limpieza La Esquina del Centro'),
+    ],
+  );
+}
+```
+
+```
+A RenderFlex overflowed by 222 pixels on the right.
+```
+
+`RenderFlex` es el objeto que dibuja un `Row` o una `Column`. El `Row` le da al texto ancho infinito, el texto mide lo que necesita en una sola línea, y la suma no cabe en los 800 px. En modo debug ves una franja amarilla y negra en el borde que se desborda. El número depende de la fuente y del ancho de la pantalla.
+
+El arreglo es darle al texto un ancho máximo con `Expanded` (o `Flexible`), y decidir qué hace cuando no cabe: con `Expanded` solo, el texto salta de línea; con `maxLines: 1` y `overflow: TextOverflow.ellipsis`, se corta con "...".
+
+En una `Column`, el mismo error dice "on the bottom": demasiados hijos para el alto disponible. Si el contenido puede ser más largo que la pantalla, la columna tiene que poder desplazarse (`SingleChildScrollView` o un `ListView`).
+
+```flutter ejercicio id="m4l5-desborde" titulo="Un nombre que no cabe"
+import 'package:flutter/material.dart';
+
+// Esta fila se desborda. Arréglala para que el nombre
+// (Key('nombre')) use el ancho que queda después del ícono,
+// en una sola línea (maxLines: 1) y terminado en puntos suspensivos.
+class FilaTienda extends StatelessWidget {
+  const FilaTienda({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Row(
+      children: [
+        Icon(Icons.store),
+        Text(
+          'Distribuidora de víveres y artículos de limpieza La Esquina del Centro',
+          key: Key('nombre'),
+        ),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m4l5-desborde"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('la fila no se desborda', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: FilaTienda())));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('el nombre ocupa una línea y termina en puntos suspensivos', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: FilaTienda())));
+    expect(tester.takeException(), isNull);
+    final nombre = tester.widget<Text>(find.byKey(const Key('nombre')));
+    expect(nombre.maxLines, 1);
+    expect(nombre.overflow, TextOverflow.ellipsis);
+  });
+
+  testWidgets('el nombre usa todo el ancho que deja el ícono', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: FilaTienda())));
+    expect(tester.takeException(), isNull);
+    expect(tester.getSize(find.byKey(const Key('nombre'))).width, 800 - 24);
+  });
+}
+```
+
+```flutter solucion para="m4l5-desborde"
+import 'package:flutter/material.dart';
+
+class FilaTienda extends StatelessWidget {
+  const FilaTienda({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Row(
+      children: [
+        Icon(Icons.store),
+        Expanded(
+          child: Text(
+            'Distribuidora de víveres y artículos de limpieza La Esquina del Centro',
+            key: Key('nombre'),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
+      ],
+    );
+  }
+}
+```
+
+### "Vertical viewport was given unbounded height"
+
+```dart
+Widget pedidosDeHoy() {
+  // error en tiempo de ejecución: ListView directamente dentro de una Column
+  return Column(
+    children: [
+      const Text('Pedidos de hoy'),
+      ListView(children: const [Text('Pedido 1'), Text('Pedido 2')]),
+    ],
+  );
+}
+```
+
+```
+Vertical viewport was given unbounded height.
+```
+
+Un `ListView` (cualquier widget desplazable) intenta ocupar todo el alto que le dan, para saber cuánto mostrar. La `Column` le da alto infinito. "Todo lo infinito" no es un tamaño, y Flutter se detiene.
+
+Arreglos, del más habitual al menos:
+
+- **`Expanded(child: ListView(...))`**: la lista ocupa el alto que sobra después del título. Es lo que quieres casi siempre.
+- **`SizedBox(height: 200, child: ListView(...))`**: un alto fijo, para un carrusel o un panel pequeño.
+- **`ListView(shrinkWrap: true, ...)`**: la lista mide lo que suman sus hijos. Solo sirve para listas cortas: mide todos los elementos (es más costoso) y, si la lista es más alta que la pantalla, ahora es la `Column` la que se desborda.
+
+<Nota tipo="cuidado">
+Un error de layout suele venir seguido de muchos más ("RenderBox was not laid out", "Failed assertion: ... 'hasSize'"), porque los widgets de alrededor no pudieron medirse. Lee siempre el **primer** error de la consola: los demás son consecuencias y desaparecen cuando arreglas ese.
+</Nota>
+
+```flutter ejercicio id="m4l5-lista" titulo="Una lista dentro de una columna"
+import 'package:flutter/material.dart';
+
+// Esta pantalla falla con "Vertical viewport was given unbounded height".
+// Haz que la lista (Key('lista')) ocupe todo el alto que queda
+// debajo del título. Hay 30 pedidos: no todos caben, y está bien,
+// la lista se desplaza.
+class ListaPedidos extends StatelessWidget {
+  const ListaPedidos({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        const Text('Pedidos de hoy', key: Key('titulo')),
+        ListView(
+          key: const Key('lista'),
+          children: [
+            for (var i = 1; i <= 30; i++) ListTile(title: Text('Pedido $i')),
+          ],
+        ),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m4l5-lista"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('la pantalla se dibuja sin errores de layout', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: ListaPedidos())));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('la lista ocupa todo el alto debajo del título', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: ListaPedidos())));
+    expect(tester.takeException(), isNull);
+    final titulo = tester.getSize(find.byKey(const Key('titulo')));
+    final lista = tester.getSize(find.byKey(const Key('lista')));
+    expect(lista.height, 600 - titulo.height);
+  });
+}
+```
+
+```flutter solucion para="m4l5-lista"
+import 'package:flutter/material.dart';
+
+class ListaPedidos extends StatelessWidget {
+  const ListaPedidos({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      children: [
+        const Text('Pedidos de hoy', key: Key('titulo')),
+        Expanded(
+          child: ListView(
+            key: const Key('lista'),
+            children: [
+              for (var i = 1; i <= 30; i++) ListTile(title: Text('Pedido $i')),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+```
+
+### Expanded fuera de un Row o una Column
+
+```
+Incorrect use of ParentDataWidget.
+```
+
+Lo ves cuando un `Expanded`, `Flexible` o `Positioned` no es hijo directo del widget que lo entiende. El mensaje completo dice cuál es el padre equivocado ("The offending Expanded is currently placed inside a Center widget."). El arreglo es mover el `Expanded` para que sea hijo directo del `Row` o la `Column`, y poner el resto dentro de él.
+
+Un caso parecido: `Expanded` dentro de una `Column` que está dentro de un `SingleChildScrollView`. Ahí la columna tiene alto infinito y no hay "espacio que sobra" que repartir:
+
+```
+RenderFlex children have non-zero flex but incoming height constraints are unbounded.
+```
+
+Si la pantalla debe desplazarse, quita el `Expanded`. Si una parte debe ocupar el resto del alto, esa columna no puede estar dentro de un desplazable.
+
+### Infinito en un Row: TextField y double.infinity
+
+Un `Row` da ancho infinito a sus hijos normales. Cualquier hijo que quiera "todo el ancho" falla:
+
+```
+An InputDecorator, which is typically created by a TextField, cannot have an unbounded width.
+```
+
+```
+RenderConstrainedBox object was given an infinite size during layout.
+```
+
+El primero sale con un `TextField` dentro de un `Row`; el segundo, con un `SizedBox(width: double.infinity)` dentro de un `Row`. En los dos casos el arreglo es el mismo: `Expanded` alrededor, o un ancho fijo.
+
+<Nota tipo="clave">
+Ante cualquier error de layout, pregúntate qué restricción recibe el widget que falla. Casi siempre la respuesta es "infinito en un eje" (hijo de `Row`, `Column` o de un desplazable) y el widget quiere ocupar todo ese eje. El arreglo es darle un límite: `Expanded`, un `SizedBox` con medida o sacarlo del desplazable.
+</Nota>
+
+## Widgets que cambian las restricciones
+
+### ConstrainedBox
+
+Añade límites a los que ya trae el hijo. El uso típico es un ancho máximo para que un formulario no se estire en una pantalla de escritorio:
+
+```dart
+Widget formularioCentrado(Widget formulario) {
+  return Center(
+    child: ConstrainedBox(
+      constraints: const BoxConstraints(maxWidth: 600),
+      child: formulario,
+    ),
+  );
+}
+```
+
+`ConstrainedBox` no puede saltarse las restricciones de su padre: si el padre ya le exige exactamente 800 × 600, el `maxWidth: 600` se ignora y mide 800. Por eso aquí va dentro de un `Center`, que le da restricciones loose.
+
+### UnconstrainedBox
+
+Quita las restricciones del padre y deja que el hijo mida lo que quiera. Si el hijo es más grande que el espacio, se desborda con un error parecido al del `Row`: "A RenderConstraintsTransformBox overflowed by 100 pixels on the left and 100 pixels on the right." Se usa poco; sirve para depurar o para un hijo que de verdad debe ignorar a su padre.
+
+### FittedBox
+
+Escala a su hijo para que quepa. El hijo se mide con su tamaño natural y luego se dibuja reducido (o ampliado, según `fit`). Útil para un total que no debe saltar de línea en una caja de ancho fijo:
+
+```dart
+Widget totalAjustado() {
+  return const SizedBox(
+    width: 100,
+    height: 50,
+    child: FittedBox(child: Text('Total: 1.250,00')),
+  );
+}
+```
+
+### AspectRatio
+
+Calcula una medida a partir de la otra. Dentro de una `Column` de 800 px de ancho, `AspectRatio(aspectRatio: 16 / 9, child: ...)` mide 800 × 450. Es lo que usas para el espacio de un video o de una foto de producto antes de que cargue.
+
+### IntrinsicHeight
+
+Hace que todos los hijos de un `Row` midan lo que el más alto, sin fijar un número. Le pregunta a cada hijo su alto "natural", toma el mayor y se lo impone a la fila. Con `crossAxisAlignment: CrossAxisAlignment.stretch`, todos los hijos se estiran a ese alto.
+
+Sin `IntrinsicHeight`, `stretch` en un `Row` dentro de un `Scaffold` estira cada hijo a todo el alto de la pantalla (600 px), porque ese es su máximo.
+
+El costo: esa pregunta previa es una pasada de medida extra antes del layout real. En una fila con dos tarjetas no se nota; anidado en profundidad o repetido en cada elemento de una lista larga, el trabajo puede crecer de forma cuadrática con la profundidad del árbol. `IntrinsicWidth` hace lo mismo en horizontal, con el mismo costo.
+
+```flutter ejercicio id="m4l5-misma-altura" titulo="Dos tarjetas de la misma altura"
+import 'package:flutter/material.dart';
+
+// Las dos tarjetas deben medir lo mismo de alto: lo que mide la más alta,
+// no toda la pantalla. Conserva las Key de los DecoratedBox.
+class DosTarjetas extends StatelessWidget {
+  const DosTarjetas({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Tarjeta(clave: 'tarjeta-a', texto: 'Retiro en tienda'),
+        ),
+        Expanded(
+          child: Tarjeta(
+            clave: 'tarjeta-b',
+            texto: 'Entrega a domicilio en toda la ciudad, '
+                'de lunes a sábado, con pago al recibir.',
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class Tarjeta extends StatelessWidget {
+  const Tarjeta({super.key, required this.clave, required this.texto});
+
+  final String clave;
+  final String texto;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      key: Key(clave),
+      decoration: BoxDecoration(border: Border.all(color: Colors.black26)),
+      child: Padding(padding: const EdgeInsets.all(12), child: Text(texto)),
+    );
+  }
+}
+```
+
+```dart prueba para="m4l5-misma-altura"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+void main() {
+  testWidgets('las dos tarjetas miden lo mismo de alto', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: DosTarjetas())));
+    final a = tester.getSize(find.byKey(const Key('tarjeta-a')));
+    final b = tester.getSize(find.byKey(const Key('tarjeta-b')));
+    expect(a.height, b.height);
+  });
+
+  testWidgets('las tarjetas no se estiran a toda la pantalla', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: DosTarjetas())));
+    final b = tester.getSize(find.byKey(const Key('tarjeta-b')));
+    expect(b.height, lessThan(600));
+  });
+}
+```
+
+```flutter solucion para="m4l5-misma-altura"
+import 'package:flutter/material.dart';
+
+class DosTarjetas extends StatelessWidget {
+  const DosTarjetas({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const IntrinsicHeight(
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(
+            child: Tarjeta(clave: 'tarjeta-a', texto: 'Retiro en tienda'),
+          ),
+          Expanded(
+            child: Tarjeta(
+              clave: 'tarjeta-b',
+              texto: 'Entrega a domicilio en toda la ciudad, '
+                  'de lunes a sábado, con pago al recibir.',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class Tarjeta extends StatelessWidget {
+  const Tarjeta({super.key, required this.clave, required this.texto});
+
+  final String clave;
+  final String texto;
+
+  @override
+  Widget build(BuildContext context) {
+    return DecoratedBox(
+      key: Key(clave),
+      decoration: BoxDecoration(border: Border.all(color: Colors.black26)),
+      child: Padding(padding: const EdgeInsets.all(12), child: Text(texto)),
+    );
+  }
+}
+```
+
+## Diseño adaptable
+
+La misma app corre en un teléfono de 390 px de ancho y en una ventana de escritorio de 1440 px. Tres herramientas cubren la mayoría de los casos.
+
+### LayoutBuilder
+
+Te da las restricciones que el padre le pasa al widget, en el momento del layout. Decides qué construir según el espacio **que tiene ese widget**, no la pantalla entera:
+
+```dart
+Widget catalogo(List<Widget> productos) {
+  return LayoutBuilder(
+    builder: (context, constraints) {
+      if (constraints.maxWidth < 600) {
+        return ListView(children: productos);
+      }
+      return GridView.count(crossAxisCount: 3, children: productos);
+    },
+  );
+}
+```
+
+Es la opción correcta para componentes: si mañana el catálogo va dentro de un panel lateral de 400 px en escritorio, se ve como en el teléfono sin cambiar nada.
+
+### MediaQuery.sizeOf
+
+`MediaQuery.sizeOf(context)` devuelve el tamaño de toda la ventana (800 × 600 en las pruebas). Úsalo para decisiones de la pantalla completa, como mostrar una barra de navegación inferior en el teléfono y una lateral en escritorio. Prefiere `MediaQuery.sizeOf` a `MediaQuery.of(context).size`: el primero solo reconstruye tu widget cuando cambia el tamaño; el segundo, cuando cambia cualquier dato de `MediaQuery` (el teclado, el brillo, la escala del texto).
+
+### Wrap
+
+Un `Row` que salta de línea cuando no caben más hijos. `spacing` es el espacio entre hijos de la misma línea y `runSpacing`, el espacio entre líneas:
+
+```dart
+Widget etiquetas() {
+  return const Wrap(
+    spacing: 8,
+    runSpacing: 4,
+    children: [
+      Chip(label: Text('Víveres')),
+      Chip(label: Text('Limpieza')),
+      Chip(label: Text('Bebidas')),
+      Chip(label: Text('Charcutería')),
+    ],
+  );
+}
+```
+
+Con hijos de ancho fijo, `Wrap` también arma rejillas simples sin `GridView`, como en el ejercicio siguiente.
+
+```flutter ejercicio id="m4l5-adaptable" titulo="Un catálogo de una o dos columnas"
+import 'package:flutter/material.dart';
+
+// Con menos de 600 px de ancho, los productos van en una columna.
+// Desde 600 px, en dos columnas del mismo ancho.
+// Cada producto mide 80 px de alto y lleva Key('producto-<índice>').
+// Pista: LayoutBuilder y un Wrap con hijos de ancho calculado.
+class CatalogoAdaptable extends StatelessWidget {
+  const CatalogoAdaptable({super.key});
+
+  static const productos = ['Arroz', 'Café', 'Harina', 'Aceite'];
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        for (var i = 0; i < productos.length; i++)
+          SizedBox(
+            key: Key('producto-$i'),
+            height: 80,
+            child: Card(child: Center(child: Text(productos[i]))),
+          ),
+      ],
+    );
+  }
+}
+```
+
+```dart prueba para="m4l5-adaptable"
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:ejercicio/ejercicio.dart';
+
+Offset esquina(WidgetTester tester, int i) =>
+    tester.getTopLeft(find.byKey(Key('producto-$i')));
+
+void main() {
+  testWidgets('en un teléfono (400 px) los productos van en una columna', (tester) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: CatalogoAdaptable())));
+
+    expect(esquina(tester, 1).dx, esquina(tester, 0).dx);
+    expect(esquina(tester, 1).dy, esquina(tester, 0).dy + 80);
+    expect(tester.getSize(find.byKey(const Key('producto-0'))).width, 400);
+  });
+
+  testWidgets('en escritorio (800 px) van en dos columnas', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: CatalogoAdaptable())));
+
+    expect(esquina(tester, 1).dy, esquina(tester, 0).dy);
+    expect(esquina(tester, 1).dx, 400);
+    expect(esquina(tester, 2).dy, esquina(tester, 0).dy + 80);
+    expect(tester.getSize(find.byKey(const Key('producto-0'))).width, 400);
+  });
+}
+```
+
+```flutter solucion para="m4l5-adaptable"
+import 'package:flutter/material.dart';
+
+class CatalogoAdaptable extends StatelessWidget {
+  const CatalogoAdaptable({super.key});
+
+  static const productos = ['Arroz', 'Café', 'Harina', 'Aceite'];
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columnas = constraints.maxWidth < 600 ? 1 : 2;
+        final ancho = constraints.maxWidth / columnas;
+        return Wrap(
+          children: [
+            for (var i = 0; i < productos.length; i++)
+              SizedBox(
+                key: Key('producto-$i'),
+                width: ancho,
+                height: 80,
+                child: Card(child: Center(child: Text(productos[i]))),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+```
+
+<Quiz preguntas={[
+  {
+    p: "`MaterialApp(home: SizedBox(width: 100, height: 100, child: ColoredBox(color: Colors.red)))`. ¿Cuánto mide la caja roja en una pantalla de 800 × 600?",
+    opciones: ["100 × 100, arriba a la izquierda", "800 × 600", "100 × 100, centrada"],
+    correcta: 1,
+    explicacion: "La raíz recibe restricciones tight de 800 × 600. El `SizedBox` solo puede elegir dentro de ese rango, y el rango tiene un único valor."
+  },
+  {
+    p: "Un `ListView` dentro de una `Column` falla con \"Vertical viewport was given unbounded height\" y la lista tiene 200 elementos. ¿Cuál es el mejor arreglo?",
+    opciones: ["`shrinkWrap: true` en el `ListView`", "Envolver el `ListView` en `Expanded`", "Envolver la `Column` en un `SingleChildScrollView`"],
+    correcta: 1,
+    explicacion: "`Expanded` le da a la lista el alto que sobra y conserva la carga perezosa. `shrinkWrap` mide los 200 elementos y desborda la columna; el `SingleChildScrollView` deja el mismo alto infinito."
+  },
+  {
+    p: "Pones un `TextField` junto a un `Text('Nombre')` dentro de un `Row` y falla. ¿Por qué?",
+    opciones: ["Un `TextField` no puede ir en un `Row`", "El `Row` le da ancho infinito y el `TextField` quiere ocupar todo el ancho", "Falta un `Form` alrededor"],
+    correcta: 1,
+    explicacion: "Los hijos normales de un `Row` reciben ancho sin límite. Con `Expanded` alrededor del `TextField`, recibe el ancho que sobra."
+  },
+  {
+    p: "`Center(child: ConstrainedBox(constraints: BoxConstraints(maxWidth: 600), child: formulario))` en una ventana de 1440 px. ¿Cuánto mide de ancho, como máximo, el formulario?",
+    opciones: ["1440 px", "600 px", "Lo que pida el formulario, sin límite"],
+    correcta: 1,
+    explicacion: "`Center` pasa restricciones loose y `ConstrainedBox` les baja el máximo a 600. Sin el `Center`, la raíz exigiría 1440 exactos y el `maxWidth` se ignoraría."
+  },
+  {
+    p: "Un widget de tarjeta debe verse en una columna cuando tiene menos de 400 px, aunque esté en un panel lateral de una pantalla grande. ¿Qué usas para decidir?",
+    opciones: ["`MediaQuery.sizeOf(context).width`", "`LayoutBuilder` y `constraints.maxWidth`", "`Platform.isAndroid`"],
+    correcta: 1,
+    explicacion: "`LayoutBuilder` mide el espacio que el padre le da al widget. `MediaQuery` mide la ventana entera, que en escritorio es grande aunque el panel sea angosto."
+  }
+]} />
